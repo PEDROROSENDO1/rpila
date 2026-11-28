@@ -1687,7 +1687,9 @@ Key flows and invariants:
   it back, and an app's cookies go when it leaves the bus (`NameOwnerChanged`, on a thread of
   its own); its leaving can be seen before a call it made just before is served, so `Inhibit`
   asks the bus whether the caller is still there once the cookie is in, and drops it if not
-  (`still_on_the_bus`). A connection holds at most `screensaver::MAX_PER_APP` cookies, the
+  (`still_on_the_bus`). Until that answer the cookie is unconfirmed (`Held.confirmed`): in, so
+  the leaving finds it, but left out of what the event loop is told (`changed`, which another
+  app's call may run meanwhile), so dropping it tells the event loop nothing. A connection holds at most `screensaver::MAX_PER_APP` cookies, the
   next refused with `LimitsExceeded`. The event loop gets the list of holders (`portal::Request::DbusInhibitors`) on
   each change. `pila msg idle-inhibitors` (`Pila::ipc_idle_inhibitors`) lists the holders and
   the visible surfaces whose inhibitor counts. A new input path

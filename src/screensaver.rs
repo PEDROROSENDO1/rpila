@@ -13,7 +13,8 @@
 //! until its app gives it back (`UnInhibit`) or leaves the bus
 //! (`NameOwnerChanged`, watched on a thread of its own), so an app that
 //! crashes doesn't keep the session awake; one that leaves before its call
-//! is served keeps none either (`still_on_the_bus`). A connection holds at
+//! is served keeps none either (`still_on_the_bus`; the event loop is told
+//! of a cookie only once that's checked). A connection holds at
 //! most `MAX_PER_APP` cookies. If another program has the
 //! name, it's theirs, and nothing is left at the paths either.
 
@@ -48,6 +49,10 @@ pub struct Inhibitor {
 struct Held {
     owner: String,
     inhibitor: Inhibitor,
+    /// Its app was still on the bus once the cookie was in: until then the
+    /// event loop isn't told of it (`changed`), so dropping it there leaves
+    /// nothing to take back.
+    confirmed: bool,
 }
 
 /// The cookies held, shared by both paths and the watch on departures.
@@ -71,7 +76,12 @@ impl Cookies {
 
     /// Tell the event loop who holds one now.
     fn changed(&self) {
-        let inhibitors = self.held.values().map(|h| h.inhibitor.clone()).collect();
+        let inhibitors = self
+            .held
+            .values()
+            .filter(|h| h.confirmed)
+            .map(|h| h.inhibitor.clone())
+            .collect();
         let _ = self.send.send(Request::DbusInhibitors(inhibitors));
     }
 }
@@ -119,23 +129,34 @@ impl ScreenSaver {
                         app: application_name.clone(),
                         reason: reason_for_inhibit.clone(),
                     },
+                    confirmed: false,
                 },
             );
             cookie
         };
         // An app that called and left at once: its leaving may have reached
         // `watch_departures` before the cookie was in. Still on the bus
-        // now, its leaving is yet to come and finds the cookie.
+        // now, its leaving is yet to come and finds the cookie. Until then
+        // the cookie is unconfirmed: another app's call telling the event
+        // loop meanwhile (`changed`) leaves it out, so dropping it here
+        // leaves the event loop nothing to take back.
+        let gone = || fdo::Error::Failed("the caller left the bus".into());
         if !still_on_the_bus(connection, owner.as_str()).await {
             self.cookies.locked().held.remove(&cookie);
-            return Err(fdo::Error::Failed("the caller left the bus".into()));
+            return Err(gone());
         }
+        let mut cookies = self.cookies.locked();
+        // Gone meanwhile: `watch_departures` dropped it.
+        let Some(held) = cookies.held.get_mut(&cookie) else {
+            return Err(gone());
+        };
+        held.confirmed = true;
         info!(
             app = application_name,
             reason = reason_for_inhibit,
             "idle: an app inhibits idling"
         );
-        self.cookies.locked().changed();
+        cookies.changed();
         Ok(cookie)
     }
 
@@ -268,15 +289,17 @@ async fn watch_departures(
         }
         let gone = args.name().as_str();
         let mut cookies = cookies.locked();
-        let before = cookies.held.len();
+        // Only confirmed cookies are the event loop's to forget.
+        let mut told = false;
         cookies.held.retain(|_, held| {
             let stays = held.owner != gone;
-            if !stays {
+            if !stays && held.confirmed {
                 info!(app = held.inhibitor.app, "idle: an inhibiting app left");
+                told = true;
             }
             stays
         });
-        if cookies.held.len() != before {
+        if told {
             cookies.changed();
         }
     }

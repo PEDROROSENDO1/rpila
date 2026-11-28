@@ -12,6 +12,9 @@
   `Inhibit`) and leaves the bus right away no longer keeps it on for good: its leaving could be
   seen before its call, leaving a cookie no one would give back. An app now holds at most 32
   such inhibitors at once; the next is refused.
+- **Fixed:** The screen could still be kept on by such an app gone right away when another app
+  asked to keep it on at the same moment: the second request reported the first app's request,
+  not yet checked, and nothing took it back once it was dropped.
 - **Fixed:** The config's watch follows a symlinked config pointed to a file elsewhere (stow,
   home-manager): edits to the new file reload it, where only the first target was watched.
   Changes lost because too many came at once (an inotify queue overflow) now reload as well, and
