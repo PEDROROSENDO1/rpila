@@ -31,7 +31,8 @@ a terminal, and `Mod+Shift+E` (or simply closing the window) to quit.
 
 On a TTY or in a login session, Mod is **Super**:
 
-- **Super+Shift+E** quits Pila and returns to your display manager or TTY.
+- **Super+Shift+E** quits Pila, after a dialog asks (Enter confirms), and returns to your display
+  manager or TTY.
 - **Ctrl+Alt+F1..F12** switches to another virtual terminal, where you can log in and run
   `pkill pila` if the screen ever stops responding.
 - If the Pila login session fails to start, pick your usual desktop at the login screen and inspect
@@ -182,7 +183,9 @@ This installs:
 - `pila`, `pila-session`, `pila-report`, and `pila-check` in `$PREFIX/bin` (with `pila-check`
   helpers in `$PREFIX/share/pila/check`)
 - the `pila(1)` man page
-- the Wayland session entry in `$PREFIX/share/wayland-sessions/pila.desktop`
+- the Wayland session entry in `$PREFIX/share/wayland-sessions/pila.desktop`, and Pila's icon
+- the systemd user units Pila runs as where there's systemd (`pila.service` and
+  `pila-shutdown.target` in `$PREFIX/lib/systemd/user`, or `SYSTEMDUSERUNITDIR`)
 - Pila's desktop portal backend (`$PREFIX/share/xdg-desktop-portal/portals/pila.portal` and
   `$SYSCONFDIR/xdg/xdg-desktop-portal/pila-portals.conf`)
 

@@ -198,7 +198,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     `render::warm_up` when a renderer is created (shaders, an offscreen texture, a draw of
     each kind a window needs); `text::init` shapes and rasterizes common characters on its
     thread before publishing the fonts; a workspace slide's output-sized textures are made
-    ahead and kept (`workspace_slide.rs`).
+    ahead and kept (`workspace_slide.rs`); the buffers large shm copies go through, as
+    outputs are set up (`Pila::reserve_uploads`).
 
 ## Protocol policy
 

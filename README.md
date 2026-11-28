@@ -29,7 +29,7 @@ existing setup:
 cargo run --release
 ```
 
-When running nested, the Mod key is **Alt**: `Mod+Return` opens a terminal and `Mod+Shift+E` quits.
+When running nested, the Mod key is **Alt**: `Mod+Return` opens a terminal and `Mod+Shift+E` quits (after asking).
 On a TTY or in a login session, Mod is **Super**. See
 [Getting out](https://github.com/igalmarino/pila/blob/main/docs/INSTALL.md#getting-out) if you
 ever need to exit from a TTY session.

@@ -47,7 +47,8 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Desktop tools, portals, and input
 - **Desktop protocols:** Layer shell (`waybar`, `fuzzel`, `mako`, `swaybg`), session lock
-  (`swaylock`), idle notification and inhibition (`swayidle`, video players), clipboard managers
+  (`swaylock`), idle notification and inhibition (`swayidle`, video players; also over D-Bus,
+  `org.freedesktop.ScreenSaver`, as browsers and call apps ask), clipboard managers
   (`ext-data-control`), screenshots (`ext-image-copy-capture`, `wlr-screencopy`), taskbars
   (`foreign-toplevel-management`), night light (gamma control), output power and management,
   background blur (`ext-background-effect`), workspace indicators (`ext-workspace`), visual system
@@ -67,8 +68,13 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
     picker).
   - *Color picker* for GTK, GIMP, Inkscape, and similar apps.
   - *Global shortcuts* (such as push-to-talk or recording hotkeys), confirmed and persisted per app.
-  Nothing is shared or captured without your approval, shared windows pause updates while locked,
-  and global shortcuts are disabled on the lock screen.
+  Nothing is shared through the portal without your approval, shared windows pause updates while
+  locked, and global shortcuts are disabled on the lock screen.
+- **Capture permissions and indicator:** Optional rules (`[permissions]`, `[[permission]]`) allow,
+  deny, or prompt for programs capturing the screen directly (`grim`, `wf-recorder`). Whatever
+  captures, through the portal or directly, lights a small accent square on the captured monitor
+  (never in the capture itself) and shows a tray icon whose menu stops it; `pila msg captures`
+  lists who captures what.
 - **Input:** Keyboard layouts, repeat rate, and startup Num Lock; libinput touchpad and mouse
   settings; configurable 3-, 4-, and 5-finger touchpad swipes (other gestures pass through to
   apps); pointer lock and confinement for games; shake-to-find cursor (`[cursor]`); bindable media
@@ -118,10 +124,11 @@ Pila doesn't redraw.
   other workspaces or minimized keep their cached backdrop so switching back doesn't reallocate.
 - **Non-blocking event loop:** Font loading and shaping, cursor theme loading, D-Bus environment
   exports, shared-memory capture writes, and GPU capture waits all run on background threads or
-  behind fences. CPU-drawn client buffers upload on commit in 64 KiB strips rather than mid-frame,
-  and one-time costs (shader compilation, texture upload warm-up, workspace-slide offscreen
-  textures, common glyphs) are paid at startup. Title bar textures are cached across resizes and
-  focus changes, and event-loop housekeeping skips subsystems with no active work.
+  behind fences. CPU-drawn client buffers upload on commit rather than mid-frame (large ones through
+  GPU buffers made ahead as monitors are set up, small ones in 64 KiB strips), and one-time costs
+  (shader compilation, texture upload warm-up, workspace-slide offscreen textures, common glyphs)
+  are paid at startup. Title bar textures are cached across resizes and focus changes, and
+  event-loop housekeeping skips subsystems with no active work.
 - **Direct scanout:** On the DRM backend, when a single unobscured client buffer covers a monitor
   (such as a fullscreen game or video), Pila puts it straight on the primary plane without
   compositing. Eligible surfaces receive per-surface dmabuf feedback advertising the plane's

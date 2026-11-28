@@ -4,10 +4,10 @@ This is Pila's roadmap: what's planned next, what is waiting on hardware testers
 projects, and what is explicitly out of scope. It is updated with each release; see
 [CHANGELOG.md](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md) for completed work.
 
-Last updated for **0.9.7** (2026-11-24). Pila is currently alpha and usable day to day on its
+Last updated for **0.9.10** (2026-11-28). Pila is currently alpha and usable day to day on its
 development machine (covering window management, Xwayland, workspaces, snapping, rules, input
 methods, screen capture, desktop shells and tools like waybar, and bare-metal rendering
-with direct scanout), backed by 1,292 tests and real-app checks. What remains is mostly hardware
+with direct scanout), backed by 1,378 tests and real-app checks. What remains is mostly hardware
 testing and protocols Pila doesn't implement yet.
 
 ## Now: the next release
@@ -70,8 +70,8 @@ Behaviors that could reasonably go either way. Each stays as it is unless users 
   keyboard, and input method) will be replaced by its `ext-` successor once available in
   `wayland-protocols` and Smithay.
 - **Upstreaming Smithay fork patches:** Once Smithay merges the fixes Pila currently carries
-  (async page flips, reserving X displays separately from Xwayland, striped shm uploads, and
-  looking up `xdg-foreign` surfaces), Pila will switch back to upstream Smithay.
+  (async page flips, reserving X displays separately from Xwayland, shm uploads in strips and
+  through pixel unpack buffers made ahead, and looking up `xdg-foreign` surfaces), Pila will switch back to upstream Smithay.
 - **Direct scanout of OpenGL apps on AMD GPUs:** On AMD Renoir with Mesa 26.3.1 (`radeonsi`),
   fullscreen OpenGL apps (such as `kitty` or `weston-simple-egl`) keep a render-only compressed
   (DCC) buffer layout that the display engine cannot scan out, even after Pila advertises

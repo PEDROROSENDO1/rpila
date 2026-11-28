@@ -129,4 +129,4 @@ checking what the build needs from the system, `check_build_deps`: keep its list
 (what they are: `docs/INSTALL.md`), among them `resources/session/` (the `pila-session`
 wrapper, the `wayland-sessions` entry and, where there's systemd, the user units Pila runs
 as); `scripts/uninstall` removes them. Paths come from `scripts/install-paths` (`PREFIX`,
-`BINDIR`, `DATADIR`, `SYSCONFDIR`, `DESTDIR`), sourced by both.
+`BINDIR`, `DATADIR`, `SYSCONFDIR`, `SYSTEMDUSERUNITDIR`, `DESTDIR`), sourced by both.
