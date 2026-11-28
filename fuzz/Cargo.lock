@@ -1313,7 +1313,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pila"
-version = "0.9.9"
+version = "0.9.10"
 dependencies = [
  "bitflags",
  "calloop",
@@ -1876,7 +1876,7 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/igalmarino/smithay.git?rev=55bb543cc34d5cc4db0dceef2decba28a9dcc71e#55bb543cc34d5cc4db0dceef2decba28a9dcc71e"
+source = "git+https://github.com/igalmarino/smithay.git?rev=869aa180483e0d44ca0f0bba416d55a4295723bb#869aa180483e0d44ca0f0bba416d55a4295723bb"
 dependencies = [
  "aliasable",
  "appendlist",

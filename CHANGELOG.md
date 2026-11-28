@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.10 (2026-11-28)
 
 - **Fixed:** A whole-screen picture from shared memory (swaybg's wallpaper, at startup or when
   it changes) no longer holds Pila for 10 to 20 ms on AMD's radeonsi, which could miss a
