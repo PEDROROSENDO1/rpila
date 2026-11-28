@@ -755,6 +755,42 @@ impl Client {
         self.flush();
     }
 
+    /// Commit a new buffer of the size last drawn, `damaged_pixel` within
+    /// the rectangles of `damage` (x, y, width, height, buffer pixels), a
+    /// pattern of each pixel's place, and `outside` elsewhere, with only
+    /// `damage` damaged: what's outside it must stay as it was.
+    pub fn draw_damaged(&self, window: Window, damage: &[(i32, i32, i32, i32)], outside: [u8; 3]) {
+        let mut s = self.lock();
+        let shm = s.shm.clone().expect("wl_shm");
+        let w = &mut s.windows[window.0];
+        let (width, height) = w.size;
+        let pixel = |[r, g, b]: [u8; 3]| [b, g, r, 0xff];
+        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let hit = damage
+                    .iter()
+                    .any(|&(dx, dy, dw, dh)| x >= dx && x < dx + dw && y >= dy && y < dy + dh);
+                let [r, g, b, _] = damaged_pixel(x, y);
+                data.extend_from_slice(&pixel(if hit { [r, g, b] } else { outside }));
+            }
+        }
+        let buffer = shm_buffer(
+            &shm,
+            &self.qh,
+            &data,
+            (width, height),
+            wl_shm::Format::Xrgb8888,
+        );
+        w.surface.attach(Some(&buffer), 0, 0);
+        for &(dx, dy, dw, dh) in damage {
+            w.surface.damage_buffer(dx, dy, dw, dh);
+        }
+        w.surface.commit();
+        drop(s);
+        self.flush();
+    }
+
     /// Draw `count` buffers of the last configured size, one commit each,
     /// sent together: Pila reads them in one go, with no frame between.
     pub fn draw_times(&self, window: Window, count: usize) {
@@ -935,30 +971,56 @@ fn paint_framed(
     margin: i32,
 ) {
     let (width, height) = (size.0 + 2 * margin, size.1 + 2 * margin);
-    let stride = width * 4;
-    let len = (stride * height) as usize;
-    // SAFETY: a new fd owned by `file`.
-    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0, "memfd_create");
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let [a, r, g, b] = color;
     let content = [b, g, r, a];
     // Premultiplied.
     let shadow = [0, 0, 0, 0x40];
-    let mut data = Vec::with_capacity(len);
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
             let inside = x >= margin && x < width - margin && y >= margin && y < height - margin;
             data.extend_from_slice(if inside { &content } else { &shadow });
         }
     }
-    file.write_all(&data).unwrap();
-    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
-    let buffer = pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, ());
-    pool.destroy();
+    let buffer = shm_buffer(shm, qh, &data, (width, height), wl_shm::Format::Argb8888);
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, width, height);
     surface.commit();
+}
+
+/// The color `Client::draw_damaged` paints at buffer pixel (x, y) inside its
+/// damage, [r, g, b, a]: wrong if a pixel lands anywhere else.
+pub fn damaged_pixel(x: i32, y: i32) -> [u8; 4] {
+    [
+        x as u8,
+        y as u8,
+        0x80 | ((x >> 8) as u8) << 3 | (y >> 8) as u8,
+        0xff,
+    ]
+}
+
+/// A new buffer of `size` holding `data` (rows of `size.0` pixels, 4 bytes
+/// each, in `format`'s byte order).
+fn shm_buffer(
+    shm: &WlShm,
+    qh: &QueueHandle<Handler>,
+    data: &[u8],
+    size: (i32, i32),
+    format: wl_shm::Format,
+) -> WlBuffer {
+    let (width, height) = size;
+    let stride = width * 4;
+    let len = (stride * height) as usize;
+    assert_eq!(data.len(), len, "a buffer's data fills it");
+    // SAFETY: a new fd owned by `file`.
+    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "memfd_create");
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(data).unwrap();
+    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let buffer = pool.create_buffer(0, width, height, stride, format, qh, ());
+    pool.destroy();
+    buffer
 }
 
 /// Attach a buffer of `size` in `color` (ARGB) to `surface` and commit.
@@ -970,27 +1032,15 @@ pub fn paint(
     size: (i32, i32),
 ) {
     let (width, height) = size;
-    let stride = width * 4;
-    let len = (stride * height) as usize;
-    // SAFETY: a new fd owned by `file`.
-    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0, "memfd_create");
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let [a, r, g, b] = color;
     let pixel = [b, g, r, a];
-    let mut data = Vec::with_capacity(len);
-    for _ in 0..(width * height) {
-        data.extend_from_slice(&pixel);
-    }
-    file.write_all(&data).unwrap();
-    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let data = pixel.repeat((width * height) as usize);
     let format = if a == 255 {
         wl_shm::Format::Xrgb8888
     } else {
         wl_shm::Format::Argb8888
     };
-    let buffer = pool.create_buffer(0, width, height, stride, format, qh, ());
-    pool.destroy();
+    let buffer = shm_buffer(shm, qh, &data, size, format);
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, width, height);
     surface.commit();

@@ -102,3 +102,53 @@ fn a_window_behind_the_lock_screen_isnt_uploaded() {
         |s| early_uploads(s) == before,
     );
 }
+
+/// A buffer's damage alone reaches its texture, each rectangle in its place:
+/// large ones go through the renderer's pixel unpack buffers (Pila's
+/// Smithay), packed one after another with rows shorter
+/// than the buffer's. What the client drew outside the damage stays unseen.
+#[test]
+fn only_a_buffers_damage_is_uploaded_each_rectangle_in_its_place() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(1000, 700)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("a");
+    client.roundtrip();
+    pila.settle();
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    let before = [0x20, 0x40, 0x60, 0xff];
+    pila.wait_pixel((x + 500) as f64, (y + 350) as f64, before);
+    // 600x400 and 300x200 pixels: about 1.2 MB, rows of 2400 and 1200
+    // bytes in a buffer whose rows are 4000.
+    let damage = [(100, 50, 600, 400), (650, 480, 300, 200)];
+    client.draw_damaged(window, &damage, [0x10, 0xe0, 0x10]);
+    client.roundtrip();
+    // Buffer pixel (px, py) at its place on the output (scale 1).
+    let at = |px: i32, py: i32| ((x + px as i64) as f64, (y + py as i64) as f64);
+    for (dx, dy, dw, dh) in damage {
+        let corners = [
+            (dx, dy),
+            (dx + dw - 1, dy),
+            (dx + dw / 2, dy + dh / 2),
+            (dx, dy + dh - 1),
+            (dx + dw - 1, dy + dh - 1),
+        ];
+        for (px, py) in corners {
+            let (gx, gy) = at(px, py);
+            pila.wait_pixel(gx, gy, common::client::damaged_pixel(px, py));
+        }
+        // Just outside: what was there before, not what the client drew.
+        for (px, py) in [(dx - 1, dy), (dx, dy - 1), (dx + dw, dy + dh - 1)] {
+            let (gx, gy) = at(px, py);
+            assert_eq!(pila.pixel(gx, gy), before, "buffer pixel {px},{py}");
+        }
+    }
+    for (px, py) in [(900, 20), (20, 650)] {
+        let (gx, gy) = at(px, py);
+        assert_eq!(pila.pixel(gx, gy), before, "buffer pixel {px},{py}");
+    }
+}

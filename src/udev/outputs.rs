@@ -376,6 +376,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     for (output, loc) in placed {
         state.space.map_output(&output, loc);
     }
+    state.reserve_uploads();
     applied
 }
 
@@ -806,6 +807,7 @@ pub(super) fn enable_output(state: &mut Pila, id: OutputId) -> bool {
     data.reapply_gamma(id);
     state.space.map_output(&output, loc);
     layer_map_for_output(&output).arrange();
+    state.reserve_uploads();
     true
 }
 

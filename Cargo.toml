@@ -68,11 +68,13 @@ pipewire = "0.10"
 #   without its selection part (Xwayland on demand, `xwayland.rs`: Pila
 #   doesn't build without `XWaylandDisplay`;
 #   `x11::xwayland_stops_when_idle_if_asked` fails on the leaked sources);
-# - shm buffers uploaded to their textures in strips of at most 64 KiB: a
-#   whole 1920x1080 buffer in one call took radeonsi's slow path, 10 to 22 ms
-#   of the event loop, and 128 KiB strips still took 13 to 16 ms on a fresh
+# - shm buffers uploaded to their textures in strips of at most 64 KiB, and
+#   from 256 KiB through two pixel unpack buffers of the renderer's own,
+#   made ahead (`GlesRenderer::reserve_shm_uploads`): given client memory,
+#   radeonsi copies into a staging buffer it allocates, whose pages the
+#   kernel faults in, 10 to 22 ms of the event loop for a whole 1920x1080 or
 #   2560x1440 buffer (`scripts/check`'s shm copies within 8 ms each fails
-#   without, on bare metal);
+#   without, on bare metal; Pila doesn't build without `reserve_shm_uploads`);
 # - `XdgForeignState::exported_surface`: the surface exported as a handle, so
 #   the share picker names an app without an app id by the window it asks
 #   from (`portal::an_app_without_an_app_id_is_named_by_its_window` doesn't
@@ -82,7 +84,7 @@ pipewire = "0.10"
 # `https://github.com/Smithay/smithay.git` once it has them.
 [dependencies.smithay]
 git = "https://github.com/igalmarino/smithay.git"
-rev = "55bb543cc34d5cc4db0dceef2decba28a9dcc71e"
+rev = "869aa180483e0d44ca0f0bba416d55a4295723bb"
 default-features = false
 features = [
     "backend_winit",

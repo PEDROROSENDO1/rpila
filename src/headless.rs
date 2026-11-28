@@ -748,6 +748,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         state.space.unmap_output(&output);
         state.output_removed(&output);
     }
+    state.reserve_uploads();
     true
 }
 

@@ -187,6 +187,7 @@ pub fn init_winit(
     // (`frame_stats::NestedPacing`).
     let mut pacing = crate::frame_stats::NestedPacing::default();
     state.backend = Some(Backend::Winit(Box::new(backend)));
+    state.reserve_uploads();
 
     event_loop
         .handle()

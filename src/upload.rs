@@ -103,6 +103,40 @@ impl Pila {
         self.early_uploads += 1;
         self.record_upload(cpu, size);
     }
+
+    /// Make room in the renderer for uploads of a buffer the size of the
+    /// largest output (Smithay's `GlesRenderer::reserve_shm_uploads`), so
+    /// the first whole-screen picture's commit (swaybg's) finds it ready
+    /// instead of paying for it on the event loop. Called as outputs are
+    /// set up; a no-op once the room is there.
+    pub fn reserve_uploads(&mut self) {
+        let Some(bytes) = self
+            .space
+            .outputs()
+            .filter_map(|output| output.current_mode())
+            .map(|mode| mode.size.w.max(0) as usize * mode.size.h.max(0) as usize * 4)
+            .max()
+        else {
+            return;
+        };
+        let Some(backend) = self.backend.as_mut() else {
+            return;
+        };
+        let Some(mut renderer) = backend.renderer() else {
+            return;
+        };
+        let started = Instant::now();
+        match renderer.reserve_shm_uploads(bytes) {
+            Ok(reserved) => tracing::debug!(
+                target: "pila::frames",
+                bytes,
+                reserved,
+                cpu_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "room for uploads"
+            ),
+            Err(err) => tracing::warn!(%err, "no room made for uploads"),
+        }
+    }
 }
 
 /// Whether a surface of `surface`'s tree shows an shm buffer that has no

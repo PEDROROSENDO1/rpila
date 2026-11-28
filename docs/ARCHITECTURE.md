@@ -698,11 +698,19 @@ Key flows and invariants:
   parent's commit), and once between frames (`UploadedAfter`, by `Pila::frames_drawn`, which
   `post_render` counts): a client committing faster than the outputs refresh leaves the rest to
   the frame, which gets the damage since the last commit copied (`damage_since`). Smithay
-  (Pila's fork) copies in strips of at most 64 KiB, a new texture allocated empty first: one
-  call for a whole 1920x1080 buffer took radeonsi's slow path (a staging buffer of its size,
-  allocated anew while the last is busy), 10 to 22 ms about one time in three, and 128 KiB strips
-  still hit ~13-16 ms on a fresh 2560x1440 buffer on a Renoir APU; `scripts/check` fails a copy
-  over 8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are imported as before (no copy). The copy's time is counted apart, an `uploads` line on
+  (Pila's fork: the GLES renderer's shm_upload module) copies 256 KiB or more through two pixel
+  unpack buffers of the renderer's own (GLES 3), taking turns, each with the fence of the upload
+  that last read it: the damage packed into one with a `memcpy`, and the GPU copies it into the
+  texture. Given client memory, radeonsi copies into a staging buffer it allocates, whose pages
+  the kernel faults in as the copy first touches them: a whole 2560x1440 buffer cost 6.5-7.5 ms
+  on a Renoir APU and, when the pages had to be found anew, 13 to 22 ms (one call for a whole
+  buffer was worse; strips of 64 KiB, still used below 256 KiB, made the slow case rarer). Through buffers
+  whose pages were touched once ahead it's ~2.4-3.5 ms. They're made that large as outputs are
+  set up (`Pila::reserve_uploads`, from each backend's output setup: the largest output's mode,
+  4 bytes a pixel, two of them, kept; `room for uploads` on `pila::frames`), not at the first
+  whole-screen commit; a larger buffer grows them as it comes. `scripts/check` fails a copy over
+  8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
+  imported as before (no copy). The copy's time is counted apart, an `uploads` line on
   `pila::frames` (`record_upload`), and `early_uploads` in `state_json` counts those commits.
   On headless, whose frames wait for the GPU, the GPU's part of the copy still lands in the
   frame that first draws the textures.

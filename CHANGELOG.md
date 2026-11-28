@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** A whole-screen picture from shared memory (swaybg's wallpaper, at startup or when
+  it changes) no longer holds Pila for 10 to 20 ms on AMD's radeonsi, which could miss a
+  refresh: large copies to the GPU go through buffers made ahead, as monitors are set up. The
+  first copy of a 2560x1440 wallpaper takes under 3 ms.
 - **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer loses
   its windows: they come to the last workspace left, on screen, where they used to stay
   unmapped on the workspace gone, out of reach.
