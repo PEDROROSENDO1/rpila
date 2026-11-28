@@ -717,6 +717,8 @@ fn scrolling_reaches_the_window_under_the_pointer() {
     pila.move_to((x + 100) as f64, (y + 100) as f64);
     client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
     pila.scroll("wheel", 0.0, 1.0);
+    // Both in one wait: `axis_value120` comes before `axis` and the client
+    // records them one at a time, so a wait on the first can see it alone.
     client.wait("a wheel notch", |s| {
         s.events.iter().any(|e| {
             matches!(
@@ -726,12 +728,11 @@ fn scrolling_reaches_the_window_under_the_pointer() {
                     value: 120
                 }
             )
-        })
+        }) && s
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 15.0))
     });
-    assert!(client
-        .events()
-        .iter()
-        .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 15.0)));
     pila.scroll("finger", -7.5, 0.0);
     client.wait("a touchpad scroll", |s| {
         s.events
