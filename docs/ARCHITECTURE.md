@@ -708,7 +708,11 @@ Key flows and invariants:
   whose pages were touched once ahead it's ~2.4-3.5 ms. They're made that large as outputs are
   set up (`Pila::reserve_uploads`, from each backend's output setup: the largest output's mode,
   4 bytes a pixel, two of them, kept; `room for uploads` on `pila::frames`), not at the first
-  whole-screen commit; a larger buffer grows them as it comes. `scripts/check` fails a copy over
+  whole-screen commit; a larger buffer grows them as it comes, up to every output's pixels
+  together at 8 bytes a pixel (a window across them all), and one larger still is copied in
+  strips, so a client can't leave them its huge buffer's size for good; with fewer outputs, one
+  grown past the new limit is made the largest output's size again (`upload_room` in
+  `state_json`, headless). `scripts/check` fails a copy over
   8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
   imported as before (no copy). The copy's time is counted apart, an `uploads` line on
   `pila::frames` (`record_upload`), and `early_uploads` in `state_json` counts those commits.

@@ -152,3 +152,95 @@ fn only_a_buffers_damage_is_uploaded_each_rectangle_in_its_place() {
         assert_eq!(pila.pixel(gx, gy), before, "buffer pixel {px},{py}");
     }
 }
+
+fn upload_room(state: &Value) -> u64 {
+    state["upload_room"].as_u64().expect("upload_room")
+}
+
+/// A buffer larger than every output together is copied without the
+/// renderer's pixel unpack buffers (Pila's Smithay), in strips: they'd grow
+/// to its size and keep it for good, after its client is gone, and a client
+/// can make one of a gigabyte or more.
+#[test]
+fn a_buffer_larger_than_the_outputs_isnt_kept_for_uploads() {
+    let mut pila = TestPila::start();
+    let reserved = upload_room(&pila.settle());
+    assert!(reserved > 0, "no room made for uploads");
+    let client = pila.client();
+    // 12 MB, where the 1280x800 output takes 4 MB, 8 at 8 bytes a pixel.
+    client
+        .window("big")
+        .size(2000, 1500)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("big");
+    client.roundtrip();
+    let (x, y, ..) = rect(&pila.window("big")["geometry"]);
+    pila.wait_pixel(
+        (x.max(0) + 10) as f64,
+        (y.max(0) + 10) as f64,
+        [0x20, 0x40, 0x60, 0xff],
+    );
+    assert_eq!(
+        upload_room(&pila.settle()),
+        reserved,
+        "the upload buffers grew for a buffer larger than the outputs"
+    );
+}
+
+/// A window across two outputs is no larger than them together: its copies
+/// still go through the upload buffers, which grow for it.
+#[test]
+fn a_window_across_two_outputs_still_uploads_through_the_buffers() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Default::default()
+    });
+    let reserved = upload_room(&pila.settle());
+    let client = pila.client();
+    // 7.7 MB: more than one output's 4 MB, less than both at 8 bytes.
+    client
+        .window("wide")
+        .size(2400, 800)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("wide");
+    client.roundtrip();
+    let (x, y, ..) = rect(&pila.window("wide")["geometry"]);
+    pila.wait_pixel(
+        (x.max(0) + 10) as f64,
+        (y.max(0) + 10) as f64,
+        [0x20, 0x40, 0x60, 0xff],
+    );
+    pila.wait("the upload buffers grown for the window", |s| {
+        upload_room(s) > reserved
+    });
+}
+
+/// With fewer outputs, upload buffers grown past what they'd take now are
+/// made the size of the largest output again, not kept.
+#[test]
+fn upload_buffers_grown_for_an_output_gone_shrink_again() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Default::default()
+    });
+    let reserved = upload_room(&pila.settle());
+    let client = pila.client();
+    // 10.2 MB: within both outputs at 8 bytes a pixel, past one.
+    client
+        .window("wide")
+        .size(2560, 1000)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("wide");
+    client.roundtrip();
+    pila.wait("the upload buffers grown for the window", |s| {
+        upload_room(s) > reserved
+    });
+    pila.write_config("[[output]]\nname = \"B\"\nenabled = false\n");
+    pila.wait("B off", |s| s["outputs"][1]["enabled"] == false);
+    pila.wait("the upload buffers back to one output's size", |s| {
+        upload_room(s) == reserved
+    });
+}

@@ -446,6 +446,9 @@ impl Pila {
         state["idle_inhibited"] = self.idle_inhibited().into();
         state["idle_inhibitors"] = idle_inhibitors.into();
         state["capture_indicator"] = capture_indicator;
+        // The bytes the renderer keeps for large shm copies
+        // (`Pila::reserve_uploads`), headless only.
+        state["upload_room"] = headless.map(|data| data.renderer.shm_upload_room()).into();
         state
     }
 }

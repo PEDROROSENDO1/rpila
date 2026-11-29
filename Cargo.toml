@@ -70,11 +70,13 @@ pipewire = "0.10"
 #   `x11::xwayland_stops_when_idle_if_asked` fails on the leaked sources);
 # - shm buffers uploaded to their textures in strips of at most 64 KiB, and
 #   from 256 KiB through two pixel unpack buffers of the renderer's own,
-#   made ahead (`GlesRenderer::reserve_shm_uploads`): given client memory,
-#   radeonsi copies into a staging buffer it allocates, whose pages the
-#   kernel faults in, 10 to 22 ms of the event loop for a whole 1920x1080 or
-#   2560x1440 buffer (`scripts/check`'s shm copies within 8 ms each fails
-#   without, on bare metal; Pila doesn't build without `reserve_shm_uploads`);
+#   made ahead and grown up to a limit (`GlesRenderer::reserve_shm_uploads`,
+#   `shm_upload_room`): given client memory, radeonsi copies into a staging
+#   buffer it allocates, whose pages the kernel faults in, 10 to 22 ms of the
+#   event loop for a whole 1920x1080 or 2560x1440 buffer (`scripts/check`'s
+#   shm copies within 8 ms each fails without, on bare metal;
+#   `uploads::a_buffer_larger_than_the_outputs_isnt_kept_for_uploads` fails
+#   without the limit; Pila doesn't build without either function);
 # - `XdgForeignState::exported_surface`: the surface exported as a handle, so
 #   the share picker names an app without an app id by the window it asks
 #   from (`portal::an_app_without_an_app_id_is_named_by_its_window` doesn't
@@ -84,7 +86,7 @@ pipewire = "0.10"
 # `https://github.com/Smithay/smithay.git` once it has them.
 [dependencies.smithay]
 git = "https://github.com/igalmarino/smithay.git"
-rev = "869aa180483e0d44ca0f0bba416d55a4295723bb"
+rev = "c2839c15b16a7aed23d5d7f33b94e86caefbb600"
 default-features = false
 features = [
     "backend_winit",

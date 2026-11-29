@@ -108,17 +108,22 @@ impl Pila {
     /// largest output (Smithay's `GlesRenderer::reserve_shm_uploads`), so
     /// the first whole-screen picture's commit (swaybg's) finds it ready
     /// instead of paying for it on the event loop. Called as outputs are
-    /// set up; a no-op once the room is there.
+    /// set up; a no-op once the room is there. Uploads of up to every
+    /// output's pixels together, at 8 bytes a pixel (a window across all of
+    /// them, in the widest format), grow it; larger ones, which no window
+    /// on screen needs, are copied without it rather than leave it that
+    /// large for good.
     pub fn reserve_uploads(&mut self) {
-        let Some(bytes) = self
+        let pixels: Vec<usize> = self
             .space
             .outputs()
             .filter_map(|output| output.current_mode())
-            .map(|mode| mode.size.w.max(0) as usize * mode.size.h.max(0) as usize * 4)
-            .max()
-        else {
+            .map(|mode| mode.size.w.max(0) as usize * mode.size.h.max(0) as usize)
+            .collect();
+        let Some(bytes) = pixels.iter().max().map(|pixels| pixels * 4) else {
             return;
         };
+        let limit = pixels.iter().sum::<usize>() * 8;
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
@@ -126,10 +131,11 @@ impl Pila {
             return;
         };
         let started = Instant::now();
-        match renderer.reserve_shm_uploads(bytes) {
+        match renderer.reserve_shm_uploads(bytes, limit) {
             Ok(reserved) => tracing::debug!(
                 target: "pila::frames",
                 bytes,
+                limit,
                 reserved,
                 cpu_ms = started.elapsed().as_secs_f64() * 1000.0,
                 "room for uploads"
