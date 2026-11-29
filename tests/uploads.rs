@@ -247,21 +247,10 @@ fn upload_buffers_grown_for_an_output_gone_shrink_again() {
 
 /// A client that knows only integer scales draws a maximized window on a
 /// 1280x800 output at scale 1.25 (1024x640 logical) at scale 2: a 2048x1280
-/// buffer, 2.56 times the output's pixels. The room made ahead takes it, so
-/// its first commit doesn't grow the buffers on the event loop.
-#[test]
-fn the_room_made_ahead_on_a_fractional_scale_takes_a_buffer_drawn_at_the_scale_above() {
-    let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
-    assert!(
-        upload_room(&pila.settle()) >= 2048 * 1280 * 4,
-        "no room made ahead for a buffer drawn at scale 2"
-    );
-}
-
-/// The limit counts the output's pixels at that scale too: a 2400x1600
-/// buffer (15.4 MB), past the room made ahead for a 2048x1280 one but
-/// within twice that, still goes through the upload buffers, which grow for
-/// it. (The test client draws at scale 1, a buffer of that size.)
+/// buffer, 2.56 times the output's pixels. Its copies still go through the
+/// upload buffers, which grow for it: the room made ahead is the output's
+/// own pixels, which most clients draw at. (The test client draws at scale
+/// 1, a buffer of that size.)
 #[test]
 fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffers() {
     let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
@@ -269,7 +258,7 @@ fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffer
     let client = pila.client();
     client
         .window("scaled")
-        .size(2400, 1600)
+        .size(2048, 1280)
         .color([0xff, 0x20, 0x40, 0x60])
         .create();
     pila.wait_focus("scaled");
@@ -315,7 +304,9 @@ fn upload_buffers_grown_for_an_unplugged_output_shrink_again() {
 #[test]
 fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
     let mut pila = TestPila::start();
-    let reserved = upload_room(&pila.settle());
+    let state = pila.settle();
+    let reserved = upload_room(&state);
+    let before = early_uploads(&state);
     let client = pila.client();
     let window = client
         .window("big")
@@ -324,8 +315,9 @@ fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
         .create();
     pila.wait_focus("big");
     client.roundtrip();
-    let uploaded = early_uploads(&pila.settle());
-    assert!(uploaded > 0, "the window's buffer wasn't uploaded");
+    pila.wait("the window's buffer uploaded", |s| {
+        early_uploads(s) > before
+    });
     assert_eq!(
         upload_room(&pila.settle()),
         reserved,

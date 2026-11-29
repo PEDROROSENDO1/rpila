@@ -111,17 +111,21 @@ impl Pila {
     /// set up or gone, as their modes, scales and places change
     /// (`Pila::fit_to_outputs`) and, nested, once a resize has settled.
     /// Making room waits for the GPU to be done with both buffers, so it's
-    /// asked only when the room or limit it would make is new, or the
-    /// renderer is (`Reserved`). Uploads of up to every output's pixels
-    /// together, at 8 bytes a pixel (a window across all of them, in the
-    /// widest format), grow it; larger ones, which no window on screen
-    /// needs, are copied without it rather than leave it that large for
-    /// good. On a fractional scale an output's pixels are counted at the
-    /// integer scale above it, which clients without fractional-scale-v1
-    /// draw at (`scale::buffer_scale`): 2.56 times as many at 1.25, for
-    /// the room made ahead as for the limit.
+    /// asked only when the room or limit it would make is new, the
+    /// renderer is, or the buffers lost room since (`Reserved`). Uploads of
+    /// up to every output's pixels together, at 8 bytes a pixel (a window
+    /// across all of them, in the widest format), grow it; larger ones,
+    /// which no window on screen needs, are copied without it rather than
+    /// leave it that large for good. On a fractional scale the limit counts
+    /// an output's pixels at the integer scale above it, which clients
+    /// without fractional-scale-v1 draw at (`scale::buffer_scale`): 2.56
+    /// times as many at 1.25. The room made ahead doesn't: most clients
+    /// draw at the output's own pixels, and room for the others would be
+    /// kept for good (two buffers of 85 MB for a 3840x2160 panel at 1.25)
+    /// and filled on the event loop at each scale change, where it saves
+    /// their first whole-screen commit growing it once.
     pub fn reserve_uploads(&mut self) {
-        let drawn: Vec<usize> = self
+        let outputs: Vec<(usize, usize)> = self
             .space
             .outputs()
             .filter_map(|output| {
@@ -129,17 +133,17 @@ impl Pila {
                 let pixels = mode.size.w.max(0) as usize * mode.size.h.max(0) as usize;
                 let scale = crate::scale::output_scale(output);
                 let ratio = crate::scale::buffer_scale(scale) as f64 / scale.x;
-                Some((pixels as f64 * ratio * ratio).ceil() as usize)
+                Some((pixels, (pixels as f64 * ratio * ratio).ceil() as usize))
             })
             .collect();
-        let Some(largest) = drawn.iter().max() else {
+        let Some(largest) = outputs.iter().map(|(pixels, _)| *pixels).max() else {
             return;
         };
         // Smithay makes no room under `MIN_UPLOAD_ROOM`, and then keeps
         // the limit it had: a nested window shrunk that small asks for that
         // much, to have the limit set and larger buffers made small again.
         let bytes = (largest * 4).max(MIN_UPLOAD_ROOM);
-        let limit = drawn.iter().sum::<usize>() * 8;
+        let limit = outputs.iter().map(|(_, drawn)| drawn).sum::<usize>() * 8;
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
@@ -151,7 +155,11 @@ impl Pila {
             bytes,
             limit,
         };
-        if self.upload_reserved.as_ref() == Some(&reserved) {
+        // Both buffers hold `bytes` once made and only grow from there, but
+        // one whose memory couldn't be had for an upload is left empty.
+        if self.upload_reserved.as_ref() == Some(&reserved)
+            && renderer.shm_upload_room() >= 2 * bytes
+        {
             return;
         }
         let started = Instant::now();
@@ -181,7 +189,10 @@ impl Pila {
 }
 
 /// The least room Smithay makes for uploads (its `shm_upload::MIN_BYTES`,
-/// under which uploads skip the buffers).
+/// under which uploads skip the buffers). Should Smithay's grow past it,
+/// a small output's limit is no longer set and
+/// `uploads::an_output_too_small_for_room_still_sets_the_upload_buffers_limit`
+/// fails.
 const MIN_UPLOAD_ROOM: usize = 256 * 1024;
 
 /// What the upload buffers were last made for (`Pila::reserve_uploads`).

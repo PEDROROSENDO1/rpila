@@ -8,10 +8,8 @@
   did before, and those buffers grow at most to a window across every monitor (on a fractional
   scale, drawn at the whole scale above it, as apps without fractional scaling draw). Unplugging
   or disabling a monitor makes them smaller again.
-- **Fixed:** On a fractional scale, the first fullscreen picture of an app without fractional
-  scaling no longer pays for growing those GPU buffers in that frame: they're made ahead at the
-  size such apps draw at. A monitor coming back on in a lighter mode, or the nested window shrunk
-  very small, now sizes them for that too, and applying monitor settings that change neither no
+- **Fixed:** A monitor coming back on in a lighter mode, or the nested window shrunk very small,
+  now sizes those GPU buffers for it too, and applying monitor settings that don't change them no
   longer waits for the GPU.
 
 ## 0.9.10 (2026-11-28)
