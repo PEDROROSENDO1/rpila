@@ -376,7 +376,6 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     for (output, loc) in placed {
         state.space.map_output(&output, loc);
     }
-    state.reserve_uploads();
     applied
 }
 

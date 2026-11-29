@@ -266,3 +266,54 @@ fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffer
         upload_room(s) > reserved
     });
 }
+
+/// Unplugged, an output's pixels leave the upload buffers' limit as an
+/// output turned off does: buffers grown past what they'd take now are made
+/// the size of the largest output again.
+#[test]
+fn upload_buffers_grown_for_an_unplugged_output_shrink_again() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Default::default()
+    });
+    let reserved = upload_room(&pila.settle());
+    let client = pila.client();
+    // 10.2 MB: within both outputs at 8 bytes a pixel, past one.
+    client
+        .window("wide")
+        .size(2560, 1000)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("wide");
+    client.roundtrip();
+    pila.wait("the upload buffers grown for the window", |s| {
+        upload_room(s) > reserved
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("the upload buffers back to one output's size", |s| {
+        upload_room(s) == reserved
+    });
+}
+
+/// A scale changed while running moves the limit too: from scale 1, where a
+/// 2048x1280 buffer is past the 1280x800 output's 8 bytes a pixel, to 1.25,
+/// whose clients without fractional-scale-v1 draw at 2, the window's copies
+/// go through the upload buffers again, which grow for it.
+#[test]
+fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
+    let mut pila = TestPila::start();
+    let reserved = upload_room(&pila.settle());
+    pila.write_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
+    pila.wait("scale 1.25", |s| s["outputs"][0]["scale"] == 1.25);
+    let client = pila.client();
+    client
+        .window("scaled")
+        .size(2048, 1280)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("scaled");
+    client.roundtrip();
+    pila.wait("the upload buffers grown for the window", |s| {
+        upload_room(s) > reserved
+    });
+}

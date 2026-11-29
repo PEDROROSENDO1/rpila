@@ -108,7 +108,8 @@ impl Pila {
     /// largest output (Smithay's `GlesRenderer::reserve_shm_uploads`), so
     /// the first whole-screen picture's commit (swaybg's) finds it ready
     /// instead of paying for it on the event loop. Called as outputs are
-    /// set up, resized or gone; a no-op once the room is there. Uploads of
+    /// set up or gone, as their settings apply (`backend::apply_output_config`)
+    /// and, nested, once a resize has settled; a no-op once the room is there. Uploads of
     /// up to every output's pixels together, at 8 bytes a pixel (a window
     /// across all of them, in the widest format), grow it; larger ones,
     /// which no window on screen needs, are copied without it rather than

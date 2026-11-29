@@ -1,8 +1,10 @@
 //! Nested backend: pila runs as a window inside the host Wayland session.
 
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -17,7 +19,9 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
     reexports::{
         calloop::{
-            EventIterator, EventLoop, EventSource, Poll, PostAction, Readiness, Token, TokenFactory,
+            timer::{TimeoutAction, Timer},
+            EventIterator, EventLoop, EventSource, Poll, PostAction, Readiness, Token,
+            TokenFactory,
         },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{DisplayHandle, Resource},
@@ -36,6 +40,12 @@ use tracing::{error, info, warn};
 use crate::{backend::Backend, frame, render, Pila};
 
 const REFRESH_MHZ: i32 = 60_000;
+
+/// How long the nested window's size holds still before the upload buffers'
+/// room and limit follow it (`Pila::reserve_uploads`): a drag of its edge
+/// resizes it dozens of times, and each change of room waits for the GPU and
+/// fills two buffers the output's size on the event loop.
+const RESIZE_SETTLE: Duration = Duration::from_millis(250);
 
 /// Set when the host went away under Pila (`Nested::Ended`): `main` then
 /// fails rather than quitting as if asked to.
@@ -188,6 +198,8 @@ pub fn init_winit(
     let mut pacing = crate::frame_stats::NestedPacing::default();
     state.backend = Some(Backend::Winit(Box::new(backend)));
     state.reserve_uploads();
+    // The last resize the upload buffers haven't followed yet.
+    let resized_at: Rc<Cell<Option<Instant>>> = Rc::default();
 
     event_loop
         .handle()
@@ -220,8 +232,11 @@ pub fn init_winit(
                     state.refit_to_usable_area();
                     state.configure_lock_surfaces();
                     state.refresh_output_heads();
-                    // Room for a fullscreen client's buffers at the new size.
-                    state.reserve_uploads();
+                    // Room for a fullscreen client's buffers at the new
+                    // size, once it has settled.
+                    if resized_at.replace(Some(Instant::now())).is_none() {
+                        reserve_uploads_when_settled(state, resized_at.clone());
+                    }
                 }
                 WinitEvent::Input(event) => {
                     state.process_input_event(event);
@@ -255,6 +270,31 @@ pub fn init_winit(
 }
 
 /// Draw the frame; whether one was submitted.
+/// Make room for uploads (`Pila::reserve_uploads`) once the window has kept
+/// its size for `RESIZE_SETTLE` since `resized_at`, which resizes meanwhile
+/// move on; it's cleared then, for the next resize to schedule this again.
+fn reserve_uploads_when_settled(state: &Pila, resized_at: Rc<Cell<Option<Instant>>>) {
+    let timer = Timer::from_duration(RESIZE_SETTLE);
+    let pending = resized_at.clone();
+    let inserted = state.loop_handle.insert_source(timer, move |_, _, state| {
+        let Some(at) = pending.get() else {
+            return TimeoutAction::Drop;
+        };
+        let still = at.elapsed();
+        if still < RESIZE_SETTLE {
+            return TimeoutAction::ToDuration(RESIZE_SETTLE - still);
+        }
+        pending.set(None);
+        state.reserve_uploads();
+        TimeoutAction::Drop
+    });
+    if let Err(err) = inserted {
+        // Without it, the room stays at the last size it was made for.
+        warn!(%err, "can't schedule making room for uploads");
+        resized_at.set(None);
+    }
+}
+
 fn redraw(state: &mut Pila, output: &Output, damage_tracker: &mut OutputDamageTracker) -> bool {
     // A destroyed cursor surface falls back to the default arrow.
     if matches!(&state.cursor_status, CursorImageStatus::Surface(s) if !s.is_alive()) {

@@ -632,6 +632,7 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
     });
     info!(name = spec.name, size = ?spec.size, refresh_mhz = spec.refresh_mhz, "output connected");
     apply_output_config(state);
+    state.reserve_uploads();
     state.refit_to_usable_area();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
@@ -654,6 +655,8 @@ pub fn remove_output(state: &mut Pila, name: &str) -> bool {
     if let Some(global) = removed.global {
         state.retire_output(&removed.output, global);
     }
+    // Fewer outputs: the upload buffers' limit too.
+    state.reserve_uploads();
     state.refresh_output_heads();
     state.refresh_workspaces();
     state.queue_redraw();
@@ -748,7 +751,6 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         state.space.unmap_output(&output);
         state.output_removed(&output);
     }
-    state.reserve_uploads();
     true
 }
 
