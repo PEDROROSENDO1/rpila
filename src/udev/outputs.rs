@@ -398,8 +398,7 @@ pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
     retrain_bad_links(state);
     // Once every new output is set up (or failed to be).
     keep_a_screen_on(state);
-    // The built-in screen it may have turned on (`enable_output` leaves
-    // the room to its callers): a no-op if nothing changed.
+    // And the room for uploads, once for the outputs that came and went.
     state.reserve_uploads();
 }
 
@@ -721,7 +720,6 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
     {
         set_vrr(data, id, on);
     }
-    state.reserve_uploads();
     state.refit_to_usable_area();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
@@ -810,9 +808,9 @@ pub(super) fn enable_output(state: &mut Pila, id: OutputId) -> bool {
     data.reapply_gamma(id);
     state.space.map_output(&output, loc);
     layer_map_for_output(&output).arrange();
-    // The upload buffers' room is its callers' to make once every output
-    // has its mode and scale (`fit_to_outputs` after `apply_output_config`):
-    // made here, it'd be made for the mode it came on with, then again.
+    // The room for uploads is made once every output has its mode and
+    // scale (`scan_connectors`, `Pila::fit_to_outputs`), not here for the
+    // mode this one came on with, then again.
     true
 }
 
@@ -930,8 +928,6 @@ pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
     if let Some(global) = surface.global {
         state.retire_output(&surface.output, global);
     }
-    // Fewer outputs: the upload buffers' limit too.
-    state.reserve_uploads();
     state.refresh_output_heads();
     state.queue_redraw();
 }

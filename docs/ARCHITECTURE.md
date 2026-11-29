@@ -705,41 +705,36 @@ Key flows and invariants:
   the kernel faults in as the copy first touches them: a whole 2560x1440 buffer cost 6.5-7.5 ms
   on a Renoir APU and, when the pages had to be found anew, 13 to 22 ms (one call for a whole
   buffer was worse; strips of 64 KiB, still used below 256 KiB, made the slow case rarer). Through buffers
-  whose pages were touched once ahead it's ~2.4-3.5 ms. They're made that large as outputs are
-  set up (`Pila::reserve_uploads`, from each backend's output setup: the largest output's mode,
-  4 bytes a pixel, two of them, kept; `room for uploads` on `pila::frames`), not at the first
-  whole-screen commit; a larger buffer grows them as it comes, up to every output's pixels
-  together at 8 bytes a pixel (a window across them all), and one larger still is copied in
-  strips, so a client can't leave them its huge buffer's size for good. On a fractional scale
-  the limit counts an output's pixels at the integer scale above it, which clients without
-  fractional-scale-v1 draw at (2.56 times the pixels at 1.25); the room made ahead doesn't, as
-  most clients draw at the output's own pixels and room for the others would be kept for good
-  (two 85 MB buffers for a 3840x2160 panel at 1.25) and filled on the event loop at each scale
-  change. The cost falls on those others instead: the buffers take turns, so their first two
-  whole-screen commits each grow one on the event loop (allocated, mapped and filled: tens of
-  milliseconds at that size), and those frames may miss a refresh; again whenever the limit drops
-  under what the buffers grew to (an output unplugged or turned off, a scale or mode change),
-  which makes them the room ahead again. A window across outputs or a format of 8 bytes a pixel
-  grows them the same way: the exception to paying this cost as outputs are set up that
-  CLAUDE.md's performance pillar names. Growing them off the event loop would take a change to
-  Smithay. Room and limit are worked out again as outputs are set up or unplugged,
-  as their modes, scales and places change (`Pila::fit_to_outputs`, every backend: settings
-  applied, outputs turned on or off, a lighter mode one came back on with) and, nested, once the
-  window has kept its size for `RESIZE_SETTLE` (`winit.rs`: a drag of its edge resizes it dozens
-  of times); making room waits for the GPU to be done with both buffers and fills any it makes
-  anew, on the event loop, so it's asked only when the room, the limit or the renderer is new
-  (`upload::Reserved`; `upload_reserves` in `state_json` counts the requests), or when a buffer
-  holds less than the room made: an upload that couldn't grow one (its memory couldn't be had)
-  leaves it empty, and the fork's `shm_upload_least_room` (`upload_least_room` in `state_json`)
-  tells it, so the next output change makes it again rather than each larger upload as it comes
-  (no test can make an allocation fail). On bare metal
-  `enable_output` leaves it to its callers, so settings that turn an output on make it once,
-  with the modes and scales they set. Smithay makes no
-  room under 256 KiB, and kept its limit then: Pila asks for at least that much
-  (`MIN_UPLOAD_ROOM`), so a nested window shrunk that small sets it too. With fewer outputs, a
-  buffer grown past the limit is made the largest output's size again (`upload_room` in
-  `state_json`, headless). With no output left they're kept as they
-  are, for the outputs to come. `scripts/check` fails a copy over
+  whose pages were touched once ahead it's ~2.4-3.5 ms. They're made ahead as outputs are set up
+  (`Pila::reserve_uploads`; `room for uploads` on `pila::frames`, with the buffers it `made`),
+  not at the first whole-screen commit: two of them, kept, each the largest output's pixels at 4
+  bytes a pixel as clients draw them. On a fractional scale that's at the integer scale above
+  it, which clients without fractional-scale-v1 draw at (GTK 3's and Qt 5's, in shared memory):
+  the output's logical size times that scale each way, 2.56 times its pixels at 1.25. That room
+  is kept whether such a client runs or not (75 MB against 29 for a 2560x1440 output at 1.25,
+  12 ms to make against 5), the price of none paying for it later, as the performance pillar has
+  one-time costs paid: a copy that has to grow its buffer makes it anew, pages touched, on the
+  event loop, about twice a copy's time (11 to 13 ms against 5 to 6 for a 4096x2304 buffer;
+  these, headless on a Renoir APU on mains), and with the room at the output's own pixels, as
+  0.9.10 made it, each step of such a client's window made larger did (5 to 13 ms a commit
+  against 3 to 6, the larger ones past the 8 ms `scripts/check` gives a copy). An upload past the room still
+  grows a buffer (a window across outputs, a format of 8 bytes a pixel): to twice what it held,
+  so uploads that get larger one after the other grow each buffer a few times at most, not each
+  time (twice in all for a window made larger across two outputs, against once a step), up to a
+  limit, every output's pixels together, as drawn, at 8 bytes a pixel (a window across them
+  all); one larger still is copied in strips, so a client can't leave them its huge buffer's
+  size for good. Room and limit follow the outputs: `reserve_uploads` runs when they come and go
+  (bare metal: once per scan of the connectors, `scan_connectors`, when every new output has its
+  mode and scale), when their modes, scales and places change (`Pila::fit_to_outputs`, every
+  backend: settings applied, outputs turned on or off, a lighter mode one came back on with)
+  and, nested, once the window has kept its size for `RESIZE_SETTLE` (`winit.rs`: a drag of its
+  edge resizes it dozens of times). A change that makes the room larger makes both buffers anew
+  then, as startup does (a scale set to 1.25 while running: those 12 ms, once). Asking again
+  costs nothing: Smithay leaves a buffer that holds the room and no more
+  than the limit as it is, without waiting for the GPU, and makes the room's size one short of
+  it (new, or emptied by an upload whose memory couldn't be had) or past the limit (fewer
+  outputs, a lower scale): `upload_room` and `upload_buffers_made` in `state_json`, headless.
+  With no output left they're kept as they are, for the outputs to come. `scripts/check` fails a copy over
   8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
   imported as before (no copy). The copy's time is counted apart, an `uploads` line on
   `pila::frames` (`record_upload`), and `early_uploads` in `state_json` counts those commits.

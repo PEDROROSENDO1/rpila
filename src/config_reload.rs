@@ -247,8 +247,8 @@ impl Pila {
         self.fixup_windows();
         self.configure_lock_surfaces();
         self.refresh_output_heads();
-        // Modes, scales and outputs on or off: the upload buffers' room
-        // and limit.
+        // Modes, scales and outputs on or off: the room for uploads and
+        // its limit.
         self.reserve_uploads();
         self.queue_redraw();
     }

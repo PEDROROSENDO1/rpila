@@ -8,9 +8,15 @@
   did before, and those buffers grow at most to a window across every monitor (on a fractional
   scale, drawn at the whole scale above it, as apps without fractional scaling draw). Unplugging
   or disabling a monitor makes them smaller again.
+- **Fixed:** On a monitor with a fractional scale, an app without fractional scaling that draws
+  in shared memory (GTK 3 and Qt 5 apps, which draw at the whole scale above it) no longer makes
+  Pila take twice as long over each copy as its window is made larger (up to 13 ms a step on a
+  2560x1440 monitor at 1.25), nor over its first whole-screen pictures, which could miss a
+  refresh: those GPU buffers are made ahead at the size such apps draw at, and one that still
+  has to grow (a window across two monitors) doubles instead of growing at every copy.
 - **Fixed:** A monitor coming back on in a lighter mode, or the nested window shrunk very small,
-  now sizes those GPU buffers for it too, and applying monitor settings that don't change them no
-  longer waits for the GPU.
+  now sizes those GPU buffers for it too; several monitors found at once size them once, and
+  applying monitor settings that don't change them no longer waits for the GPU.
 
 ## 0.9.10 (2026-11-28)
 

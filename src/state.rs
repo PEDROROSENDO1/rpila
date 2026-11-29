@@ -150,12 +150,6 @@ pub struct Pila {
     /// Commits whose shm buffers were uploaded right away (`upload.rs`), for
     /// the tests.
     pub early_uploads: u64,
-    /// The renderer, room and limit the upload buffers were last made for
-    /// (`Pila::reserve_uploads`), which does nothing while they hold.
-    pub upload_reserved: Option<crate::upload::Reserved>,
-    /// Times the renderer was asked to make room for uploads
-    /// (`Pila::reserve_uploads`), for the tests.
-    pub upload_reserves: u64,
     /// Clients or input were handled this iteration: `after_frames` does its
     /// housekeeping even if no output was drawn (the change may show on
     /// none: a minimized window's title for the taskbar, a capture's window).
@@ -625,8 +619,6 @@ impl Pila {
             config_reload_pending: false,
             frames_drawn: 0,
             early_uploads: 0,
-            upload_reserved: None,
-            upload_reserves: 0,
             housekeeping: false,
             input_activity: false,
             capture_due: false,

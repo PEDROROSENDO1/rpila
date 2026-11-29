@@ -446,17 +446,13 @@ impl Pila {
         state["idle_inhibited"] = self.idle_inhibited().into();
         state["idle_inhibitors"] = idle_inhibitors.into();
         state["capture_indicator"] = capture_indicator;
-        // The bytes the renderer keeps for large shm copies
-        // (`Pila::reserve_uploads`), headless only.
+        // The bytes the renderer's buffers for large shm copies hold
+        // (`Pila::reserve_uploads`), and the times one was made, or made
+        // again at another size: headless only.
         state["upload_room"] = headless.map(|data| data.renderer.shm_upload_room()).into();
-        // What the buffer holding least of them holds: under the room made
-        // ahead, one was emptied (`Pila::reserve_uploads` makes it again).
-        state["upload_least_room"] = headless
-            .map(|data| data.renderer.shm_upload_least_room())
+        state["upload_buffers_made"] = headless
+            .map(|data| data.renderer.shm_upload_buffers_made())
             .into();
-        // Times the renderer was asked to make room for uploads
-        // (`Pila::reserve_uploads`), made or not.
-        state["upload_reserves"] = self.upload_reserves.into();
         state
     }
 }

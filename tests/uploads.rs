@@ -157,6 +157,27 @@ fn upload_room(state: &Value) -> u64 {
     state["upload_room"].as_u64().expect("upload_room")
 }
 
+/// Times one of the upload buffers was made, or made again at another size.
+fn buffers_made(state: &Value) -> u64 {
+    state["upload_buffers_made"]
+        .as_u64()
+        .expect("upload_buffers_made")
+}
+
+/// Commit a whole buffer of `size` for `window`, a frame after its last,
+/// and wait for its copy.
+fn draw(pila: &mut TestPila, client: &Client, window: Window, size: (i32, i32)) {
+    let before = early_uploads(&pila.settle());
+    client.draw(window, Some(size));
+    client.roundtrip();
+    pila.wait("the buffer uploaded at its commit", |s| {
+        early_uploads(s) > before
+    });
+}
+
+/// One upload buffer's room for the 1280x800 output, 4 bytes a pixel.
+const ROOM: u64 = 1280 * 800 * 4;
+
 /// A buffer larger than every output together is copied without the
 /// renderer's pixel unpack buffers (Pila's Smithay), in strips: they'd grow
 /// to its size and keep it for good, after its client is gone, and a client
@@ -165,7 +186,7 @@ fn upload_room(state: &Value) -> u64 {
 fn a_buffer_larger_than_the_outputs_isnt_kept_for_uploads() {
     let mut pila = TestPila::start();
     let reserved = upload_room(&pila.settle());
-    assert!(reserved > 0, "no room made for uploads");
+    assert_eq!(reserved, 2 * ROOM, "no room made for uploads");
     let client = pila.client();
     // 12 MB, where the 1280x800 output takes 4 MB, 8 at 8 bytes a pixel.
     client
@@ -217,8 +238,39 @@ fn a_window_across_two_outputs_still_uploads_through_the_buffers() {
     });
 }
 
-/// With fewer outputs, upload buffers grown past what they'd take now are
-/// made the size of the largest output again, not kept.
+/// A window made larger step by step (a drag of its edge, here across two
+/// outputs) commits a larger buffer each time. The upload buffers don't
+/// grow at each: one that must grow is made twice what it held (Pila's
+/// Smithay), so each of the two grows once for all of them. Making one anew
+/// holds the event loop about twice as long as a copy.
+#[test]
+fn uploads_that_get_larger_grow_the_buffers_by_doubling_not_at_each_one() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Default::default()
+    });
+    let state = pila.settle();
+    let made = buffers_made(&state);
+    assert_eq!(upload_room(&state), 2 * ROOM);
+    let client = pila.client();
+    let window = client.window("wide").size(1300, 800).create();
+    pila.wait_focus("wide");
+    client.roundtrip();
+    // From just past one output's 4 MB to 8 MB, twice that.
+    for width in (1400..=2500).step_by(100) {
+        draw(&mut pila, &client, window, (width, 800));
+    }
+    let state = pila.settle();
+    assert_eq!(
+        buffers_made(&state),
+        made + 2,
+        "an upload buffer grew more than once for uploads within twice its room"
+    );
+    assert_eq!(upload_room(&state), 4 * ROOM);
+}
+
+/// With fewer outputs, upload buffers grown past the limit they'd have now
+/// are made the size of the largest output again, not kept.
 #[test]
 fn upload_buffers_grown_for_an_output_gone_shrink_again() {
     let mut pila = TestPila::start_with(Options {
@@ -245,37 +297,49 @@ fn upload_buffers_grown_for_an_output_gone_shrink_again() {
     });
 }
 
-/// On a fractional scale the room made ahead is the output's own pixels,
-/// which most clients (those with fractional-scale-v1) draw at, not the
-/// 2.56 times as many at 1.25 of those that draw at the integer scale
-/// above: that room would be kept for good (two 85 MB buffers for a
-/// 3840x2160 panel), for everyone.
-#[test]
-fn the_room_made_ahead_on_a_fractional_scale_is_the_outputs_own_pixels() {
-    let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
-    let state = pila.settle();
-    assert_eq!(upload_room(&state), 2 * 1280 * 800 * 4);
-    // Each of the two buffers holds the output's pixels: what
-    // `reserve_uploads` compares with the room made, to make an emptied one
-    // again.
-    assert_eq!(state["upload_least_room"].as_u64(), Some(1280 * 800 * 4));
-}
-
 /// A client that knows only integer scales draws a maximized window on a
 /// 1280x800 output at scale 1.25 (1024x640 logical) at scale 2: a 2048x1280
-/// buffer, 2.56 times the output's pixels. Its copies still go through the
-/// upload buffers, which grow for it: the room made ahead is the output's
-/// own pixels, which most clients draw at, so each of its first two copies
-/// grows one of the two. (The test client draws at scale 1, a buffer of
-/// that size.)
+/// buffer, 2.56 times the output's pixels. The room made ahead takes it, in
+/// each of the two buffers, so no commit of its makes one anew on the event
+/// loop. (The test client draws at scale 1, a buffer of that size.)
+#[test]
+fn the_room_made_ahead_on_a_fractional_scale_takes_a_buffer_drawn_at_the_scale_above() {
+    let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
+    let state = pila.settle();
+    let (room, made) = (upload_room(&state), buffers_made(&state));
+    assert_eq!(
+        room,
+        2 * 2048 * 1280 * 4,
+        "no room made ahead for a buffer drawn at scale 2"
+    );
+    let client = pila.client();
+    let window = client.window("scaled").size(2048, 1280).create();
+    pila.wait_focus("scaled");
+    client.roundtrip();
+    // Through each of the two buffers.
+    draw(&mut pila, &client, window, (2048, 1280));
+    draw(&mut pila, &client, window, (2048, 1280));
+    let state = pila.settle();
+    assert_eq!(
+        buffers_made(&state),
+        made,
+        "an upload buffer was made anew for a whole-screen buffer"
+    );
+    assert_eq!(upload_room(&state), room);
+}
+
+/// The limit counts an output's pixels at that scale too: at 1.25 a
+/// 2400x1600 buffer (15.4 MB), past the room made ahead for a 2048x1280 one
+/// but within twice that, still goes through the upload buffers, which grow
+/// for it.
 #[test]
 fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffers() {
     let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
     let reserved = upload_room(&pila.settle());
     let client = pila.client();
-    let window = client
+    client
         .window("scaled")
-        .size(2048, 1280)
+        .size(2400, 1600)
         .color([0xff, 0x20, 0x40, 0x60])
         .create();
     pila.wait_focus("scaled");
@@ -283,20 +347,11 @@ fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffer
     pila.wait("the upload buffers grown for the window", |s| {
         upload_room(s) > reserved
     });
-    // The two buffers take turns: the next whole-buffer copy grows the
-    // other one, and both then hold the window's buffer.
-    let before = early_uploads(&pila.settle());
-    client.draw(window, Some((2048, 1280)));
-    client.roundtrip();
-    pila.wait("the next copy uploaded", |s| early_uploads(s) > before);
-    pila.wait("both upload buffers grown for the window", |s| {
-        upload_room(s) == 2 * 2048 * 1280 * 4
-    });
 }
 
 /// Unplugged, an output's pixels leave the upload buffers' limit as an
-/// output turned off does: buffers grown past what they'd take now are made
-/// the size of the largest output again.
+/// output turned off does: buffers grown past it are made the size of the
+/// largest output again.
 #[test]
 fn upload_buffers_grown_for_an_unplugged_output_shrink_again() {
     let mut pila = TestPila::start_with(Options {
@@ -322,17 +377,17 @@ fn upload_buffers_grown_for_an_unplugged_output_shrink_again() {
     });
 }
 
-/// A scale changed while running moves the limit too: at scale 1 a
-/// 2400x1600 buffer is past the 1280x800 output's 8 bytes a pixel and is
-/// copied in strips, the buffers as they were; at 1.25, whose clients
-/// without fractional-scale-v1 draw at 2, its copies go through the upload
-/// buffers, which grow for it.
+/// A scale changed while running moves the room and its limit: at scale 1
+/// a 2400x1600 buffer is past the 1280x800 output's limit (8 bytes a pixel)
+/// and is copied in strips, the buffers as they were; at 1.25, whose
+/// clients without fractional-scale-v1 draw at 2, the room is made for
+/// their 2048x1280 buffer, and the 2400x1600 one, now within the limit,
+/// goes through the buffers, one of which grows for it.
 #[test]
-fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
+fn a_scale_changed_while_running_moves_the_upload_buffers_room_and_limit() {
     let mut pila = TestPila::start();
-    let state = pila.settle();
-    let reserved = upload_room(&state);
-    let before = early_uploads(&state);
+    let reserved = upload_room(&pila.settle());
+    assert_eq!(reserved, 2 * ROOM);
     let client = pila.client();
     let window = client
         .window("big")
@@ -341,9 +396,7 @@ fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
         .create();
     pila.wait_focus("big");
     client.roundtrip();
-    pila.wait("the window's buffer uploaded", |s| {
-        early_uploads(s) > before
-    });
+    draw(&mut pila, &client, window, (2400, 1600));
     assert_eq!(
         upload_room(&pila.settle()),
         reserved,
@@ -351,17 +404,20 @@ fn a_scale_changed_while_running_moves_the_upload_buffers_limit() {
     );
     pila.write_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
     pila.wait("scale 1.25", |s| s["outputs"][0]["scale"] == 1.25);
-    let rescaled = upload_room(&pila.settle());
-    client.draw(window, None);
-    client.roundtrip();
-    pila.wait("the upload buffers grown for the window", |s| {
+    let rescaled = 2 * 2048 * 1280 * 4;
+    pila.wait("room for a buffer drawn at scale 2", |s| {
+        upload_room(s) == rescaled
+    });
+    draw(&mut pila, &client, window, (2400, 1600));
+    pila.wait("an upload buffer grown for the window", |s| {
         upload_room(s) > rescaled
     });
 }
 
-/// An output too small for Smithay to make room for (a nested window shrunk
-/// to 200x200: under 256 KiB) still sets the limit, and buffers grown past
-/// it are made small again: a 6.4 MB buffer is then copied in strips.
+/// An output too small for uploads its size to go through the buffers (a
+/// nested window shrunk to 200x200: under 256 KiB) still sets their limit,
+/// and buffers grown past it are made small again: a 6.4 MB buffer is then
+/// copied in strips.
 #[test]
 fn an_output_too_small_for_room_still_sets_the_upload_buffers_limit() {
     let mut pila = TestPila::start_with(Options {
@@ -394,23 +450,32 @@ fn an_output_too_small_for_room_still_sets_the_upload_buffers_limit() {
     );
 }
 
-/// Output settings applied again with nothing that moves the room or limit
-/// (an output moved) don't make room anew, which waits for the GPU on the
-/// event loop.
+/// Output settings applied again with nothing that moves the room or its
+/// limit (an output moved) leave the upload buffers as they are, those
+/// grown for an upload too: making one anew holds the event loop.
 #[test]
-fn output_settings_that_leave_the_room_as_it_was_make_no_room_anew() {
+fn output_settings_that_leave_the_room_as_it_was_make_no_buffer_anew() {
     let mut pila = TestPila::start();
-    let reserves = pila.settle()["upload_reserves"]
-        .as_u64()
-        .expect("upload_reserves");
-    assert!(reserves > 0, "no room made for uploads");
+    let client = pila.client();
+    // 6 MB: past one buffer's 4 MB, within the limit's 8.
+    let window = client.window("big").size(1500, 1000).create();
+    pila.wait_focus("big");
+    client.roundtrip();
+    // Through each of the two buffers, which grow for it.
+    draw(&mut pila, &client, window, (1500, 1000));
+    draw(&mut pila, &client, window, (1500, 1000));
+    let state = pila.settle();
+    let made = buffers_made(&state);
+    assert_eq!(upload_room(&state), 4 * ROOM);
     pila.write_config("[[output]]\nname = \"HEADLESS-1\"\nposition = [100, 0]\n");
     pila.wait("the output moved", |s| {
         rect(&s["outputs"][0]["geometry"]).0 == 100
     });
+    let state = pila.settle();
     assert_eq!(
-        pila.settle()["upload_reserves"].as_u64(),
-        Some(reserves),
-        "room made again for the same outputs"
+        buffers_made(&state),
+        made,
+        "an upload buffer was made again for the same outputs"
     );
+    assert_eq!(upload_room(&state), 4 * ROOM);
 }

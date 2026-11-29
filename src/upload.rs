@@ -104,111 +104,71 @@ impl Pila {
         self.record_upload(cpu, size);
     }
 
-    /// Make room in the renderer for uploads of a buffer the size of the
-    /// largest output (Smithay's `GlesRenderer::reserve_shm_uploads`), so
-    /// the first whole-screen picture's commit (swaybg's) finds it ready
-    /// instead of paying for it on the event loop. Called as outputs are
-    /// set up or gone, as their modes, scales and places change
-    /// (`Pila::fit_to_outputs`) and, nested, once a resize has settled.
-    /// Making room waits for the GPU to be done with both buffers, so it's
-    /// asked only when the room or limit it would make is new, the
-    /// renderer is, or a buffer holds less than it (`Reserved`). Uploads of
-    /// up to every output's pixels together, at 8 bytes a pixel (a window
-    /// across all of them, in the widest format), grow it; larger ones,
-    /// which no window on screen needs, are copied without it rather than
-    /// leave it that large for good. On a fractional scale the limit counts
-    /// an output's pixels at the integer scale above it, which clients
-    /// without fractional-scale-v1 draw at (`scale::buffer_scale`): 2.56
-    /// times as many at 1.25. The room made ahead doesn't: most clients
-    /// draw at the output's own pixels, and room for the others would be
-    /// kept for good (two buffers of 85 MB for a 3840x2160 panel at 1.25)
-    /// and filled on the event loop at each scale change. The cost falls
-    /// on those others instead: the two buffers take turns, so their first
-    /// two whole-screen commits each grow one, on the event loop
-    /// (allocated, mapped and filled: tens of milliseconds at that size),
-    /// and those frames may miss a refresh; again after the limit drops
-    /// under what they grew to (`reserve_shm_uploads` makes them `bytes`
-    /// again). Growing them off the event loop would take a change to
-    /// Smithay. A window across outputs, or a format of 8 bytes a pixel,
-    /// grows them the same way.
+    /// Make room in the renderer for uploads of a whole-screen buffer
+    /// (Smithay's `GlesRenderer::reserve_shm_uploads`), so its commit finds
+    /// the room ready (swaybg's first picture, a window made fullscreen)
+    /// instead of paying for it on the event loop: the largest output's
+    /// pixels at 4 bytes each, as clients draw them. On a fractional scale
+    /// that's at the integer scale above it, which clients without
+    /// fractional-scale-v1 draw at (`scale::buffer_scale`; GTK 3's and
+    /// Qt 5's, in shared memory): 2.56 times the pixels at 1.25. That room
+    /// is kept whether such a client runs or not, the price of none of them
+    /// paying for it later: a copy that has to grow its buffer takes about
+    /// twice as long (11 to 13 ms against 5 to 6 for a 4096x2304 buffer on
+    /// a Renoir APU), and with the room at the output's own pixels each
+    /// step of such a client's window made larger did ("Uploads" in
+    /// docs/ARCHITECTURE.md has the measurements).
+    ///
+    /// Uploads past the room still go through the buffers, which grow for
+    /// them by doubling (a window across outputs, a format of 8 bytes a
+    /// pixel), up to a limit: every output's pixels together, as drawn, at
+    /// 8 bytes each. Larger ones, which no window on screen needs, are
+    /// copied without the buffers rather than leave them that large for
+    /// good.
+    ///
+    /// Called whenever the outputs may have changed: asking again for the
+    /// room that's there costs nothing, and a buffer short of it (new, or
+    /// emptied by an upload whose memory couldn't be had) or past the limit
+    /// (fewer outputs, a lower scale) is made the room's size.
     pub fn reserve_uploads(&mut self) {
-        let outputs: Vec<(usize, usize)> = self
+        // Each output's pixels as a client told only its integer scale
+        // draws them: its logical size times that scale, each way. No fewer
+        // than its own, which a client told its fractional scale draws.
+        let drawn: Vec<usize> = self
             .space
             .outputs()
             .filter_map(|output| {
-                let mode = output.current_mode()?;
-                let pixels = mode.size.w.max(0) as usize * mode.size.h.max(0) as usize;
-                let scale = crate::scale::output_scale(output);
-                let ratio = crate::scale::buffer_scale(scale) as f64 / scale.x;
-                Some((pixels, (pixels as f64 * ratio * ratio).ceil() as usize))
+                let size = self.space.output_geometry(output)?.size;
+                let scale = crate::scale::buffer_scale(crate::scale::output_scale(output)) as usize;
+                Some(size.w.max(0) as usize * scale * size.h.max(0) as usize * scale)
             })
             .collect();
-        let Some(largest) = outputs.iter().map(|(pixels, _)| *pixels).max() else {
+        let Some(largest) = drawn.iter().max() else {
             return;
         };
-        // Smithay makes no room under `MIN_UPLOAD_ROOM`, and then keeps
-        // the limit it had: a nested window shrunk that small asks for that
-        // much, to have the limit set and larger buffers made small again.
-        let bytes = (largest * 4).max(MIN_UPLOAD_ROOM);
-        let limit = outputs.iter().map(|(_, drawn)| drawn).sum::<usize>() * 8;
+        let bytes = largest * 4;
+        let limit = drawn.iter().sum::<usize>() * 8;
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
         let Some(mut renderer) = backend.renderer() else {
             return;
         };
-        let reserved = Reserved {
-            context: renderer.context_id(),
-            bytes,
-            limit,
-        };
-        // A buffer an upload couldn't grow (its memory couldn't be had) is
-        // left empty: made again here, at the next output change, rather
-        // than by each larger upload as it comes.
-        if self.upload_reserved.as_ref() == Some(&reserved)
-            && renderer.shm_upload_least_room() >= bytes
-        {
-            return;
-        }
+        let made = renderer.shm_upload_buffers_made();
         let started = Instant::now();
-        let made = renderer.reserve_shm_uploads(bytes, limit);
-        drop(renderer);
-        self.upload_reserves += 1;
-        match made {
-            Ok(made) => {
-                tracing::debug!(
-                    target: "pila::frames",
-                    bytes,
-                    limit,
-                    reserved = made,
-                    cpu_ms = started.elapsed().as_secs_f64() * 1000.0,
-                    "room for uploads"
-                );
-                // Not made (no GLES 3, or the buffers couldn't be had): the
-                // next call tries again.
-                self.upload_reserved = made.then_some(reserved);
-            }
-            Err(err) => {
-                tracing::warn!(%err, "no room made for uploads");
-                self.upload_reserved = None;
-            }
+        match renderer.reserve_shm_uploads(bytes, limit) {
+            Ok(reserved) => tracing::debug!(
+                target: "pila::frames",
+                bytes,
+                limit,
+                reserved,
+                made = renderer.shm_upload_buffers_made() - made,
+                cpu_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "room for uploads"
+            ),
+            Err(err) => tracing::warn!(%err, "no room made for uploads"),
         }
     }
-}
-
-/// The least room Smithay makes for uploads (its `shm_upload::MIN_BYTES`,
-/// under which uploads skip the buffers). Should Smithay's grow past it,
-/// a small output's limit is no longer set and
-/// `uploads::an_output_too_small_for_room_still_sets_the_upload_buffers_limit`
-/// fails.
-const MIN_UPLOAD_ROOM: usize = 256 * 1024;
-
-/// What the upload buffers were last made for (`Pila::reserve_uploads`).
-#[derive(Debug, PartialEq)]
-pub struct Reserved {
-    context: ContextId<GlesTexture>,
-    bytes: usize,
-    limit: usize,
 }
 
 /// Whether a surface of `surface`'s tree shows an shm buffer that has no

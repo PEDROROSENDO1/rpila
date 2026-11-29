@@ -655,7 +655,7 @@ pub fn remove_output(state: &mut Pila, name: &str) -> bool {
     if let Some(global) = removed.global {
         state.retire_output(&removed.output, global);
     }
-    // Fewer outputs: the upload buffers' limit too.
+    // Fewer outputs: the room for uploads and its limit too.
     state.reserve_uploads();
     state.refresh_output_heads();
     state.refresh_workspaces();

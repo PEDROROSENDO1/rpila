@@ -41,10 +41,10 @@ use crate::{backend::Backend, frame, render, Pila};
 
 const REFRESH_MHZ: i32 = 60_000;
 
-/// How long the nested window's size holds still before the upload buffers'
-/// room and limit follow it (`Pila::reserve_uploads`): a drag of its edge
-/// resizes it dozens of times, and each change of room waits for the GPU and
-/// fills two buffers the output's size on the event loop.
+/// How long the nested window's size holds still before the room for
+/// uploads and its limit follow it (`Pila::reserve_uploads`): a drag of its
+/// edge resizes it dozens of times, and each larger room makes two buffers
+/// the output's size anew on the event loop.
 const RESIZE_SETTLE: Duration = Duration::from_millis(250);
 
 /// Set when the host went away under Pila (`Nested::Ended`): `main` then

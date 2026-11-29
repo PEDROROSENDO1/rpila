@@ -70,13 +70,16 @@ pipewire = "0.10"
 #   `x11::xwayland_stops_when_idle_if_asked` fails on the leaked sources);
 # - shm buffers uploaded to their textures in strips of at most 64 KiB, and
 #   from 256 KiB through two pixel unpack buffers of the renderer's own,
-#   made ahead and grown up to a limit (`GlesRenderer::reserve_shm_uploads`,
-#   `shm_upload_room`, `shm_upload_least_room`): given client memory, radeonsi copies into a staging
-#   buffer it allocates, whose pages the kernel faults in, 10 to 22 ms of the
-#   event loop for a whole 1920x1080 or 2560x1440 buffer (`scripts/check`'s
-#   shm copies within 8 ms each fails without, on bare metal;
-#   `uploads::a_buffer_larger_than_the_outputs_isnt_kept_for_uploads` fails
-#   without the limit; Pila doesn't build without either function);
+#   made ahead, grown by doubling and up to a limit
+#   (`GlesRenderer::reserve_shm_uploads`, `shm_upload_room`,
+#   `shm_upload_buffers_made`): given client memory, radeonsi copies into a
+#   staging buffer it allocates, whose pages the kernel faults in, 10 to 22 ms
+#   of the event loop for a whole 1920x1080 or 2560x1440 buffer
+#   (`scripts/check`'s shm copies within 8 ms each fails without, on bare
+#   metal; `uploads::a_buffer_larger_than_the_outputs_isnt_kept_for_uploads`
+#   fails without the limit,
+#   `uploads::uploads_that_get_larger_grow_the_buffers_by_doubling_not_at_each_one`
+#   without the doubling; Pila doesn't build without the three functions);
 # - `XdgForeignState::exported_surface`: the surface exported as a handle, so
 #   the share picker names an app without an app id by the window it asks
 #   from (`portal::an_app_without_an_app_id_is_named_by_its_window` doesn't
@@ -86,7 +89,7 @@ pipewire = "0.10"
 # `https://github.com/Smithay/smithay.git` once it has them.
 [dependencies.smithay]
 git = "https://github.com/igalmarino/smithay.git"
-rev = "09f07e0608b3cb8614fcc5036fae598a1e56b798"
+rev = "0c0fdd92bc22fd90ca79ec285cdfff79caa2b4a4"
 default-features = false
 features = [
     "backend_winit",
