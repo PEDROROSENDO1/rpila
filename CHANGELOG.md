@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.11 (2026-11-28)
 
 - **Fixed:** A client's shared-memory buffer larger than all the monitors together (any app could
   commit one of a gigabyte or more) no longer leaves the GPU buffers that large copies go through
