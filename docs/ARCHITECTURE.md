@@ -709,15 +709,21 @@ Key flows and invariants:
   set up (`Pila::reserve_uploads`, from each backend's output setup: the largest output's mode,
   4 bytes a pixel, two of them, kept; `room for uploads` on `pila::frames`), not at the first
   whole-screen commit; a larger buffer grows them as it comes, up to every output's pixels
-  together at 8 bytes a pixel (a window across them all; on a fractional scale, at the integer
-  scale above it, which clients without fractional-scale-v1 draw at: 2.56 times the pixels at
-  1.25), and one larger still is copied in strips, so a client can't leave them its huge
-  buffer's size for good. The limit is worked out again as outputs are set up or unplugged, as
-  their settings apply (`backend::apply_output_config`, every backend: modes, scales, outputs
-  turned on or off) and, nested, once the window has kept its size for `RESIZE_SETTLE`
-  (`winit.rs`: a drag of its edge resizes it dozens of times, and each change of room waits for
-  the GPU and fills two buffers on the event loop); with fewer outputs, a buffer grown past it
-  is made the largest output's size again (`upload_room` in `state_json`, headless). With no output left they're kept as they
+  together at 8 bytes a pixel (a window across them all), and one larger still is copied in
+  strips, so a client can't leave them its huge buffer's size for good. On a fractional scale
+  both count an output's pixels at the integer scale above it, which clients without
+  fractional-scale-v1 draw at (2.56 times the pixels at 1.25), so such a client's fullscreen
+  window finds the room made too. They're worked out again as outputs are set up or unplugged,
+  as their modes, scales and places change (`Pila::fit_to_outputs`, every backend: settings
+  applied, outputs turned on or off, a lighter mode one came back on with) and, nested, once the
+  window has kept its size for `RESIZE_SETTLE` (`winit.rs`: a drag of its edge resizes it dozens
+  of times); making room waits for the GPU to be done with both buffers and fills any it makes
+  anew, on the event loop, so it's asked only when the room, the limit or the renderer is new
+  (`upload::Reserved`; `upload_reserves` in `state_json` counts the times). Smithay makes no
+  room under 256 KiB, and kept its limit then: Pila asks for at least that much
+  (`MIN_UPLOAD_ROOM`), so a nested window shrunk that small sets it too. With fewer outputs, a
+  buffer grown past the limit is made the largest output's size again (`upload_room` in
+  `state_json`, headless). With no output left they're kept as they
   are, for the outputs to come. `scripts/check` fails a copy over
   8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
   imported as before (no copy). The copy's time is counted apart, an `uploads` line on

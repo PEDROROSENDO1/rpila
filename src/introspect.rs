@@ -449,6 +449,8 @@ impl Pila {
         // The bytes the renderer keeps for large shm copies
         // (`Pila::reserve_uploads`), headless only.
         state["upload_room"] = headless.map(|data| data.renderer.shm_upload_room()).into();
+        // Times room for uploads was made (`Pila::reserve_uploads`).
+        state["upload_reserves"] = self.upload_reserves.into();
         state
     }
 }

@@ -260,7 +260,7 @@ pub fn apply_other_gpus(state: &mut crate::Pila) {
 /// Apply the outputs' settings (`[[output]]` with the runtime overrides on
 /// top) as the backend can. Whether it could do all of it.
 pub fn apply_output_config(state: &mut crate::Pila) -> bool {
-    let applied = match state.backend {
+    match state.backend {
         Some(Backend::Udev(_)) => crate::udev::apply_output_config(state),
         Some(Backend::Winit(_)) => {
             state.apply_nested_scale();
@@ -268,8 +268,5 @@ pub fn apply_output_config(state: &mut crate::Pila) -> bool {
         }
         Some(Backend::Headless(_)) => crate::headless::apply_output_config(state),
         None => true,
-    };
-    // Modes, scales and outputs on or off: the upload buffers' limit.
-    state.reserve_uploads();
-    applied
+    }
 }
