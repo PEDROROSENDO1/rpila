@@ -11,9 +11,9 @@
 - **Fixed:** A client's shared-memory buffer larger than all the monitors together (any app could
   commit one of a gigabyte or more) no longer leaves the GPU buffers that large copies go through
   (new in 0.9.10) at its size until Pila exits: copies that large go straight to the GPU, as they
-  did before, and those buffers grow at most to a window across every monitor (on a fractional
-  scale, drawn at the whole scale above it, as apps without fractional scaling draw). Unplugging
-  or disabling a monitor makes them smaller again.
+  did before, and each of those two buffers grows at most to a window across every monitor (on
+  a fractional scale, drawn at the whole scale above it, as apps without fractional scaling
+  draw). Unplugging or disabling a monitor makes them smaller again.
 - **Fixed:** On a monitor with a fractional scale, an app without fractional scaling that draws
   in shared memory (GTK 3 and Qt 5 apps, which draw at the whole scale above it) no longer makes
   Pila take twice as long over each copy as its window is made larger (up to 13 ms a step on a

@@ -734,6 +734,10 @@ Key flows and invariants:
   than the limit as it is, without waiting for the GPU, and makes the room's size one short of
   it (new, or emptied by an upload whose memory couldn't be had) or past the limit (fewer
   outputs, a lower scale): `upload_room` and `upload_buffers_made` in `state_json`, headless.
+  Room and limit are each buffer's, so the two together hold twice them: for two 3840x2160
+  outputs at 1.5, 118 MB kept from the start, 236 MB once a window across both was drawn at
+  the scale above, and 472 MB at most (8 bytes a pixel, or a window past the outputs), until
+  the limit drops: they aren't made smaller for standing idle.
   With no output left they're kept as they are, for the outputs to come. `scripts/check` fails a copy over
   8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
   imported as before (no copy). The copy's time is counted apart, an `uploads` line on

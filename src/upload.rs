@@ -124,7 +124,8 @@ impl Pila {
     /// pixel), up to a limit: every output's pixels together, as drawn, at
     /// 8 bytes each. Larger ones, which no window on screen needs, are
     /// copied without the buffers rather than leave them that large for
-    /// good.
+    /// good. Room and limit are each buffer's: the two together hold twice
+    /// them.
     ///
     /// Called whenever the outputs may have changed: asking again for the
     /// room that's there costs nothing, and a buffer short of it (new, or
