@@ -245,6 +245,17 @@ fn upload_buffers_grown_for_an_output_gone_shrink_again() {
     });
 }
 
+/// On a fractional scale the room made ahead is the output's own pixels,
+/// which most clients (those with fractional-scale-v1) draw at, not the
+/// 2.56 times as many at 1.25 of those that draw at the integer scale
+/// above: that room would be kept for good (two 85 MB buffers for a
+/// 3840x2160 panel), for everyone.
+#[test]
+fn the_room_made_ahead_on_a_fractional_scale_is_the_outputs_own_pixels() {
+    let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
+    assert_eq!(upload_room(&pila.settle()), 2 * 1280 * 800 * 4);
+}
+
 /// A client that knows only integer scales draws a maximized window on a
 /// 1280x800 output at scale 1.25 (1024x640 logical) at scale 2: a 2048x1280
 /// buffer, 2.56 times the output's pixels. Its copies still go through the
