@@ -449,6 +449,11 @@ impl Pila {
         // The bytes the renderer keeps for large shm copies
         // (`Pila::reserve_uploads`), headless only.
         state["upload_room"] = headless.map(|data| data.renderer.shm_upload_room()).into();
+        // What the buffer holding least of them holds: under the room made
+        // ahead, one was emptied (`Pila::reserve_uploads` makes it again).
+        state["upload_least_room"] = headless
+            .map(|data| data.renderer.shm_upload_least_room())
+            .into();
         // Times the renderer was asked to make room for uploads
         // (`Pila::reserve_uploads`), made or not.
         state["upload_reserves"] = self.upload_reserves.into();

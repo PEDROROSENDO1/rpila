@@ -715,19 +715,24 @@ Key flows and invariants:
   fractional-scale-v1 draw at (2.56 times the pixels at 1.25); the room made ahead doesn't, as
   most clients draw at the output's own pixels and room for the others would be kept for good
   (two 85 MB buffers for a 3840x2160 panel at 1.25) and filled on the event loop at each scale
-  change. The cost falls on those others instead, once a session: the buffers take turns, so
-  their first two whole-screen commits each grow one on the event loop (allocated, mapped and
-  filled: tens of milliseconds at that size), and those frames may miss a refresh, the one
-  place this one-time cost isn't paid as outputs are set up. Growing them off the event loop
-  would take a change to Smithay. Room and limit are worked out again as outputs are set up or unplugged,
+  change. The cost falls on those others instead: the buffers take turns, so their first two
+  whole-screen commits each grow one on the event loop (allocated, mapped and filled: tens of
+  milliseconds at that size), and those frames may miss a refresh; again whenever the limit drops
+  under what the buffers grew to (an output unplugged or turned off, a scale or mode change),
+  which makes them the room ahead again. A window across outputs or a format of 8 bytes a pixel
+  grows them the same way: the exception to paying this cost as outputs are set up that
+  CLAUDE.md's performance pillar names. Growing them off the event loop would take a change to
+  Smithay. Room and limit are worked out again as outputs are set up or unplugged,
   as their modes, scales and places change (`Pila::fit_to_outputs`, every backend: settings
   applied, outputs turned on or off, a lighter mode one came back on with) and, nested, once the
   window has kept its size for `RESIZE_SETTLE` (`winit.rs`: a drag of its edge resizes it dozens
   of times); making room waits for the GPU to be done with both buffers and fills any it makes
   anew, on the event loop, so it's asked only when the room, the limit or the renderer is new
-  (`upload::Reserved`; `upload_reserves` in `state_json` counts the requests). A buffer an
-  upload couldn't grow (its memory couldn't be had) is left empty, and the next upload that
-  large makes it again, on the event loop. On bare metal
+  (`upload::Reserved`; `upload_reserves` in `state_json` counts the requests), or when a buffer
+  holds less than the room made: an upload that couldn't grow one (its memory couldn't be had)
+  leaves it empty, and the fork's `shm_upload_least_room` (`upload_least_room` in `state_json`)
+  tells it, so the next output change makes it again rather than each larger upload as it comes
+  (no test can make an allocation fail). On bare metal
   `enable_output` leaves it to its callers, so settings that turn an output on make it once,
   with the modes and scales they set. Smithay makes no
   room under 256 KiB, and kept its limit then: Pila asks for at least that much

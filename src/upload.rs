@@ -111,8 +111,8 @@ impl Pila {
     /// set up or gone, as their modes, scales and places change
     /// (`Pila::fit_to_outputs`) and, nested, once a resize has settled.
     /// Making room waits for the GPU to be done with both buffers, so it's
-    /// asked only when the room or limit it would make is new, or the
-    /// renderer is (`Reserved`). Uploads of
+    /// asked only when the room or limit it would make is new, the
+    /// renderer is, or a buffer holds less than it (`Reserved`). Uploads of
     /// up to every output's pixels together, at 8 bytes a pixel (a window
     /// across all of them, in the widest format), grow it; larger ones,
     /// which no window on screen needs, are copied without it rather than
@@ -123,11 +123,14 @@ impl Pila {
     /// draw at the output's own pixels, and room for the others would be
     /// kept for good (two buffers of 85 MB for a 3840x2160 panel at 1.25)
     /// and filled on the event loop at each scale change. The cost falls
-    /// on those others instead, once: the two buffers take turns, so their
-    /// first two whole-screen commits each grow one, on the event loop
+    /// on those others instead: the two buffers take turns, so their first
+    /// two whole-screen commits each grow one, on the event loop
     /// (allocated, mapped and filled: tens of milliseconds at that size),
-    /// and those frames may miss a refresh. Growing them off the event
-    /// loop would take a change to Smithay.
+    /// and those frames may miss a refresh; again after the limit drops
+    /// under what they grew to (`reserve_shm_uploads` makes them `bytes`
+    /// again). Growing them off the event loop would take a change to
+    /// Smithay. A window across outputs, or a format of 8 bytes a pixel,
+    /// grows them the same way.
     pub fn reserve_uploads(&mut self) {
         let outputs: Vec<(usize, usize)> = self
             .space
@@ -160,9 +163,11 @@ impl Pila {
             limit,
         };
         // A buffer an upload couldn't grow (its memory couldn't be had) is
-        // left empty, and the next upload that large makes it again: not
-        // asked for here.
-        if self.upload_reserved.as_ref() == Some(&reserved) {
+        // left empty: made again here, at the next output change, rather
+        // than by each larger upload as it comes.
+        if self.upload_reserved.as_ref() == Some(&reserved)
+            && renderer.shm_upload_least_room() >= bytes
+        {
             return;
         }
         let started = Instant::now();

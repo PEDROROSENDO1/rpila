@@ -201,7 +201,9 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     each kind a window needs); `text::init` shapes and rasterizes common characters on its
     thread before publishing the fonts; a workspace slide's output-sized textures are made
     ahead and kept (`workspace_slide.rs`); the buffers large shm copies go through, as
-    outputs are set up (`Pila::reserve_uploads`).
+    outputs are set up (`Pila::reserve_uploads`). The exception: those buffers grow on the
+    event loop for an upload past that room (a window across outputs, 8 bytes a pixel, a client
+    drawing at the integer scale above a fractional one): "Uploads" in `docs/ARCHITECTURE.md`.
 
 ## Protocol policy
 

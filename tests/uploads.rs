@@ -253,21 +253,27 @@ fn upload_buffers_grown_for_an_output_gone_shrink_again() {
 #[test]
 fn the_room_made_ahead_on_a_fractional_scale_is_the_outputs_own_pixels() {
     let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
-    assert_eq!(upload_room(&pila.settle()), 2 * 1280 * 800 * 4);
+    let state = pila.settle();
+    assert_eq!(upload_room(&state), 2 * 1280 * 800 * 4);
+    // Each of the two buffers holds the output's pixels: what
+    // `reserve_uploads` compares with the room made, to make an emptied one
+    // again.
+    assert_eq!(state["upload_least_room"].as_u64(), Some(1280 * 800 * 4));
 }
 
 /// A client that knows only integer scales draws a maximized window on a
 /// 1280x800 output at scale 1.25 (1024x640 logical) at scale 2: a 2048x1280
 /// buffer, 2.56 times the output's pixels. Its copies still go through the
 /// upload buffers, which grow for it: the room made ahead is the output's
-/// own pixels, which most clients draw at. (The test client draws at scale
-/// 1, a buffer of that size.)
+/// own pixels, which most clients draw at, so each of its first two copies
+/// grows one of the two. (The test client draws at scale 1, a buffer of
+/// that size.)
 #[test]
 fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffers() {
     let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
     let reserved = upload_room(&pila.settle());
     let client = pila.client();
-    client
+    let window = client
         .window("scaled")
         .size(2048, 1280)
         .color([0xff, 0x20, 0x40, 0x60])
@@ -276,6 +282,15 @@ fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffer
     client.roundtrip();
     pila.wait("the upload buffers grown for the window", |s| {
         upload_room(s) > reserved
+    });
+    // The two buffers take turns: the next whole-buffer copy grows the
+    // other one, and both then hold the window's buffer.
+    let before = early_uploads(&pila.settle());
+    client.draw(window, Some((2048, 1280)));
+    client.roundtrip();
+    pila.wait("the next copy uploaded", |s| early_uploads(s) > before);
+    pila.wait("both upload buffers grown for the window", |s| {
+        upload_room(s) == 2 * 2048 * 1280 * 4
     });
 }
 
