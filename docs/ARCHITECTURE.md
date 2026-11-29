@@ -840,7 +840,11 @@ Key flows and invariants:
   output, workspaces "1".."N", only `activate`, applied on `commit`; diffed by
   `refresh_workspaces` (after a switch, a count change, a window's urgency (`set_urgent`;
   `Urgent` is a workspace state), from `refresh_output_heads` and
-  on a client's `wl_output` bind via `OutputHandler::output_bound`).
+  on a client's `wl_output` bind via `OutputHandler::output_bound`). Fewer workspaces after a
+  reload (`apply_workspace_count`): the windows of those gone move to the last one left; if
+  the active one went, that one is shown first, so the windows on screen are parked and come
+  along with the rest, and the window that had the focus keeps it, over the one the last
+  workspace had most recent.
 - **Layer shell** (`layers.rs`, `handlers/layer_shell.rs`): layer surfaces live in each
   output's `LayerMap`, not the `Space`. Front to back: Overlay, Top, windows, Bottom,
   Background; a fullscreen window on top of an output's windows also covers that output's Top

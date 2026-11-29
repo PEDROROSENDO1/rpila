@@ -337,6 +337,36 @@ fn fewer_workspaces_bring_the_windows_on_screen_to_the_last_one() {
     assert_eq!(state["focused"], "a");
 }
 
+/// The window that had the focus on a workspace that goes keeps it on the
+/// last one left, where another window already is: showing that workspace
+/// focuses its own window first, the most recent there.
+#[test]
+fn fewer_workspaces_keep_the_focus_on_the_window_that_came_along() {
+    let mut pila = TestPila::with_config("workspaces = 4\n");
+    let client = pila.client();
+    client.window("b").create();
+    pila.wait_focus("b");
+    pila.combo("Super+Shift+2");
+    pila.wait("b on 2", |s| window_in(s, "b").unwrap()["workspace"] == 2);
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+Shift+4");
+    pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    pila.combo("Super+4");
+    pila.wait_focus("a");
+    pila.write_config("workspaces = 2\n");
+    pila.wait("2 workspaces, on 2", |s| {
+        s["workspaces"] == 2 && s["workspace"] == 2
+    });
+    let state = pila.settle();
+    for app_id in ["a", "b"] {
+        let window = window_in(&state, app_id).unwrap();
+        assert_eq!(window["workspace"], 2, "{app_id}");
+        assert_eq!(window["mapped"], true, "{app_id}");
+    }
+    assert_eq!(state["focused"], "a");
+}
+
 #[test]
 fn a_minimized_window_keeps_its_workspace() {
     let mut pila = TestPila::start();

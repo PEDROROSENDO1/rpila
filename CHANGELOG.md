@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer gives
+  the focus to a window the last workspace left already had: the window that had it keeps it
+  as it comes along.
+
 ## 0.9.11 (2026-11-28)
 
 - **Fixed:** A client's shared-memory buffer larger than all the monitors together (any app could

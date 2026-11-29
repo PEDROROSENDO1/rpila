@@ -337,6 +337,8 @@ impl Pila {
     pub fn apply_workspace_count(&mut self) {
         let last = self.config.workspaces - 1;
         let active_gone = self.workspaces.active > last;
+        // Before the switch below gives the focus to a window of `last`.
+        let focused = self.focused_window();
         if active_gone {
             // Even while locked: the active workspace must exist. First, so
             // that the windows it parks are moved below with the others.
@@ -353,8 +355,12 @@ impl Pila {
         // those on top.
         self.unpark_active();
         if active_gone {
-            // The window that had the focus on the workspace gone came along.
-            self.focus_arriving_window();
+            // The window that had the focus on the workspace gone came
+            // along, and keeps it: not the one `last` had most recent.
+            match focused.filter(|window| self.space.elements().any(|w| w == window)) {
+                Some(window) => self.focus_window(Some(window), SERIAL_COUNTER.next_serial()),
+                None => self.focus_arriving_window(),
+            }
         }
         self.keep_on_top();
         self.refresh_pointer_focus();
