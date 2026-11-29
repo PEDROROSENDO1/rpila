@@ -269,7 +269,6 @@ pub fn init_winit(
     Ok(())
 }
 
-/// Draw the frame; whether one was submitted.
 /// Make room for uploads (`Pila::reserve_uploads`) once the window has kept
 /// its size for `RESIZE_SETTLE` since `resized_at`, which resizes meanwhile
 /// move on; it's cleared then, for the next resize to schedule this again.
@@ -295,6 +294,7 @@ fn reserve_uploads_when_settled(state: &Pila, resized_at: Rc<Cell<Option<Instant
     }
 }
 
+/// Draw the frame; whether one was submitted.
 fn redraw(state: &mut Pila, output: &Output, damage_tracker: &mut OutputDamageTracker) -> bool {
     // A destroyed cursor surface falls back to the default arrow.
     if matches!(&state.cursor_status, CursorImageStatus::Surface(s) if !s.is_alive()) {

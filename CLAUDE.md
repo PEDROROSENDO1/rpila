@@ -191,6 +191,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
       never waits, and a client's new picture waits once (`redraw::Content`, `idle_streak`);
     - on bare metal, the wait of a frame held to be drawn its margin before the vblank
       (`udev/render_late.rs`: the vblank paces it, the timer only places it in the period).
+    - nested, the wait for the window's size to settle before making room for uploads
+      (`winit.rs`, `RESIZE_SETTLE`).
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).
     Idle callbacks inserted outside an event source come with a `Pila::wake` ping (see
     "Architecture").
