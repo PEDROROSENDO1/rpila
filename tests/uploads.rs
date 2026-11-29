@@ -244,3 +244,25 @@ fn upload_buffers_grown_for_an_output_gone_shrink_again() {
         upload_room(s) == reserved
     });
 }
+
+/// A client that knows only integer scales draws a maximized window on a
+/// 1280x800 output at scale 1.25 (1024x640 logical) at scale 2: a 2048x1280
+/// buffer, 2.56 times the output's pixels. Its copies still go through the
+/// upload buffers, which grow for it. (The test client draws at scale 1, a
+/// buffer of that size.)
+#[test]
+fn a_window_drawn_at_the_scale_above_a_fractional_one_uploads_through_the_buffers() {
+    let mut pila = TestPila::with_config("[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n");
+    let reserved = upload_room(&pila.settle());
+    let client = pila.client();
+    client
+        .window("scaled")
+        .size(2048, 1280)
+        .color([0xff, 0x20, 0x40, 0x60])
+        .create();
+    pila.wait_focus("scaled");
+    client.roundtrip();
+    pila.wait("the upload buffers grown for the window", |s| {
+        upload_room(s) > reserved
+    });
+}

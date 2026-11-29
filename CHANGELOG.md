@@ -5,8 +5,9 @@
 - **Fixed:** A client's shared-memory buffer larger than all the monitors together (any app could
   commit one of a gigabyte or more) no longer leaves the GPU buffers that large copies go through
   (new in 0.9.10) at its size until Pila exits: copies that large go straight to the GPU, as they
-  did before, and those buffers grow at most to a window across every monitor. Turning a monitor
-  off makes them smaller again.
+  did before, and those buffers grow at most to a window across every monitor (on a fractional
+  scale, drawn at the whole scale above it, as apps without fractional scaling draw). Unplugging
+  or disabling a monitor makes them smaller again.
 
 ## 0.9.10 (2026-11-28)
 

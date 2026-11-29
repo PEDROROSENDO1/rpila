@@ -108,22 +108,30 @@ impl Pila {
     /// largest output (Smithay's `GlesRenderer::reserve_shm_uploads`), so
     /// the first whole-screen picture's commit (swaybg's) finds it ready
     /// instead of paying for it on the event loop. Called as outputs are
-    /// set up; a no-op once the room is there. Uploads of up to every
-    /// output's pixels together, at 8 bytes a pixel (a window across all of
-    /// them, in the widest format), grow it; larger ones, which no window
-    /// on screen needs, are copied without it rather than leave it that
-    /// large for good.
+    /// set up, resized or gone; a no-op once the room is there. Uploads of
+    /// up to every output's pixels together, at 8 bytes a pixel (a window
+    /// across all of them, in the widest format), grow it; larger ones,
+    /// which no window on screen needs, are copied without it rather than
+    /// leave it that large for good. On a fractional scale an output's
+    /// pixels are counted at the integer scale above it, which clients
+    /// without fractional-scale-v1 draw at (`scale::buffer_scale`): 2.56
+    /// times as many at 1.25.
     pub fn reserve_uploads(&mut self) {
-        let pixels: Vec<usize> = self
+        let outputs: Vec<(usize, usize)> = self
             .space
             .outputs()
-            .filter_map(|output| output.current_mode())
-            .map(|mode| mode.size.w.max(0) as usize * mode.size.h.max(0) as usize)
+            .filter_map(|output| {
+                let mode = output.current_mode()?;
+                let pixels = mode.size.w.max(0) as usize * mode.size.h.max(0) as usize;
+                let scale = crate::scale::output_scale(output);
+                let ratio = crate::scale::buffer_scale(scale) as f64 / scale.x;
+                Some((pixels, (pixels as f64 * ratio * ratio).ceil() as usize))
+            })
             .collect();
-        let Some(bytes) = pixels.iter().max().map(|pixels| pixels * 4) else {
+        let Some(bytes) = outputs.iter().map(|(pixels, _)| pixels * 4).max() else {
             return;
         };
-        let limit = pixels.iter().sum::<usize>() * 8;
+        let limit = outputs.iter().map(|(_, drawn)| drawn).sum::<usize>() * 8;
         let Some(backend) = self.backend.as_mut() else {
             return;
         };

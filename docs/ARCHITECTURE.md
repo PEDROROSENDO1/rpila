@@ -709,10 +709,13 @@ Key flows and invariants:
   set up (`Pila::reserve_uploads`, from each backend's output setup: the largest output's mode,
   4 bytes a pixel, two of them, kept; `room for uploads` on `pila::frames`), not at the first
   whole-screen commit; a larger buffer grows them as it comes, up to every output's pixels
-  together at 8 bytes a pixel (a window across them all), and one larger still is copied in
-  strips, so a client can't leave them its huge buffer's size for good; with fewer outputs, one
-  grown past the new limit is made the largest output's size again (`upload_room` in
-  `state_json`, headless). `scripts/check` fails a copy over
+  together at 8 bytes a pixel (a window across them all; on a fractional scale, at the integer
+  scale above it, which clients without fractional-scale-v1 draw at: 2.56 times the pixels at
+  1.25), and one larger still is copied in strips, so a client can't leave them its huge
+  buffer's size for good. The limit is worked out again as outputs are set up, resized (nested)
+  or unplugged; with fewer outputs, a buffer grown past it is made the largest output's size
+  again (`upload_room` in `state_json`, headless). With no output left they're kept as they
+  are, for the outputs to come. `scripts/check` fails a copy over
   8 ms, and `record_upload` logs any upload over 8 ms on its own (`slow upload`). Dmabufs are
   imported as before (no copy). The copy's time is counted apart, an `uploads` line on
   `pila::frames` (`record_upload`), and `early_uploads` in `state_json` counts those commits.

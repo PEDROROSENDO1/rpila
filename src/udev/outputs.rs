@@ -925,6 +925,8 @@ pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
     if let Some(global) = surface.global {
         state.retire_output(&surface.output, global);
     }
+    // Fewer outputs: the upload buffers' limit too.
+    state.reserve_uploads();
     state.refresh_output_heads();
     state.queue_redraw();
 }

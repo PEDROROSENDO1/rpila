@@ -220,6 +220,8 @@ pub fn init_winit(
                     state.refit_to_usable_area();
                     state.configure_lock_surfaces();
                     state.refresh_output_heads();
+                    // Room for a fullscreen client's buffers at the new size.
+                    state.reserve_uploads();
                 }
                 WinitEvent::Input(event) => {
                     state.process_input_event(event);
