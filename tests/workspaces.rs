@@ -365,6 +365,30 @@ fn fewer_workspaces_keep_the_focus_on_the_window_that_came_along() {
         assert_eq!(window["mapped"], true, "{app_id}");
     }
     assert_eq!(state["focused"], "a");
+    let stack = |app_id| window_in(&state, app_id).unwrap()["stack"].as_i64();
+    assert!(stack("a") > stack("b"), "the focused window isn't on top");
+}
+
+/// The windows on screen stay on screen when their workspace goes: nothing
+/// slides, where a switch to another workspace slides them out. (Animated:
+/// the test config turns animations off.)
+#[test]
+fn fewer_workspaces_dont_slide_the_windows_that_come_along() {
+    let mut pila = TestPila::with_config("workspaces = 4\n[animations]\nenabled = true\n");
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+Shift+4");
+    pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    pila.combo("Super+4");
+    pila.wait_focus("a");
+    pila.wait("the slide to 4 over", |s| s["animations"]["slide"] == false);
+    pila.write_config("workspaces = 2\n[animations]\nenabled = true\n");
+    let state = pila.wait("2 workspaces, on 2", |s| {
+        s["workspaces"] == 2 && s["workspace"] == 2
+    });
+    assert_eq!(state["animations"]["slide"], false, "the windows slid");
+    assert_eq!(pila.settle()["focused"], "a");
 }
 
 #[test]

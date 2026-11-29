@@ -176,7 +176,7 @@ impl Pila {
         }
         debug!(index, "switching workspace");
         self.close_window_menu();
-        self.show_workspace(index);
+        self.show_workspace(index, true);
     }
 
     /// If `window` is on another workspace, switch to that one (before
@@ -203,8 +203,10 @@ impl Pila {
     /// Swap the shown windows for workspace `index`'s, then focus the most
     /// recent one there. A window being moved or resized comes along (so a
     /// drag can carry it to another workspace); other pointer grabs (a
-    /// client's drag and drop, a click held down) carry on untouched.
-    fn show_workspace(&mut self, index: usize) {
+    /// client's drag and drop, a click held down) carry on untouched. The
+    /// windows leaving slide out if `slide`: not when they're about to come
+    /// back on `index` (`apply_workspace_count`).
+    fn show_workspace(&mut self, index: usize, slide: bool) {
         // A Mod+Tab in progress ends on the window it's at.
         self.end_switch();
         self.dismiss_popup_grab();
@@ -218,7 +220,11 @@ impl Pila {
             .collect();
         // Each output's picture of the windows leaving, for the slide; the
         // overview shows the new ones in their places at once.
-        if !self.overview_open() {
+        if !slide {
+            // Nor does one still running go on, over windows that stay.
+            let running = self.workspace_slide.take();
+            self.retire_slide(running);
+        } else if !self.overview_open() {
             self.start_workspace_slide(index, staying.clone());
         }
         let from = self.workspaces.active;
@@ -341,8 +347,9 @@ impl Pila {
         let focused = self.focused_window();
         if active_gone {
             // Even while locked: the active workspace must exist. First, so
-            // that the windows it parks are moved below with the others.
-            self.show_workspace(last);
+            // that the windows it parks are moved below with the others,
+            // and with no slide: they're back on screen at once.
+            self.show_workspace(last, false);
         }
         for window in self.off_space_windows() {
             let data = on_workspace(window);
