@@ -5,6 +5,9 @@
 - **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer gives
   the focus to a window the last workspace left already had: the window that had it keeps it
   as it comes along. Nor do the windows on screen slide out and back in.
+- **Fixed:** Copying an app's shared-memory picture to the GPU no longer waits without limit
+  for the GPU to be done with the previous copy (since 0.9.10): after 4 ms it's copied the way
+  it was before, so a GPU that stops answering doesn't freeze Pila there.
 
 ## 0.9.11 (2026-11-28)
 

@@ -70,7 +70,8 @@ pipewire = "0.10"
 #   `x11::xwayland_stops_when_idle_if_asked` fails on the leaked sources);
 # - shm buffers uploaded to their textures in strips of at most 64 KiB, and
 #   from 256 KiB through two pixel unpack buffers of the renderer's own,
-#   made ahead, grown by doubling and up to a limit
+#   made ahead, grown by doubling and up to a limit, each waited for 4 ms
+#   at most
 #   (`GlesRenderer::reserve_shm_uploads`, `shm_upload_room`,
 #   `shm_upload_buffers_made`): given client memory, radeonsi copies into a
 #   staging buffer it allocates, whose pages the kernel faults in, 10 to 22 ms
@@ -89,7 +90,7 @@ pipewire = "0.10"
 # `https://github.com/Smithay/smithay.git` once it has them.
 [dependencies.smithay]
 git = "https://github.com/igalmarino/smithay.git"
-rev = "0c0fdd92bc22fd90ca79ec285cdfff79caa2b4a4"
+rev = "699bdedce27900c7676a03639ad38f12ba07dd46"
 default-features = false
 features = [
     "backend_winit",

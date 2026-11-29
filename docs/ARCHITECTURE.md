@@ -701,7 +701,9 @@ Key flows and invariants:
   (Pila's fork: the GLES renderer's shm_upload module) copies 256 KiB or more through two pixel
   unpack buffers of the renderer's own (GLES 3), taking turns, each with the fence of the upload
   that last read it: the damage packed into one with a `memcpy`, and the GPU copies it into the
-  texture. Given client memory, radeonsi copies into a staging buffer it allocates, whose pages
+  texture. A copy waits 4 ms at most for that fence (it has signaled already, or does within a
+  millisecond), then goes in strips, which wait for nothing: a GPU that stops answering doesn't
+  hold the event loop there. Given client memory, radeonsi copies into a staging buffer it allocates, whose pages
   the kernel faults in as the copy first touches them: a whole 2560x1440 buffer cost 6.5-7.5 ms
   on a Renoir APU and, when the pages had to be found anew, 13 to 22 ms (one call for a whole
   buffer was worse; strips of 64 KiB, still used below 256 KiB, made the slow case rarer). Through buffers
