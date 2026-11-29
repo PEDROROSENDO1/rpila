@@ -89,6 +89,8 @@ impl Cookies {
 #[derive(Clone)]
 struct ScreenSaver {
     cookies: Arc<Mutex<Cookies>>,
+    /// The bus itself, to ask whether a caller is still on it.
+    bus: fdo::DBusProxy<'static>,
 }
 
 #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
@@ -96,7 +98,6 @@ impl ScreenSaver {
     async fn inhibit(
         &self,
         #[zbus(header)] header: Header<'_>,
-        #[zbus(connection)] connection: &zbus::Connection,
         application_name: String,
         reason_for_inhibit: String,
     ) -> fdo::Result<u32> {
@@ -141,7 +142,7 @@ impl ScreenSaver {
         // loop meanwhile (`changed`) leaves it out, so dropping it here
         // leaves the event loop nothing to take back.
         let gone = || fdo::Error::Failed("the caller left the bus".into());
-        if !still_on_the_bus(connection, owner.as_str()).await {
+        if !still_on_the_bus(&self.bus, owner.as_str()).await {
             self.cookies.locked().held.remove(&cookie);
             return Err(gone());
         }
@@ -201,15 +202,11 @@ impl ScreenSaver {
 
 /// Whether `name` (a connection's unique name) is on the bus; if the bus
 /// can't say, it is.
-async fn still_on_the_bus(connection: &zbus::Connection, name: &str) -> bool {
+async fn still_on_the_bus(bus: &fdo::DBusProxy<'_>, name: &str) -> bool {
     let Ok(name) = zbus::names::BusName::try_from(name) else {
         return true;
     };
-    let answer = match fdo::DBusProxy::new(connection).await {
-        Ok(bus) => bus.name_has_owner(name).await,
-        Err(err) => Err(err.into()),
-    };
-    answer.unwrap_or_else(|err| {
+    bus.name_has_owner(name).await.unwrap_or_else(|err| {
         warn!(
             ?err,
             "idle: can't ask the bus whether an app is still on it"
@@ -257,9 +254,13 @@ async fn set_up(
     cookies: &Arc<Mutex<Cookies>>,
 ) -> Result<fdo::NameOwnerChangedStream, String> {
     let server = connection.object_server();
+    let bus = fdo::DBusProxy::new(connection)
+        .await
+        .map_err(|err| format!("can't reach the bus: {err}"))?;
     for path in PATHS {
         let iface = ScreenSaver {
             cookies: cookies.clone(),
+            bus: bus.clone(),
         };
         server
             .at(path, iface)
