@@ -2,6 +2,9 @@
 # minutes, and keep what crashed. Not on every push: it takes nightly Rust and
 # its time.
 # How to run one locally, and what each covers: CONTRIBUTING.md.
+# Also a long hunt of random window management (tests/random_sequences.rs:
+# every push runs a few cases, this runs thousands); a failure's seed is in
+# the uploaded regressions file, to commit with the fix (tests/CLAUDE.md).
 name: Fuzz
 
 on:
@@ -10,6 +13,9 @@ on:
       minutes:
         description: "Minutes per target"
         default: "5"
+      cases:
+        description: "Random window management sequences"
+        default: "2000"
   schedule:
     - cron: "41 6 * * 3"
 
@@ -63,3 +69,31 @@ jobs:
         with:
           name: crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}/
+
+  random-sequences:
+    name: Random window management
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 120
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Hunt
+        env:
+          PILA_HEADLESS_DEVICE: software
+          PROPTEST_CASES: ${{ inputs.cases || '2000' }}
+        run: |
+          case "$PROPTEST_CASES" in
+            '' | *[!0-9]*) echo "cases must be a number" >&2; exit 2 ;;
+          esac
+          cargo test --locked --test random_sequences
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: random-sequences-regressions
+          path: tests/random_sequences.regressions

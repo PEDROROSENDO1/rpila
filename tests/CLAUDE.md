@@ -45,9 +45,10 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
   shortest that still fails and kept in `random_sequences.regressions`, which is replayed first
   on every run: commit it. Each bug found that way also gets a test of its own, written from the
   shrunk sequence, in its subsystem's file and in `FEATURES.md`. A normal run tries a few cases;
-  `PROPTEST_CASES=500 cargo test --test random_sequences` hunts longer. A new kind of step (a
-  new action, a new way to change a window) goes into `Step` or `ACTIONS`; a step that turns out
-  to be invalid (a test bug, not Pila's) is fixed in the test.
+  `PROPTEST_CASES=500 cargo test --test random_sequences` hunts longer, and the weekly `Fuzz`
+  workflow runs 2,000 (its artifact on a failure is the regressions file with the new seed). A
+  new kind of step (a new action, a new way to change a window) goes into `Step` or `ACTIONS`; a
+  step that turns out to be invalid (a test bug, not Pila's) is fixed in the test.
 
 `tests/FEATURES.md` maps every feature to its tests (or explains why it cannot be automated).
 `features_inventory_is_complete` fails if any listed test disappears or any integration test is

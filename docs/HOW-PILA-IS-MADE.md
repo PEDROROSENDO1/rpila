@@ -90,6 +90,11 @@ Some bugs have no obvious visual symptom, so the test suite checks them continuo
   other than a lock surface panics in debug builds.
 - **No stale doc references:** A test fails if the documentation references a source file or symbol
   that no longer exists.
+- **Random sequences:** `tests/random_sequences.rs` (with `proptest`) runs random sequences of
+  window management (windows opening, closing, minimizing and moving between workspaces and
+  outputs, always-on-top, monitors plugged and unplugged, the session locked and unlocked) and
+  checks the invariants after every step. A failing sequence is shrunk to the shortest one that
+  still fails. Its first hunts found four bugs that no hand-written test had covered.
 - **Backwards compatibility:** `tests/compat.rs` maintains a config file containing every key Pila
   has ever accepted, catching any change that would break existing user configs or `pila msg`
   scripts.
@@ -138,7 +143,8 @@ before they reach the package repositories. Weekly, and whenever dependencies ch
 builds on Debian, Ubuntu, Fedora, and Nix, checks the minimum supported Rust version, and runs
 `cargo audit`. Also weekly, the `cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC
 requests, saved app shortcuts and sessions, and Wayland protocol streams) run for a few minutes
-each, and the DRM/KMS backend runs on the kernel's `vkms` virtual display driver.
+each, the DRM/KMS backend runs on the kernel's `vkms` virtual display driver, and thousands of
+random window-management sequences run against the invariants (see below).
 
 ### Documentation
 
