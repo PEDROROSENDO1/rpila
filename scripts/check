@@ -1012,4 +1012,10 @@ if [ "$failed" -eq 0 ]; then
 else
     echo "Some checks failed; the log is $log."
 fi
+# Where a tester sends it: a run that passed tells as much as one that didn't.
+if $installed; then report=pila-report; else report=scripts/report; fi
+echo
+echo "Send it, even when everything passed:"
+echo "  https://github.com/igalmarino/pila/issues/new?template=test_report.yml"
+echo "  (paste the PASS and FAIL lines; \`$report\` gathers your GPU, driver and monitors)"
 exit "$failed"

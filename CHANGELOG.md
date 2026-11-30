@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed:** `pila-check` ends with the link to a test report and the command that gathers
+  the system details for it, whether the checks passed or not.
 - **Added:** `render-gpu` chooses the GPU Pila renders on (`"auto"` by default, or a device such
   as `/dev/dri/by-path/pci-0000:01:00.0-card`), taking effect at the next start.
 - **Fixed:** A boot display that can't render (such as `simpledrm` on a virtual machine's display,

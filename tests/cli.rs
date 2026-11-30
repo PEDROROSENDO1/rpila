@@ -729,6 +729,12 @@ fn scripts_check_gives_a_verdict_on_a_log_that_stops_early() {
     assert!(stdout.contains("FAIL  the scenarios finished"), "{stdout}");
     assert!(stdout.contains("Some checks failed"), "{stdout}");
     assert_eq!(out.status.code(), Some(1), "{stdout}");
+    // Where to send it, failed or passed, with the checkout's report script.
+    assert!(
+        stdout.contains("issues/new?template=test_report.yml"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("`scripts/report`"), "{stdout}");
 }
 
 /// scripts/check installed as `pila-check` with its helpers, laid out under
@@ -829,6 +835,12 @@ fn pila_check_judges_a_log_says_how_to_use_it_and_needs_its_helpers() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("FAIL  the scenarios finished"), "{stdout}");
     assert_eq!(out.status.code(), Some(1), "{stdout}");
+    // Installed, the report command is the installed one.
+    assert!(
+        stdout.contains("issues/new?template=test_report.yml"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("`pila-report`"), "{stdout}");
 
     let out = run_installed_check(&root, &["--help"]);
     let stdout = String::from_utf8_lossy(&out.stdout);

@@ -1087,7 +1087,8 @@ directory). Nothing is uploaded automatically; inspect the file before attaching
 (`Ctrl+Alt+F3`) without disturbing your running session. It launches Pila with your monitors and
 input config, runs real programs through windows, workspaces, captures, blur, and fullscreen, exits
 automatically, and prints `PASS`/`FAIL` along with CPU/GPU frame times and display latency. Logs go
-to `~/.local/state/pila/pila-tty.log`. Run `pila-check --nested` to test inside a window,
+to `~/.local/state/pila/pila-tty.log`. It ends with the link to a test report, which is worth
+sending even when everything passed. Run `pila-check --nested` to test inside a window,
 `PILA_CHECK_RENDER_LATE=false pila-check` to compare with late rendering disabled, or
 `pila-check --help` for all options.
 
