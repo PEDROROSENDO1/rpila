@@ -121,6 +121,20 @@ x11rb = { version = "0.14", features = ["xfixes"] }
 
 
 
+# The wallpaper's PNG (`wallpaper::png`, 3840x2160, written at every start
+# into the tools' directory) took half a second to compress in a debug build
+# against 10 ms in release, and every integration test starts a Pila. Its
+# encoder and checksums are built optimized in the dev profile too; Pila's
+# own code stays a debug build, with its assertions.
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 # No `[profile.release]`: LTO measured on 2026-11-16 (`scripts/check --nested`, three runs
 # each) gave no gain with "thin" and about 3% less CPU per frame with "fat" and one codegen
 # unit, for 2.3 times the clean build (184 s against 81) in every package build.
