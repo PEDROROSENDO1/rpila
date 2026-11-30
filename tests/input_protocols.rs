@@ -866,6 +866,9 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
         serial,
     );
     source_client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    source_client.roundtrip();
 
     // Pressing raised the source: the target shows past its far corner.
     pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
@@ -923,6 +926,9 @@ fn a_drop_nobody_accepts_is_cancelled_and_clicks_work_again() {
         serial,
     );
     source_client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    source_client.roundtrip();
 
     // Over the target, which never accepts.
     let (fx, fy) = ((tx + tw - 8) as f64, (ty + th - 8) as f64);
@@ -975,6 +981,9 @@ fn locking_cancels_a_drag_and_takes_its_icon_away() {
     let serial = client.last_serial();
     device.start_drag(Some(&source), &client.surface(window), Some(&icon), serial);
     client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    client.roundtrip();
     pila.move_to(x as f64 + 150.0, y as f64 + 120.0);
     client.roundtrip();
     pila.settle();
@@ -1024,6 +1033,9 @@ fn a_drag_shows_its_icon_under_the_pointer() {
     let serial = client.last_serial();
     device.start_drag(Some(&source), &client.surface(window), Some(&icon), serial);
     client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    client.roundtrip();
 
     pila.move_to(x as f64 + 150.0, y as f64 + 120.0);
     client.roundtrip();
