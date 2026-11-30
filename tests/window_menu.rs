@@ -415,3 +415,40 @@ fn the_window_menu_looks_like_pilas_other_panels() {
         "the border: hover"
     );
 }
+
+/// Alt+Space (`window-menu`) opens the focused window's menu from the
+/// keyboard, as on other desktops, at the top-left of its contents; it runs
+/// with the keys, and the app sees neither the space nor them (108: Down).
+/// With no window focused it opens nothing.
+#[test]
+fn alt_space_opens_the_focused_windows_menu() {
+    const KEY_SPACE: u32 = 57;
+    let (mut pila, client, _a, (x, y, _, _)) = one_window();
+    client.clear_events();
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    assert_eq!(menu(&state)["window"], "a");
+    let (mx, my, _, _) = rect(&menu(&state)["geometry"]);
+    assert_eq!((mx, my), (x, y));
+    pila.key("Down");
+    pila.wait("Minimize picked", |s| menu(s)["hover"] == 0);
+    pila.key("Return");
+    // The only window gone: nothing is focused.
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true && s["focused"].is_null()
+    });
+    client.roundtrip();
+    assert!(
+        !client
+            .events()
+            .iter()
+            .any(|e| matches!(e, Ev::Key { key, .. } if *key == KEY_SPACE || *key == 108)),
+        "the app saw the menu's keys: {:?}",
+        client.events()
+    );
+
+    pila.combo("Alt+space");
+    pila.stays("no menu", std::time::Duration::from_millis(200), |s| {
+        menu(s).is_null()
+    });
+}

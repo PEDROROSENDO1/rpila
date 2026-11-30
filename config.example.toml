@@ -257,7 +257,7 @@ tap = true                       # tap to click
 # (e.g. "spawn grim -o \"$PILA_OUTPUT\" ~/shot.png").
 #
 # Available actions:
-#   spawn <command>, terminal, launcher, close,
+#   spawn <command>, terminal, launcher, close, window-menu,
 #   cycle-focus, cycle-focus-back, minimize, maximize, fullscreen, restore,
 #   snap-left, snap-right, snap-top, snap-bottom,
 #   snap-top-left, snap-top-right, snap-bottom-left, snap-bottom-right,
@@ -347,6 +347,7 @@ tap = true                       # tap to click
 "Mod+Shift+WheelScrollUp" = "move-to-workspace-prev"
 "Mod+Shift+Q" = "close"
 "Alt+F4" = "close"                 # works regardless of `mod`
+"Alt+space" = "window-menu"        # the focused window's menu, whatever `mod` is
 "Mod+Shift+E" = "confirm-quit"
 "Mod+Shift+slash" = "show-shortcuts"  # Mod+?
 

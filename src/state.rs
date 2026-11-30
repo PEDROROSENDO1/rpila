@@ -2192,6 +2192,7 @@ impl Pila {
                 }
             }
             Action::CloseFocused => self.close_focused(),
+            Action::WindowMenu => self.open_focused_window_menu(serial),
             Action::CycleFocus => self.cycle_focus(true, serial),
             Action::CycleFocusBack => self.cycle_focus(false, serial),
             Action::Minimize => {

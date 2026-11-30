@@ -115,6 +115,7 @@ or login session, and **Alt** when running nested. Set `mod` in your config to `
 | `XF86MonBrightnessUp`, `XF86MonBrightnessDown` | Adjust screen brightness ±5% (repeats while held, won't turn backlight completely off; requires `brightnessctl`) |
 | `XF86AudioPlay`, `XF86AudioPause`, `XF86AudioNext`, `XF86AudioPrev`, `XF86AudioStop` | Control media playback (requires `playerctl`) |
 | `Mod+Shift+Q`, `Alt+F4` | Close the focused window (`Alt+F4` regardless of what `mod` is set to) |
+| `Alt+space` | Open the focused window's menu (`window-menu`), regardless of what `mod` is set to |
 | `Mod+Shift+E` | Quit Pila, after asking (`confirm-quit`; `quit` doesn't ask) |
 | `Mod+Shift+slash` | `Mod+?`: toggle the shortcuts cheatsheet (any key or click dismisses it) |
 | `Mod` + left drag | Move a window from anywhere inside it |
@@ -134,14 +135,13 @@ Touchpad gestures are covered in [Keyboard, mouse, and touchpad](#keyboard-mouse
 ## Windows
 
 **Mouse controls.** Apps that accept server-side decorations get a Pila title bar with minimize,
-maximize, and close buttons: drag the title bar to move, double-click it to maximize or restore, middle-click it
-to send the window behind the others, and drag any edge or corner to resize; Escape during a move
-or resize puts the window back. Apps
-that draw their own title bars (GTK apps, browsers) keep their native behavior. `Mod` + left drag
-moves any window from anywhere inside it, and `Mod` + right drag resizes from the nearest corner.
-Right-clicking any title bar (Pila's or an app's own) opens the window menu (minimize, maximize,
-always on top, all workspaces, close), navigable with Up/Down/Enter and closed with Escape or a
-click outside.
+maximize, and close buttons: drag the title bar to move, double-click it to maximize or restore,
+middle-click it to send the window behind the others, and drag any edge or corner to resize; Escape
+during a move or resize puts the window back. Apps that draw their own title bars (GTK apps,
+browsers) keep their native behavior. `Mod` + left drag moves any window from anywhere inside it,
+and `Mod` + right drag resizes from the nearest corner. Right-clicking any title bar (Pila's or an
+app's own), or `Alt+space`, opens the window menu (minimize, maximize, always on top, all
+workspaces, close), navigable with Up/Down/Enter and closed with Escape or a click outside.
 
 **Snapping.** Drag a window to the left or right screen edge to snap it to that half, near a corner
 to snap it to a quarter, or to the top edge to maximize it. A translucent preview highlights the

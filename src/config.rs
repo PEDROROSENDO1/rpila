@@ -298,6 +298,8 @@ pub enum Action {
     Terminal,
     Launcher,
     CloseFocused,
+    /// The focused window's menu, from the keyboard (`window_menu.rs`).
+    WindowMenu,
     /// Mod+Tab: by recent use (`switcher.rs`); `CycleFocusBack` the other way.
     CycleFocus,
     CycleFocusBack,
@@ -495,6 +497,7 @@ const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("terminal", Action::Terminal),
     ("launcher", Action::Launcher),
     ("close", Action::CloseFocused),
+    ("window-menu", Action::WindowMenu),
     ("cycle-focus", Action::CycleFocus),
     ("cycle-focus-back", Action::CycleFocusBack),
     ("minimize", Action::Minimize),
@@ -578,6 +581,7 @@ action_examples! {
     Action::Terminal => Action::Terminal,
     Action::Launcher => Action::Launcher,
     Action::CloseFocused => Action::CloseFocused,
+    Action::WindowMenu => Action::WindowMenu,
     Action::CycleFocus => Action::CycleFocus,
     Action::CycleFocusBack => Action::CycleFocusBack,
     Action::Minimize => Action::Minimize,

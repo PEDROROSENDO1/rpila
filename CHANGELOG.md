@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** A `window-menu` action opens the focused window's menu from the keyboard, bound to
+  `Alt+space` by default as on other desktops, whatever `mod` is.
 - **Added:** `Alt+F4` closes the focused window by default, as on other desktops, whatever `mod`
   is (`Mod+Shift+Q` still does too).
 - **Added:** Escape while moving or resizing a window puts it back where and as it was: maximized

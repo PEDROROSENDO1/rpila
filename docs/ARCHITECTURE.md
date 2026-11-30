@@ -1859,7 +1859,9 @@ Key flows and invariants:
   pure `snap::step`; its result goes through `snap_window`, `set_fill_state` or
   `restore_window_size`, so it needs no geometry of its own.
 - **Window menu** (`window_menu.rs`): opened by a right press on Pila's title bar
-  (`on_decoration_press`, at the pointer rounded down, so the pointer is inside it) or by
+  (`on_decoration_press`, at the pointer rounded down, so the pointer is inside it), by the
+  `window-menu` action (`open_focused_window_menu`: the focused window's, at its contents' top-left,
+  with no press: its grab's start button is none) or by
   `show_window_menu` (checked like a move request, `check_grab`, or with the serial of that
   client's last press within a second, `recent_press`: GTK asks after the release of a quick
   click; its position is surface-local). It's `Pila::window_menu` plus a pointer grab

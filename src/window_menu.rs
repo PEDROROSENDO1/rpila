@@ -250,6 +250,27 @@ impl Pila {
         self.queue_redraw();
     }
 
+    /// `window-menu`: the focused window's menu, from the keyboard, at the
+    /// top-left of its contents (below Pila's title bar, if it has one). No
+    /// press opened it: its grab's start button is none.
+    pub fn open_focused_window_menu(&mut self, serial: Serial) {
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        let (Some(at), Some(pointer)) = (
+            self.space.element_location(&window),
+            self.seat.get_pointer(),
+        ) else {
+            return;
+        };
+        let start_data = PointerGrabStartData {
+            focus: None,
+            button: 0,
+            location: pointer.current_location(),
+        };
+        self.open_window_menu(&window, at, start_data, serial);
+    }
+
     /// The grab start of the last press, if it's `serial`, the client of
     /// `surface` got it and it's recent: GTK asks for the menu when it
     /// handles the press, often after the release (a quick click), when the
