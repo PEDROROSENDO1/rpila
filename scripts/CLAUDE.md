@@ -1,7 +1,7 @@
 # scripts/check
 
 `scripts/check` drives a real Pila instance with real programs—a terminal, `xterm`, `fuzzel`,
-`grim`, and `waybar` (when installed)—over a 4K gradient wallpaper (`swaybg` + `python3`), then
+`grim`, and `waybar` (when installed)—over a 4K gradient wallpaper (`swaybg` + `python3`, when both are installed), then
 judges the resulting log.
 
 ## Scenarios and checks
@@ -70,7 +70,8 @@ It catches behaviors that the synthetic test client doesn't exhibit (for instanc
 to leave fullscreen when a header-bar drag starts; once found, reproduce such bugs in an integration
 test using the GTK-like helpers in `tests/common/client.rs`). Run it after changing grabs,
 decorations, fill states, or input; CI also runs it on every push (`ci.yml`'s *Real apps* job,
-uploading `pila-apps/` on failure). Written in stdlib Python.
+uploading `pila-apps/` on failure). A behavior that only real apps show gets a step. Written in
+stdlib Python.
 
 - **Window drag/click checks (`gtk4`, `foot`, `kitty`, `weston-terminal`, `xterm`):** verifies
   title-bar drags (Pila's or the app's own) and `Mod` + drags move windows by the exact pointer
@@ -131,10 +132,10 @@ at scale 1.5, default looks, UTC, spawning `swaybg`, `waybar`, and `mako` via th
 
 # scripts/install
 
-`scripts/install` verifies system build dependencies (`check_build_deps`—keep in sync with
-`docs/INSTALL.md`), builds the release binary using host `cargo` (or `--container`; pass
-`--no-build` to reuse an existing binary), and installs everything listed in `install_files` (see
-`docs/INSTALL.md`), including `resources/session/` (`pila-session`, `wayland-sessions` entry, and
-systemd user units). `scripts/uninstall` removes those files. Both scripts source
+`scripts/install` builds the release binary with the host's `cargo` if there is one (after
+checking system build dependencies with `check_build_deps`—keep in sync with `docs/INSTALL.md`),
+else in the container (`--container` forces it; `--no-build` reuses an existing binary), and installs everything listed in `install_files` (see
+`docs/INSTALL.md`), including `resources/session/` (`pila-session`, `wayland-sessions` entry, and,
+where there's systemd, the user units). `scripts/uninstall` removes those files. Both scripts source
 `scripts/install-paths` (`PREFIX`, `BINDIR`, `DATADIR`, `SYSCONFDIR`, `SYSTEMDUSERUNITDIR`,
 `DESTDIR`).

@@ -71,9 +71,10 @@ Key flows and invariants:
     `state::lock_num_lock` since a new keymap resets locks), rules (`refresh_rule_props`),
     workspace count (`apply_workspace_count`), `[input]` on connected devices
     (`UdevData::apply_input_config`), and `[[output]]` (`Pila::apply_outputs` →
-    `backend::apply_output_config` with `use_mode`, `fit_to_outputs`, and `Pila::outputs.overrides`
+    `backend::apply_output_config` with `use_mode`; nested applies only `scale`; then `fit_to_outputs`, and `Pila::outputs.overrides`
     layered on top; editing a monitor's section clears its runtime override). Settings read on
-    demand (bindings, Mod, terminal) need no reload hook; `autostart` never re-runs. Keep synced:
+    demand (bindings, Mod, terminal) need no reload hook; `autostart` never re-runs. A new setting must either be read when used
+    or be re-applied there. Keep synced:
     actions (`NAMED_ACTIONS`, `ACTIONS_WITH_ARGUMENT`, `config.example.toml`), `USAGE` in
     `main.rs`, `docs/MANUAL.md`, and `docs/pila.1` (all checked by tests).
 - **Keybindings** (`input.rs`): Intercepted inside the keyboard filter closure, which matches key
@@ -340,13 +341,16 @@ Key flows and invariants:
     `Pila::fit_to_outputs`; outputs that fail to come back stay off as `off_until_input`).
   - *Sessions, VT switches, and hotplug:* Session locks confirm only after every enabled output
     displays a locked frame. `PauseSession` releases held keys; `ActivateSession` takes DRM master,
-    resets devices (`activate(true)`), resets `CrtcState`, reapplies gamma (`reapply_gamma`,
+    resets devices (`activate(true)`: every connector off in one modeset, since another compositor
+    may have left them on other CRTCs), resets `CrtcState`, reapplies gamma (`reapply_gamma`,
     dropping mismatched sizes via `ramp_fits` and notifying `Pila::gamma_control_lost`), powers on
     outputs requested while away (`power_on_when_active`, tracked by `output_power`), rescans
     connectors, opens secondary GPUs (`apply_other_gpus`), and reapplies outputs. Removed outputs
     run `Pila::output_removed` (`fixup_windows`) and retire `wl_output` globals via
     `state::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
-    re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains (no lid/clamshell
+    re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains, at the end of
+    `scan_connectors` and in `connector_disconnected` before the gone output is unmapped, so its
+    windows move there (no lid/clamshell
     handling, since logind suspends closed laptops when no external monitor is on).
     `fullscreen_request` honors the requested output (`set_fill_state_on`).
   - *Input, gestures, and transforms:* Libinput devices receive keyboard LEDs and
@@ -645,8 +649,15 @@ Key flows and invariants:
     buffers ahead of time to the largest output at 4 B/px—at the rounded-up integer scale on
     fractional-scale outputs (e.g. 2.56x pixels at 1.25, 75 MB vs. 29 MB for 2560x1440) so shm apps
     without `fractional-scale-v1` (GTK 3, Qt 5) don't trigger ~11–13 ms mid-resize reallocations.
+    That room is kept whether such a client runs or not (12 ms to make against 5), the price of none
+    paying for it later: a copy that has to grow its buffer makes it anew, pages touched, on the
+    event loop, about twice a copy's time (11 to 13 ms against 5 to 6 for a 4096x2304 buffer,
+    headless on a Renoir APU on mains); with the room at the output's own pixels, as 0.9.10 made it,
+    each step of such a client's window made larger did (5 to 13 ms a commit against 3 to 6, the
+    larger ones past the 8 ms `scripts/check` gives a copy).
   - *Growth and bounds:* Larger uploads (multi-monitor windows, 8 B/px formats) double buffer size
-    up to a cap of all outputs combined at 8 B/px; anything larger uploads in strips so a malicious
+    (so uploads that get larger one after the other grow each buffer a few times at most, not each
+    time) up to a cap of all outputs combined at 8 B/px; anything larger uploads in strips so a malicious
     client cannot pin giant buffers. `reserve_uploads` runs on connector scans (`scan_connectors`),
     output layout/mode/scale changes (`Pila::fit_to_outputs`), and nested resize settle
     (`RESIZE_SETTLE` in `winit.rs`), doing nothing when existing buffers already fit within
@@ -880,7 +891,8 @@ Key flows and invariants:
     swipes up/down bind `overview open`/`overview close`. Opening and closing glide via
     `[animations] overview` (`Overview::glide`, `overview_shown`, `Overview::closing`,
     `end_finished_overview`, `overview_closed`), counted in `animating`/`animations_held` and
-    stopped by `drop_animations` or session lock. Exposed in state dump via `overview_json`.
+    stopped by `drop_animations`. Closing, it's closed to input at once while the windows glide
+    back. The lock closes it, and it doesn't open while locked. Exposed in state dump via `overview_json`.
 - **Shortcuts cheatsheet** (`shortcuts_view.rs`): a panel Pila draws with the bindings as
   they're bound: a fixed list of actions looked up in `config.bindings` (`keys_for`: the
   combination to name first, or a run of numbers or arrows as one key, `merged`), an unbound one
@@ -985,7 +997,9 @@ Key flows and invariants:
     `watch_unmap` (pre-commit null-buffer hook + early destruction hook using `Surfaces::MainOnly`
     when clients die; X11 uses `unmapped_window`). Leaving the space drops active animations
     (`forget_animations`). `step_animations` (in `after_frames`) requests the next frame as
-    `Content::Maybe` on `animation_outputs` (`with_drop`, `resizing_bounds`/`last_rect`, layer
+    `Content::Maybe` (it's for the next vblank, and an output whose redraw found nothing new waits
+    for it; asked as a change, each such redraw would run `after_frames` and this again, as fast as
+    the loop goes) on `animation_outputs` (`with_drop`, `resizing_bounds`/`last_rect`, layer
     outputs, or all outputs for slides/overview) before pruning finished animations; locking drops
     all animations. `scripts/toplevel-action` and `scripts/workspace-action` drive minimize and
     workspace animations in `scripts/check`.
@@ -1073,8 +1087,9 @@ Key flows and invariants:
     `wf-recorder`.
 - **Screencopy** (`screencopy.rs`, `wlr-screencopy` v3): Legacy capture protocol for older clients.
   Frames name an output and optional logical region; Pila advertises `buffer` (shm Xrgb8888),
-  `linux_dmabuf` when supported, and `buffer_done`. `copy` renders via `capture::copy_frame` at most
-  once per refresh; `copy_with_damage` queues in `Pila::capture.screencopies` gated by per-manager
+  `linux_dmabuf` when supported, and `buffer_done`. `copy` renders via `capture::copy_frame` after the
+  next pass that draws its output or is `capture_due` (it asks for its own output's redraw, as one
+  that may bring nothing), at most once per refresh; `copy_with_damage` queues in `Pila::capture.screencopies` gated by per-manager
   `Captures::screencopy_trackers` (dropped on copy failure like `Session::start_over`). Mode/scale
   changes or removed outputs fail pending frames immediately (`fail_screencopies_of`).
 - **Portal screen sharing** (`portal.rs`, `screencast.rs`, `share_picker.rs`): Pila implements
@@ -1354,10 +1369,11 @@ Key flows and invariants:
 - **Session environment** (`Pila::spawn`, `start_session`):
   - *Child environment:* Spawned processes receive `[environment]` (`Config::environment`, merged
     from example then user config; Pila's own process env is untouched) overridden by Pila's
-    managed variables (`config::PILA_ENV`, warned if set in `[environment]`): `WAYLAND_DISPLAY`,
-    reserved Xwayland `DISPLAY`/`XAUTHORITY` (unless `[xwayland] enabled = false`),
-    `XDG_CURRENT_DESKTOP=pila`, `XDG_SESSION_TYPE=wayland`, `PILA_SOCKET` (`ipc.rs`), `[cursor]`'s
-    `XCURSOR_*`, and `PILA_OUTPUT` on `spawn`. Foreign compositor markers (`OTHER_COMPOSITORS_ENV`:
+    managed variables (`config::PILA_ENV`, left out of `[environment]` with a warning):
+    `WAYLAND_DISPLAY`, reserved Xwayland `DISPLAY`/`XAUTHORITY` (unless `[xwayland] enabled =
+    false`), `XDG_CURRENT_DESKTOP=pila`, `XDG_SESSION_TYPE=wayland`, `PILA_SOCKET` (`ipc.rs`), and
+    `PILA_OUTPUT` on `spawn`; `[cursor]`'s `XCURSOR_*` win over `[environment]` too (not in
+    `PILA_ENV`: no warning). Foreign compositor markers (`OTHER_COMPOSITORS_ENV`:
     `SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, …) are stripped so shells target Pila.
   - *Bus export and portals:* On a TTY, before launching startup commands, `export_environment`
     exports `SESSION_ENV` and `spawned_env` over D-Bus via `session_bus::export`
@@ -1494,7 +1510,10 @@ Key flows and invariants:
     `MIT-MAGIC-COOKIE-1` `FamilyWild` entry (`xauth::Xauthority`) to
     `$XDG_RUNTIME_DIR/pila-xauthority-<N>` (mode `0600`, cleaned up in `stop_xwayland`). Spawned
     clients receive `DISPLAY` (`Pila::x11_display`) and `XAUTHORITY` (`Pila::x11_authority`)
-    immediately; live reload toggles this via `xwayland_config_changed`. While stopped,
+    immediately; live reload toggles this via `xwayland_config_changed`: turned on, the display is
+    reserved then; turned off, it's let go at once if Xwayland doesn't run, else only when it stops
+    (idle or crashed: `listen_for_x11` gives it up instead of watching again), so its apps keep
+    running meanwhile. While stopped,
     `listen_for_x11` polls the listening socket without accepting; the first client connection
     triggers `x11_app_connecting` (removing the watcher in an idle callback) and `spawn_xwayland`
     with `-auth`. When ready, `X11Wm` attaches and syncs buffered Wayland selections
@@ -1506,12 +1525,16 @@ Key flows and invariants:
     (`unmapped_window`) arms `arm_xwayland_idle_check` (housekeeping timer, not frame pacing). When
     it fires, a background thread queries XRes (`only_pilas_x11_clients`, authenticating via
     `xauth::connect`); if no external X11 clients remain, Pila terminates the server
-    (`stopped_idle` + `SIGTERM`) and lets `xwayland_gone` tear down `X11Wm` cleanly (Pila's Smithay
-    fork removes `X11Wm` event sources on drop so restart cycles don't leak).
+    (`stopped_idle` + `SIGTERM`, since a dropped Wayland client is only cleaned up at the next
+    dispatch) and lets `xwayland_gone` tear down `X11Wm` cleanly (Pila's Smithay
+    fork removes `X11Wm` event sources on drop so restart cycles don't leak); otherwise (a settings
+    daemon, an app with no window yet) it checks again a timeout later.
   - *Windows, focus, and selections:* X11 windows live in the same `Space` (`Window::new_x11_window`),
     so generic window code must never assume `window.toplevel()` is `Some`—use `wl_surface()`,
-    `fill_state`, `close_window`, `focus_target`, and branch on `x11_surface()`. Because X may
-    associate `wl_surface` late, `surface_associated` triggers a full redraw and focus refresh.
+    `fill_state`, `close_window`, `focus_target`, and branch on `x11_surface()`. A window may get
+    its `wl_surface` after it's mapped, even after that surface's commit (X names it last):
+    `surface_associated` then redraws everything, as what it shows appears, and moves the focus shown
+    to it.
     Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). Moving a
     managed X11 window must call `x11_window_moved`; `X11Surface::last_configure()` holds X's
     configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS`. Iconic windows map minimized
@@ -1623,8 +1646,8 @@ Key flows and invariants:
   pending `wlr-screencopy` frames (`screencopy::frame_target`, coalescing full-output regions to
   output targets). Direct capturers are named from `ClientState::executable` (read off-loop via
   `Pila::read_client_executable` → `capturing_program_read`; PID until ready) and deduplicated by
-  `Capturer::same` (client, protocol, target). Ended captures stay listed for `HOLD` (1 s, woken by
-  a timer) so brief screenshots appear; the most recent ended capture remains in
+  `Capturer::same` (client, protocol, target). Ended captures stay listed for `HOLD` (1 s; a calloop timer
+  at the first hold's end wakes the loop: it changes what's shown, it paces no frame) so brief screenshots appear; the most recent ended capture remains in
   `CaptureIndicator::last` for `captures` queries/events. `Pila::update_capture_indicator` runs in
   `after_frames` only when `dirty` or non-empty, emitting `captures` IPC events, updating
   `Pila::update_tray`, and redrawing outputs whose accent indicator light changed
@@ -1642,9 +1665,9 @@ Key flows and invariants:
   sessions stopped, screencopies failed, and their connection added to
   `CapturePermissions::stopped` so they cannot immediately restart until reconnecting.
 - **IPC** (`ipc.rs`, `ipc_client.rs`; public schema in `docs/IPC.md`): Non-blocking Unix stream
-  socket on the event loop, active on all backends and unlinked on exit. Each wake reads at most
-  `READS_PER_WAKE` requests per client; unread replies buffer in `Client::unread` on a write source
-  and disconnect past `MAX_UNREAD` or `MAX_REQUEST` (slots capped at `MAX_CLIENTS`). Replies build
+  socket on the event loop, active on all backends and unlinked on exit. Each wake does at most
+  `READS_PER_WAKE` reads (4 KiB each) per client, answering every complete request in them; unread replies buffer in `Client::unread` on a write source
+  and disconnect past `MAX_UNREAD` or `MAX_REQUEST` (slots capped at `MAX_CLIENTS`; a client's slot frees when its last source goes). Replies build
   dedicated public JSON on demand (separate from test `state_json`). While locked, `action`,
   `focus`, `close`, and `minimize` are refused except `Action::runs_while_locked` (monitor power
   and `switch-layout`). `subscribe` registers a `Weak` client in `Pila::ipc_events` and queues

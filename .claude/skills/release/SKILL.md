@@ -22,9 +22,9 @@ tags and GitHub releases are created with the authenticated `gh` CLI.
    tag must match `v` + `Cargo.toml`'s version, which `packages.yml` checks):
    - `gh api repos/igalmarino/pila/git/tags -f tag=vX -f message="pila X" -f object=<sha> -f type=commit --jq .sha`
    - `gh api repos/igalmarino/pila/git/refs -f ref=refs/tags/vX -f sha=<tag-object-sha>`
-3. **GitHub release:** Extract the version's changelog section into a temporary file:
-   `awk '/^## X /{on=1;next} /^## /{if(on)exit} on' CHANGELOG.md > notes.md`, then run
-   `gh release create vX --verify-tag --title "pila X" --notes-file notes.md`.
+3. **GitHub release:** Extract the version's changelog section into a file in the scratchpad (not the repo root):
+   `awk '/^## X /{on=1;next} /^## /{if(on)exit} on' CHANGELOG.md > <scratchpad>/notes.md`, then
+   run `gh release create vX --verify-tag --title "pila X" --notes-file <scratchpad>/notes.md`.
    - Publishing triggers `packages.yml`, which builds, clean-install-tests, and attaches the `.deb`
      and `.rpm` packages. Confirm it passes.
    - Its completion triggers `repos.yml`, which rebuilds and verifies the APT and DNF repositories
@@ -46,8 +46,8 @@ tags and GitHub releases are created with the authenticated `gh` CLI.
 # `pila-desktop` metapackage
 
 `pila-desktop` owns no files; it pulls in `pila` plus the standard desktop tools referenced by
-`config.example.toml`'s defaults (terminal, bar, launcher, notifications, idle/lock, and media
-keys), keeping `pila` itself compositor-only. When a default tool changes, update all four places
+`config.example.toml`'s defaults (terminal, bar, launcher, notifications, idle/lock, and the
+programs the default bindings run: media, brightness, screenshots), keeping `pila` itself compositor-only. When a default tool changes, update all four places
 together:
 
 1. `packaging/aur/pila-desktop/PKGBUILD` (also bump its `pkgver`)

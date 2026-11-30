@@ -362,7 +362,7 @@ tap = true                       # tap to click
 # enforce = true
 enforce = false
 # Show a small accent square at the top-center edge of any monitor being
-# captured (rendered on screen only, never in the capture itself). `pila msg
+# captured, or with a window or region on it captured (rendered on screen only, never in the capture itself). `pila msg
 # captures` lists active captures either way.
 # indicator = false
 indicator = true

@@ -24,7 +24,8 @@ Requests:
   focused             The focused window
   version             Pila's version
   subscribe [EVENTS]  Events as they happen: windows, workspaces, outputs,
-                      keyboard, colors, switch (all of them unless named),
+                      keyboard, colors, switch, captures (all of them unless
+                      named),
                       until Pila quits
   action <action>     Run an action, as in [bindings]: action workspace 2
   focus <id>          Focus a window, by its id in `windows`

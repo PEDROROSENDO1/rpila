@@ -904,7 +904,8 @@ inhibits idling`). Note that inhibiting is up to the app—a web page rendering 
 not request it.
 
 To change idle timings or disable automatic locking, edit the `swayidle` entry in `autostart`
-(changes take effect on the next login or after restarting `swayidle`):
+(`autostart` runs once, at login: changes take effect on the next login, or restart `swayidle`
+yourself with the new arguments):
 
 ```toml
 autostart = [
@@ -1054,7 +1055,7 @@ pila msg capture-permissions              # list direct screen-capture permissio
 pila msg forget-capture-permission <id>   # revoke one capture permission (or `all`)
 pila msg captures                         # list active screen captures and the most recent one
 pila msg idle-inhibitors                  # list apps currently keeping the screen awake
-pila msg --json subscribe                 # stream live window, workspace, and output changes
+pila msg --json subscribe                 # stream every change: windows, workspaces, outputs, ...
 ```
 
 Always pass `--json` in scripts; plain-text formatting is for human reading and may change. Bars and

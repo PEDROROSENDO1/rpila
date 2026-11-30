@@ -217,7 +217,7 @@ memory, allowing brief screenshots to be identified after they finish.
 
 `pila msg --waybar captures` subscribes to `captures` and prints a JSON line suitable for a Waybar
 custom module (`"return-type": "json"`) initially and on every change:
-- `text`: empty when nothing is capturing (hiding the module), or `● <app>` / `● <n> apps`
+- `text`: empty when nothing is capturing (hiding the module), or `● <app>` (one app) / `● <n>` (`<n>` distinct apps)
 - `tooltip`: one line per active capture
 - `class`: `"capturing"` or `"idle"`
 

@@ -13,7 +13,7 @@ Always make a Smithay bump its own commit:
      buildable.
    - Rebase the `pila` branch onto the new upstream `rev` (or switch back to upstream Smithay once
      all carried fixes land—each fix has a test that fails without it).
-   - Because the dev container has no git network access, update the branch through the GitHub API
-     once the user approves.
 3. Run the full test suite (`cargo test`), `scripts/check --nested`, and `scripts/apps`, and ask
    the user to verify bare metal (`udev/`).
+4. Only once those pass: because the dev container has no git network access, move the fork's
+   `pila` branch to the rebase through the GitHub API, at the user's word.
