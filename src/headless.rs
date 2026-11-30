@@ -802,7 +802,7 @@ fn render_all(state: &mut Pila) {
 
 /// `PILA_HEADLESS_CHECK_INVARIANTS` (see the module docs): what's wrong
 /// with the input state or the windows, if anything.
-fn broken_invariant(state: &Pila) -> Option<String> {
+pub fn broken_invariant(state: &Pila) -> Option<String> {
     locked_input(state)
         .or_else(|| misplaced_window(state))
         .or_else(|| misstacked_window(state))

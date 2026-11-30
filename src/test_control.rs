@@ -7,6 +7,9 @@
 //!
 //! Requests (`cmd` and its fields):
 //! - `state`: `Pila::state_json` (`introspect.rs`).
+//! - `invariants`: what `PILA_HEADLESS_CHECK_INVARIANTS` would find wrong right
+//!   now (`headless::broken_invariant`), as `broken` (a string, or null), so a
+//!   test can check after each step instead of waiting out the grace.
 //! - `key` `key` (a keysym name such as `Super_L`, `Return`, `q`, or
 //!   `code:<xkb keycode>`), `state` (`press`, `release`, `tap`).
 //! - `combo` `keys` (`Super+Shift+q`): press in order, release in reverse.
@@ -175,6 +178,7 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
     let cmd = str_field(request, "cmd")?;
     let result = match cmd {
         "state" => return Ok(state.state_json()),
+        "invariants" => return Ok(json!({ "broken": headless::broken_invariant(state) })),
         "key" => {
             let keycode = keycode(state, str_field(request, "key")?)?;
             match request
