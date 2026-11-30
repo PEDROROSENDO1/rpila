@@ -11,6 +11,7 @@ and asked for what was missing. Thank you.
 | Tavo (Telegram) | NVIDIA GTX 1060, NixOS | The first NVIDIA report; `pila-check` fixes for Nix's wrapped binary and Python builds lacking `os.memfd_create` (0.5.3) |
 | cristoalv (Telegram) | AMD Radeon RX 6800 XT | The manual's list of desktop tools that work on Pila, and its waybar setup (`ext/workspaces`) |
 | [ffs-akl](https://github.com/ffs-akl) | Arch Linux (AUR) | Input methods ([#2](https://github.com/igalmarino/pila/discussions/2)); optional Xwayland ([#3](https://github.com/igalmarino/pila/discussions/3)); cursor theme and size ([#7](https://github.com/igalmarino/pila/discussions/7)); blur on popups ([#8](https://github.com/igalmarino/pila/discussions/8)); rounded window corners ([#11](https://github.com/igalmarino/pila/discussions/11)); the built-in ScreenCast portal, tested with Kooha ([#12](https://github.com/igalmarino/pila/discussions/12), [#14](https://github.com/igalmarino/pila/discussions/14), [#15](https://github.com/igalmarino/pila/discussions/15), [#17](https://github.com/igalmarino/pila/discussions/17)); building with LTO ([#13](https://github.com/igalmarino/pila/discussions/13)); hot-corner settings ([#16](https://github.com/igalmarino/pila/discussions/16)) |
+| [hjtgh](https://github.com/hjtgh) | Laptop with AMD Radeon Vega (integrated), Fedora 45 | Title-bar buttons that act on release, and only over the button pressed ([#18](https://github.com/igalmarino/pila/issues/18)) |
 
 ## Joining
 
