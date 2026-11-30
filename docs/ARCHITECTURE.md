@@ -877,7 +877,8 @@ Key flows and invariants:
     windows redraw their output (`overview_committed`). The top workspace strip
     (`Pila::overview_strip`, `scene_thumbs`, `render::draw_thumbnail`) renders live per-workspace
     thumbnails into cached textures (`Overview::thumbnails`, each with its own damage tracker,
-    receiving frame callbacks and redrawing on commits via `overview_committed`), with the active
+    over a background of its output's own: `Buffers::thumb_backgrounds`, as one sized to each
+    output in turn changes on every pass with outputs of different sizes; receiving frame callbacks and redrawing on commits via `overview_committed`), with the active
     workspace bordered in the accent color and the hovered one in `hover`.
   - *Input and dragging:* `Pila::under` hits only upper layers while open. `pointer_button` routes
     presses to `overview_press` (thumbnail clicks switch workspace; window presses start a `Press`;

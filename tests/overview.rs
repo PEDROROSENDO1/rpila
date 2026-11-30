@@ -892,3 +892,31 @@ fn the_hot_corner_delay_ends_with_the_pointer_moved_away() {
         });
     }
 }
+
+/// Found by `random_sequences`: every thumbnail's background was one buffer,
+/// sized to each output's in turn, so with outputs of different sizes each
+/// pass changed it: every thumbnail was drawn again on every frame, and a
+/// change redrawing one output changed the other's thumbnails unasked
+/// (`PILA_HEADLESS_CHECK_REDRAWS` panics).
+#[test]
+fn a_change_on_one_output_leaves_the_other_outputs_thumbnails_alone() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client.window("a").size(100, 100).create();
+    pila.wait_focus("a");
+    open(&mut pila);
+    pila.settle();
+    // A redraw of A alone.
+    client.request(window, |toplevel| toplevel.set_maximized());
+    pila.wait("maximized", |s| {
+        window_in(s, "a").unwrap()["maximized"] == true
+    });
+    pila.settle();
+    // Long enough for the check to look at B (`headless.rs`, `CHECK_EVERY`).
+    pila.stays("open", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == true
+    });
+}

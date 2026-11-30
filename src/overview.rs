@@ -178,9 +178,13 @@ struct Buffers {
     /// Each output's dimming, by name.
     dim: HashMap<String, SolidColorBuffer>,
     outline: Option<SolidColorBuffer>,
-    /// Each thumbnail's border, and what's under its windows.
+    /// Each thumbnail's border.
     thumb_borders: HashMap<(String, usize), SolidColorBuffer>,
-    thumb_background: Option<SolidColorBuffer>,
+    /// What's under the windows of each output's thumbnails, by output: one
+    /// for all, sized to each output in turn, would change with every
+    /// thumbnail of outputs of different sizes, and every thumbnail would be
+    /// drawn again on every frame.
+    thumb_backgrounds: HashMap<String, SolidColorBuffer>,
 }
 
 /// A window's place in the overview.
@@ -1211,11 +1215,11 @@ fn thumbnail(
         );
     }
     let (_, target) = thumbnails.get_mut(&key)?;
-    let background = crate::panel::solid_buffer(
-        &mut buffers.thumb_background,
-        thumb.output_geo.size,
-        colors.background,
-    );
+    let background = buffers
+        .thumb_backgrounds
+        .entry(thumb.output.clone())
+        .or_insert_with(|| SolidColorBuffer::new(thumb.output_geo.size, colors.background));
+    background.update(thumb.output_geo.size, colors.background);
     if !crate::render::draw_thumbnail(
         renderer,
         target,

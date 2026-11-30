@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** With monitors of different resolutions, an open overview no longer redraws every
+  workspace thumbnail on every frame; a monitor's thumbnails are redrawn only when what they show
+  changes.
 - **Fixed:** Unplugging the monitor under the pointer while the screen is locked now gives the
   pointer to the lock screen of the monitor it moves to, instead of leaving it on the unplugged
   monitor's lock surface.
