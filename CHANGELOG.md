@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** `Mod+L` locks the screen with `swaylock` by default, in Pila's colors like the
+  idle lock (`swaylock -f`; bind it to another locker in `[bindings]`).
 - **Fixed:** With monitors of different resolutions, an open overview no longer redraws every
   workspace thumbnail on every frame; a monitor's thumbnails are redrawn only when what they show
   changes.

@@ -315,6 +315,7 @@ tap = true                       # tap to click
 "Mod+T" = "toggle-always-on-top"
 "Mod+P" = "toggle-all-workspaces"
 "Mod+H" = "show-desktop"
+"Mod+L" = "spawn swaylock -f"      # lock the screen (swaylock)
 "Mod+O" = "focus-output next"
 "Mod+Shift+O" = "move-to-output next"
 # Region screenshot to clipboard (grim, slurp, wl-clipboard) and active monitor

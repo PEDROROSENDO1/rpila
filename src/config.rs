@@ -2105,13 +2105,17 @@ pub fn create_default_file(path: &Path) -> std::io::Result<bool> {
     create_new_file(path, EXAMPLE)
 }
 
-/// `EXAMPLE`'s own `launcher` and `autostart` commands, parsed once.
+/// `EXAMPLE`'s own `launcher`, `autostart` and `[bindings]` commands, parsed
+/// once.
 #[derive(Default, Deserialize)]
 struct ExampleCommands {
     #[serde(default)]
     launcher: Option<String>,
     #[serde(default)]
     autostart: Vec<String>,
+    /// Each binding's action, as written (a string, or a table's `action`).
+    #[serde(default)]
+    bindings: std::collections::BTreeMap<String, toml::Value>,
 }
 
 fn example_commands_parsed() -> &'static ExampleCommands {
@@ -2128,10 +2132,20 @@ pub fn example_autostart() -> &'static [String] {
 }
 
 /// Whether `command` is, as written, one of `EXAMPLE`'s own commands: its
-/// `launcher` or one of its `autostart` (`tool_configs::with_configs`).
+/// `launcher`, one of its `autostart` or one of its `[bindings]` spawns (the
+/// lock key's swaylock: `tool_configs::with_configs`).
 pub fn is_example_command(command: &str) -> bool {
     let example = example_commands_parsed();
-    example.launcher.as_deref() == Some(command) || example.autostart.iter().any(|c| c == command)
+    let spawns = example.bindings.values().filter_map(|value| {
+        let action = match value {
+            toml::Value::Table(table) => table.get("action")?,
+            action => action,
+        };
+        action.as_str()?.trim().strip_prefix("spawn ")
+    });
+    example.launcher.as_deref() == Some(command)
+        || example.autostart.iter().any(|c| c == command)
+        || spawns.map(str::trim).any(|c| c == command)
 }
 
 /// Write `contents` to `path`, creating its directories, unless something is
@@ -3220,6 +3234,19 @@ mod tests {
         );
         assert!(spawned(config.action_for(Keysym::s, &alt_ctrl))
             .contains("grim -o \"$PILA_OUTPUT\" ~/Pictures/screenshot-"));
+    }
+
+    #[test]
+    fn the_lock_key_is_bound_by_default() {
+        let config = Config::from_toml("", &no_env).unwrap();
+        let alt = mods(false, true, false, false);
+        assert_eq!(
+            config.action_for(Keysym::l, &alt),
+            Some(Action::Spawn("swaylock -f".into()))
+        );
+        // The example's own, so swaylock gets Pila's look as from swayidle.
+        assert!(is_example_command("swaylock -f"));
+        assert!(!is_example_command("swaylock -f -c 000000"));
     }
 
     #[test]

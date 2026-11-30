@@ -303,6 +303,10 @@ const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
         "Pila",
         &[
             ("Show the desktop", |a| *a == Action::ShowDesktop),
+            ("Lock the screen", |a| {
+                matches!(a, Action::Spawn(command)
+                    if command.split_whitespace().next() == Some("swaylock"))
+            }),
             ("Quit", Action::quits),
         ],
     ),
@@ -874,6 +878,7 @@ mod tests {
             Some("Super+Shift+1…4")
         );
         assert_eq!(find("Move a window").as_deref(), Some("Super+drag"));
+        assert_eq!(find("Lock the screen").as_deref(), Some("Super+L"));
         assert_eq!(find("Quit").as_deref(), Some("Super+Shift+E"));
     }
 

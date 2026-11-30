@@ -42,8 +42,8 @@ Key flows and invariants:
     Because `swaybg` reads no user config file, bare `swaybg` always receives
     `-i ... -m fit -c <background>` (fitting any aspect ratio without cropping the corner mark).
     `Pila::spawn` injects CLI config flags (`tool_configs::with_configs`) into unmodified example
-    commands (`config::is_example_command` for `launcher` and `autostart`, including `swaylock`
-    inside `swayidle`) whenever `tool_configs::user_has_config` finds no user config (checked at
+    commands (`config::is_example_command` for `launcher`, `autostart` and `[bindings]` spawns,
+    including `swaylock` inside `swayidle` and the `Mod+L` lock key) whenever `tool_configs::user_has_config` finds no user config (checked at
     every spawn so copying a config into `~/.config` takes over immediately). Turning `tool-configs`
     on via reload writes them on the first matching spawn.
   - *Parsing and defaults:* `Config::from_toml` is pure and unit-tested (`PILA_*` env vars override

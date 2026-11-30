@@ -1,6 +1,6 @@
 //! A configuration of Pila's own for the standard tools its defaults start
-//! (waybar, mako, the launcher fuzzel, swaylock from the swayidle line, and
-//! swaybg, which gets Pila's wallpaper: `wallpaper.rs`),
+//! (waybar, mako, the launcher fuzzel, swaylock from the swayidle line and
+//! the lock key, and swaybg, which gets Pila's wallpaper: `wallpaper.rs`),
 //! so that a session looks like one desktop: the user's `[colors]` (the
 //! templates in `resources/tools/` name them `@key@`, `fill`), the title
 //! bars' sans-serif at their size (`text::FONT_SIZE`), the windows' 8 px
@@ -16,7 +16,7 @@
 //! is left behind: the files go to `$XDG_RUNTIME_DIR/pila-tools` (`prepare`),
 //! and the example's own commands (`config::is_example_command`, as written)
 //! name them on their command line (`with_configs`: `waybar -c ... -s ...`,
-//! `swaylock -C ...` inside the swayidle line, `swaybg -i ... -m fit -c ...`). Only
+//! `swaylock -C ...` inside the swayidle line and the lock key's, `swaybg -i ... -m fit -c ...`). Only
 //! for a tool with no
 //! configuration of the user's (`user_has_config`: any file it reads, a
 //! broken link too; swaybg reads none), checked at each start of it, so one

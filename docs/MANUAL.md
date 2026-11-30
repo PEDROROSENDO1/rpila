@@ -100,6 +100,7 @@ or login session, and **Alt** when running nested. Set `mod` in your config to `
 | `Mod+T` | Toggle always-on-top |
 | `Mod+P` | Toggle visible on all workspaces (sticky) |
 | `Mod+H` | Minimize all windows on the current workspace (show desktop); press again to restore |
+| `Mod+L` | Lock the screen (requires `swaylock`) |
 | `Mod+O` | Move pointer and focus to the next monitor |
 | `Mod+Shift+O` | Move the focused window to the next monitor |
 | `Mod+1` to `Mod+9` | Switch to workspace 1–9 |
@@ -541,7 +542,7 @@ configured through `config.toml` and can be replaced freely:
 | `grim`, `slurp`, `wl-copy` | `Mod+Shift+S` and `Mod+Ctrl+S` | Any Wayland screenshot tool |
 
 **Matching default tool themes (`tool-configs`).** When you run the default commands unmodified
-(`waybar`, `mako`, `fuzzel`, `swaybg`, and `swaylock` inside `swayidle`) and don't already have
+(`waybar`, `mako`, `fuzzel`, `swaybg`, and `swaylock` inside `swayidle` and on `Mod+L`) and don't already have
 your own config for a tool, Pila generates matching configs on the fly in
 `$XDG_RUNTIME_DIR/pila-tools` (cleared on logout). They inherit your `[colors]`, system sans-serif
 font (`fc-match sans-serif`), and 8 px rounded corners for floating popups (while keeping `waybar`
@@ -885,8 +886,9 @@ It normally starts via D-Bus activation; if not, add
 ## Locking the screen and idling
 
 Any lock screen implementing `ext-session-lock` works (`swaylock`, or a desktop shell's built-in
-locker). While locked, only the lock screen receives keyboard and pointer input and Pila's bindings
-are disabled (`Ctrl+Alt+F1..F12` VT switching still works).
+locker). `Mod+L` locks the screen with `swaylock` by default; bind it to another locker in
+`[bindings]` if you use one. While locked, only the lock screen receives keyboard and pointer
+input and Pila's bindings are disabled (`Ctrl+Alt+F1..F12` VT switching still works).
 
 Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
 `swaylock` after 15 minutes of inactivity and before system sleep, and to power off monitors after
