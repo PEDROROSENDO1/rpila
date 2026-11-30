@@ -101,9 +101,9 @@ For questions and ideas, use [Discussions](https://github.com/igalmarino/pila/di
 
 ## Use of AI
 
-Pila is built with AI assistance: [Claude Code](https://claude.com/claude-code) helps write code,
-tests, documentation, and changelog entries, and translates my notes into English. Commits it
-contributes to carry a `Co-Authored-By` trailer, and its instructions are public in
+Pila is built with AI assistance: AI coding assistants help write code, tests, documentation, and
+changelog entries, and translate my notes into English. Commits they contribute to carry a
+`Co-Authored-By` trailer, and their instructions are public in
 [CLAUDE.md](https://github.com/igalmarino/pila/blob/main/CLAUDE.md).
 
 The engineering decisions (technology, architecture, security, testing, and scope) are mine. I review

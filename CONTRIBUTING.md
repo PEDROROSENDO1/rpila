@@ -90,7 +90,7 @@ hand with `gh workflow run fuzz.yml`, and saves any crash artifacts.
 ## Development environment
 
 Pila is developed inside a Docker dev container on Linux, running from within Pila (or another
-desktop kept as a fallback), with **Claude Code** inside the container.
+desktop kept as a fallback), with AI coding assistants inside the container.
 
 - **Image:** Arch Linux with stable Rust (`rust-analyzer`, `clippy`, `rustfmt`), `mold`, `gdb`, and
   all build dependencies (winit, DRM/KMS, libinput, PipeWire).
@@ -100,9 +100,9 @@ desktop kept as a fallback), with **Claude Code** inside the container.
 - **Included tools:** Test clients (`foot`, `weston-terminal`, `weston-simple-egl`, `wayland-info`,
   `gtk4-widget-factory`, `xterm`) and desktop tools (`kitty`, `fuzzel`, `waybar`, `swaybg`, `mako`,
   `swaylock`, `wl-clipboard`, `grim`, `slurp`, `wtype`, `wlr-randr`, `wlopm`, `wlsunset`, `fcitx5`).
-- **Claude Code:** Native install with credentials and history persisted across container rebuilds.
-- **Antigravity CLI:** Native install of Google's `agy`, with login credentials and settings
-  (`~/.gemini`) persisted across container rebuilds.
+- **AI coding assistants:** Native installs of the `claude` and `agy` command-line tools, with
+  their logins, settings and history persisted across container rebuilds (`~/.claude`,
+  `~/.gemini`).
 
 The container connects to whichever desktop session you invoke `scripts/dev` from: run it inside
 Pila and nested Pila opens there; run it inside GNOME and it opens on GNOME. Bare-metal changes are
@@ -159,8 +159,8 @@ set:
 ```bash
 scripts/dev up        # initial build takes a few minutes
 scripts/dev shell     # open a shell in the container
-scripts/dev claude    # start Claude Code in the container
-scripts/dev agy       # start the Antigravity CLI in the container
+scripts/dev claude    # start an AI coding assistant in the container (`claude`)
+scripts/dev agy       # or the other one installed (`agy`)
 scripts/dev cargo build
 ```
 
@@ -177,15 +177,16 @@ weston-simple-egl          # opens a spinning triangle window on your desktop
 cargo run                  # opens a nested Pila window
 ```
 
-### 4. Claude Code
+### 4. AI coding assistants
 
-Run `claude` (or `scripts/dev claude`) and sign in. If browser authentication finishes without the
-terminal noticing, paste the code shown in the browser into the prompt.
+Run `claude` or `agy` (or `scripts/dev claude`, `scripts/dev agy`) and sign in. If browser
+authentication finishes without the terminal noticing, paste the code shown in the browser into the
+prompt.
 
-`CLAUDE.md` documents the project context, constraints, and commands. Other agents (the
-Antigravity CLI, `agy`) read `AGENTS.md`, which inlines it; a test keeps the two under
-Antigravity's 24,000-byte limit for a rule file. To pre-approve routine Claude Code commands,
-create `.claude/settings.json`:
+`CLAUDE.md` documents the project context, constraints, and commands. Assistants that read
+`AGENTS.md` instead get the same file, inlined; a test keeps the two under 24,000 bytes, the
+largest rule file one of them reads in full. To pre-approve routine commands for `claude`, create
+`.claude/settings.json`:
 
 ```json
 {
@@ -205,8 +206,9 @@ create `.claude/settings.json`:
 ```
 
 The container runs as a non-root user, but has unrestricted network access. With
-`claude --dangerously-skip-permissions`, Claude can edit any file in your checkout and connect to
-any network host, so only use it on trusted code and commit frequently.
+`claude --dangerously-skip-permissions` (or any assistant's equivalent), the assistant can edit
+any file in your checkout and connect to any network host, so only use it on trusted code and
+commit frequently.
 
 ### Container configuration
 
