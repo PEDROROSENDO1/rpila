@@ -124,7 +124,9 @@ impl Pila {
 
     /// Send `window` with its family below the other windows, which keep
     /// their order (a middle click on its title bar). If it had the focus,
-    /// the window now on top takes it; else the focus stays where it is.
+    /// the regular window now on top takes it, not an always-on-top one
+    /// (a picture-in-picture video the next key would reach), unless only
+    /// those are left; else the focus stays where it is.
     pub fn lower_family(&mut self, window: &Window) {
         let family = self.transient_family(window);
         let others: Vec<Window> = self
@@ -141,11 +143,15 @@ impl Pila {
         {
             return;
         }
-        let top = self
-            .space
-            .elements()
-            .rev()
-            .find(|w| !is_override_redirect(w) && !family.contains(w))
+        let candidates = || {
+            self.space
+                .elements()
+                .rev()
+                .filter(|w| !is_override_redirect(w) && !family.contains(w))
+        };
+        let top = candidates()
+            .find(|w| !is_always_on_top(w))
+            .or_else(|| candidates().next())
             .cloned();
         if top.is_some() {
             self.focus_window(top, SERIAL_COUNTER.next_serial());

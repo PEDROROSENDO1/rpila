@@ -13,7 +13,8 @@
   window to its previous position and state (re-maximizing or re-snapping it if the drag had
   pulled it out).
 - **Added:** Middle-clicking a Pila title bar lowers the window behind the others; if it was
-  focused, focus moves to the new topmost window.
+  focused, focus moves to the window now on top, skipping always-on-top ones (a
+  picture-in-picture video) unless only those are left.
 - **Added:** Double-clicking a Pila title bar maximizes or restores the window, matching other
   desktops.
 - **Fixed:** Title bar buttons (minimize, maximize, close) now trigger on mouse release over the

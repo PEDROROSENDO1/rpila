@@ -958,3 +958,56 @@ fn a_window_that_destroys_its_decoration_object_loses_its_title_bar() {
         (false.into(), false.into())
     );
 }
+
+/// Lowering the focused window gives the focus to the regular window now on
+/// top, not to an always-on-top one above it (a picture-in-picture video the
+/// next key would reach); with no regular window left, the always-on-top
+/// one takes it rather than none.
+#[test]
+fn lowering_the_focused_window_skips_always_on_top_ones() {
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"pip\"\nalways-on-top = true\n\
+         size = [300, 200]\nposition = [860, 480]\n",
+    );
+    let client = pila.client();
+    for app in ["pip", "a", "c"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("c focused", |s| s["focused"] == "c");
+    assert_eq!(stacking(&state), ["a", "c", "pip"]);
+    let bar = |state: &serde_json::Value, app: &str| {
+        let (x, y, _, _) = rect(&window_in(state, app).unwrap()["geometry"]);
+        ((x + 10) as f64, (y - BAR / 2) as f64)
+    };
+
+    let (x, y) = bar(&state, "c");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("c lowered, a focused", |s| {
+        stacking(s) == ["c", "a", "pip"] && s["focused"] == "a"
+    });
+    pila.stays(
+        "a still focused",
+        std::time::Duration::from_millis(200),
+        |s| s["focused"] == "a",
+    );
+
+    // With only the always-on-top window left, it takes the focus.
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"pip\"\nalways-on-top = true\n\
+         size = [300, 200]\nposition = [860, 480]\n",
+    );
+    let client = pila.client();
+    for app in ["pip", "a"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("a focused", |s| s["focused"] == "a");
+    let (x, y) = bar(&state, "a");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("a lowered, pip focused", |s| {
+        stacking(s) == ["a", "pip"] && s["focused"] == "pip"
+    });
+}

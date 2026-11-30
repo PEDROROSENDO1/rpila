@@ -136,7 +136,8 @@ Touchpad gestures are covered in [Keyboard, mouse, and touchpad](#keyboard-mouse
 
 **Mouse controls.** Apps that accept server-side decorations get a Pila title bar with minimize,
 maximize, and close buttons. Drag the title bar to move, double-click it to maximize or restore,
-middle-click it to send the window behind the others, and drag any edge or corner to resize. Press
+middle-click it to send the window behind the others (the focus goes to the window below,
+not to an always-on-top one), and drag any edge or corner to resize. Press
 Escape during a move or resize to cancel and put the window back where it was. Apps that draw their
 own title bars (GTK apps, browsers) keep their native behavior. `Mod` + left drag moves any window
 from anywhere inside it, and `Mod` + right drag resizes from the nearest corner. Right-clicking any
