@@ -1954,6 +1954,7 @@ impl Pila {
         let origin = crate::grabs::move_grab::MoveOrigin {
             location: initial_window_location,
             fill: fill_state(&window),
+            output: self.window_output(&window),
             restore: restore_geometry(&window),
             snapped: crate::snap::snapped_side(&window).zip(crate::snap::snapped_from(&window)),
         };

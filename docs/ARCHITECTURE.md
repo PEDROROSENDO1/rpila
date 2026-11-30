@@ -570,7 +570,8 @@ Key flows and invariants:
   and onto another output the window follows. Escape during a move or resize (the keyboard filter, while
   `grabbed_window` is one) sets `InputState::cancel_drag` and sends a motion where the pointer is
   (`Pila::cancel_drag`: a grab only hears the pointer); the grab then puts the window back
-  (`MoveSurfaceGrab::origin`: its place, filled or snapped again with what it goes back to; a
+  (`MoveSurfaceGrab::origin`: its place, filled or snapped again with what it goes back to,
+  on the output it filled, `MoveOrigin::output`, unless that's gone; a
   resize asks for its first size) and ignores the rest of the drag until the release, which ends
   it as usual. A left press on a title bar button (minimize, maximize, close) holds it
   with `TitleButtonGrab` (`grabs/button_grab.rs`, `InputState::held_title_button`): the

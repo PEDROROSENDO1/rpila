@@ -15,6 +15,7 @@ use smithay::{
         GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
         RelativeMotionEvent,
     },
+    output::Output,
     utils::{IsAlive, Logical, Point, Rectangle},
 };
 
@@ -43,6 +44,9 @@ pub struct MoveSurfaceGrab {
 pub struct MoveOrigin {
     pub location: Point<i32, Logical>,
     pub fill: (bool, bool),
+    /// The output it filled, which it fills again: the drag may have taken
+    /// it to another.
+    pub output: Option<Output>,
     /// The size and place a maximize goes back to.
     pub restore: Option<Rectangle<i32, Logical>>,
     /// The side it was snapped to, and the size and place it had before.
@@ -66,7 +70,11 @@ impl MoveSurfaceGrab {
         let window = &self.window;
         let (maximized, fullscreen) = self.origin.fill;
         if maximized || fullscreen {
-            data.set_fill_state(window, maximized, fullscreen);
+            // Its output, unless that's gone meanwhile: then the one it's on.
+            let output = (self.origin.output.as_ref())
+                .filter(|output| data.space.outputs().any(|o| o == *output))
+                .cloned();
+            data.set_fill_state_on(window, maximized, fullscreen, output.as_ref());
             if let Some(restore) = self.origin.restore {
                 set_restore_geometry(window, restore);
             }

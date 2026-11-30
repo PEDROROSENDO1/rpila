@@ -846,3 +846,87 @@ fn escape_snaps_again_a_window_dragged_off_its_half() {
         a["snapped"].is_null() && rect(&a["geometry"]) == (x, y, w, h)
     });
 }
+
+/// A window on A (1280x800, left) of two outputs, B (1024x768) to its right.
+fn one_window_on_a_of_two() -> (TestPila, Client, common::client::Window) {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("a");
+    (pila, client, window)
+}
+
+/// Escape after a maximized window was dragged out of maximized onto the
+/// other output maximizes it again on the output it was on, not the one the
+/// drag took it to.
+#[test]
+fn escape_maximizes_again_on_the_output_it_was_on() {
+    let (mut pila, client, window) = one_window_on_a_of_two();
+    pila.combo("Super+Up");
+    pila.wait("maximized on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    client.wait_configure(window, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(0.0, 150.0);
+    pila.wait("restored by the drag", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+    });
+    pila.move_to(1280.0 + 500.0, 300.0);
+    pila.wait("on B", |s| {
+        window_in(s, "a").unwrap()["geometry"]["x"]
+            .as_i64()
+            .unwrap()
+            >= 1280
+    });
+    pila.key("Escape");
+    pila.wait("maximized again on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && rect(&a["geometry"]).0 == 0 && a["geometry"]["w"] == 1280
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+}
+
+/// The same for a snapped window: Escape snaps it again on its own output.
+#[test]
+fn escape_snaps_again_on_the_output_it_was_on() {
+    let (mut pila, client, window) = one_window_on_a_of_two();
+    pila.combo("Super+Left");
+    pila.wait("snapped left on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && a["geometry"]["w"] == 640
+    });
+    client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(100.0, 150.0);
+    pila.wait("off its half", |s| {
+        window_in(s, "a").unwrap()["snapped"].is_null()
+    });
+    pila.move_to(1280.0 + 500.0, 300.0);
+    pila.wait("on B", |s| {
+        window_in(s, "a").unwrap()["geometry"]["x"]
+            .as_i64()
+            .unwrap()
+            >= 1280
+    });
+    pila.key("Escape");
+    pila.wait("snapped again on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && rect(&a["geometry"]) == (0, BAR, 640, 800 - BAR)
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+}
