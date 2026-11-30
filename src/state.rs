@@ -1328,6 +1328,10 @@ impl Pila {
             }
         }
         self.fixup_windows();
+        // `set_location` moves the pointer, not its focus: that would stay on
+        // what was under it on the gone output (while locked, a lock surface
+        // just dropped), and the next click would go there.
+        self.refresh_pointer_focus();
     }
 
     /// Move windows that aren't on any output anymore onto the pointer's

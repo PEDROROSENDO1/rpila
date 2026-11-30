@@ -350,7 +350,9 @@ Key flows and invariants:
     dropping mismatched sizes via `ramp_fits` and notifying `Pila::gamma_control_lost`), powers on
     outputs requested while away (`power_on_when_active`, tracked by `output_power`), rescans
     connectors, opens secondary GPUs (`apply_other_gpus`), and reapplies outputs. Removed outputs
-    run `Pila::output_removed` (`fixup_windows`) and retire `wl_output` globals via
+    run `Pila::output_removed` (`fixup_windows`, then the pointer's focus refreshed: the pointer
+    put back on a remaining output keeps its focus otherwise, on what was under it there, a lock
+    surface just dropped while locked) and retire `wl_output` globals via
     `state::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
     re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains, at the end of
     `scan_connectors` and in `connector_disconnected` before the gone output is unmapped, so its

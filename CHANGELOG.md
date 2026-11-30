@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** Unplugging the monitor under the pointer while the screen is locked now gives the
+  pointer to the lock screen of the monitor it moves to, instead of leaving it on the unplugged
+  monitor's lock surface.
 - **Changed:** The default `swayidle` line now locks the screen after 15 minutes of inactivity
   (was 5) and turns the monitors off after 20 (was 10). Configs with their own `autostart` keep
   their timings.

@@ -650,3 +650,34 @@ fn a_lock_surface_follows_its_output_changing_while_locked() {
     });
     assert_eq!(pila.state()["locked"], true);
 }
+
+/// Found by `random_sequences`: the output under the pointer unplugged while
+/// locked moved the pointer onto another output but left its focus on the
+/// gone output's lock surface, no longer one of the lock's.
+#[test]
+fn unplugging_the_output_under_the_pointer_while_locked_moves_it_onto_a_lock_surface() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for output in ["A", "B"] {
+        let surf = locker.lock_surface(&lock, output, LOCK_COLOR);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    locker.wait("the pointer on B's lock surface", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::PointerEnter { .. }))
+    });
+
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    let answer = pila.request(json!({ "cmd": "invariants" }));
+    assert_eq!(answer["broken"], Value::Null);
+}
