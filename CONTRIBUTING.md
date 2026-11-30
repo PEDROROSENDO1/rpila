@@ -100,9 +100,9 @@ desktop kept as a fallback), with AI coding assistants inside the container.
 - **Included tools:** Test clients (`foot`, `weston-terminal`, `weston-simple-egl`, `wayland-info`,
   `gtk4-widget-factory`, `xterm`) and desktop tools (`kitty`, `fuzzel`, `waybar`, `swaybg`, `mako`,
   `swaylock`, `wl-clipboard`, `grim`, `slurp`, `wtype`, `wlr-randr`, `wlopm`, `wlsunset`, `fcitx5`).
-- **AI coding assistants:** Native installs of the `claude` and `agy` command-line tools, with
-  their logins, settings and history persisted across container rebuilds (`~/.claude`,
-  `~/.gemini`).
+- **AI coding assistants:** Command-line AI coding assistants, installed natively, with their
+  logins, settings and history kept in volumes that persist across container rebuilds
+  (`.devcontainer/` lists which).
 
 The container connects to whichever desktop session you invoke `scripts/dev` from: run it inside
 Pila and nested Pila opens there; run it inside GNOME and it opens on GNOME. Bare-metal changes are
@@ -157,10 +157,9 @@ Always launch from inside your graphical session so `WAYLAND_DISPLAY` and `XDG_R
 set:
 
 ```bash
-scripts/dev up        # initial build takes a few minutes
-scripts/dev shell     # open a shell in the container
-scripts/dev claude    # start an AI coding assistant in the container (`claude`)
-scripts/dev agy       # or the other one installed (`agy`)
+scripts/dev up           # initial build takes a few minutes
+scripts/dev shell        # open a shell in the container
+scripts/dev <assistant>  # start an AI coding assistant installed in the container
 scripts/dev cargo build
 ```
 
@@ -179,36 +178,19 @@ cargo run                  # opens a nested Pila window
 
 ### 4. AI coding assistants
 
-Run `claude` or `agy` (or `scripts/dev claude`, `scripts/dev agy`) and sign in. If browser
-authentication finishes without the terminal noticing, paste the code shown in the browser into the
-prompt.
+Start the assistant inside the container (`scripts/dev <assistant>`, or from `scripts/dev shell`)
+and sign in. If browser authentication finishes without the terminal noticing, paste the code shown
+in the browser into the prompt.
 
 `CLAUDE.md` documents the project context, constraints, and commands. Assistants that read
 `AGENTS.md` instead get the same file, inlined; a test keeps the two under 24,000 bytes, the
-largest rule file one of them reads in full. To pre-approve routine commands for `claude`, create
-`.claude/settings.json`:
+largest rule file one of them reads in full. Routine commands (`cargo build`, `check`, `clippy`,
+`fmt` and `test`; `git status`, `diff` and `log`) are safe to pre-approve in your assistant's
+permission settings.
 
-```json
-{
-  "permissions": {
-    "allow": [
-      "Bash(cargo build *)",
-      "Bash(cargo check *)",
-      "Bash(cargo clippy *)",
-      "Bash(cargo fmt *)",
-      "Bash(cargo test *)",
-      "Bash(git status *)",
-      "Bash(git diff *)",
-      "Bash(git log *)"
-    ]
-  }
-}
-```
-
-The container runs as a non-root user, but has unrestricted network access. With
-`claude --dangerously-skip-permissions` (or any assistant's equivalent), the assistant can edit
-any file in your checkout and connect to any network host, so only use it on trusted code and
-commit frequently.
+The container runs as a non-root user, but has unrestricted network access. An assistant allowed to
+run without asking permission can edit any file in your checkout and connect to any network host,
+so only do that on trusted code and commit frequently.
 
 ### Container configuration
 
