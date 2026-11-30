@@ -1,7 +1,7 @@
-# On every push: lint, test and build pila on Arch, drive real apps on it, and
-# check the scripts. Other distros, the minimum Rust version, the Nix package
-# and the advisories are in compat.yml. Actions are pinned by commit, so a
-# moved tag can't change what runs here.
+# On every push: lint, test and build pila on Arch, build its AUR package,
+# drive real apps on it, and check the scripts. Other distros, the minimum Rust
+# version, the Nix package and the advisories are in compat.yml. Actions are
+# pinned by commit, so a moved tag can't change what runs here.
 name: CI
 
 on:
@@ -71,12 +71,28 @@ jobs:
             done
           done
           ls -l "$RUNNER_TEMP"/*.deb "$RUNNER_TEMP"/*.rpm
-      # The AUR package built as its users build it, with makepkg's defaults
-      # (its LTO flags too), from this commit rather than GitHub's main. makepkg
-      # doesn't run as root; the dependencies are the Packages step's.
-      - name: AUR package build
+
+  # The AUR package built as its users build it, with makepkg's defaults
+  # (its LTO flags too), from this commit rather than GitHub's main. A job of
+  # its own: makepkg compiles everything again, which took as long as the
+  # tests it used to follow. makepkg doesn't run as root; the dependencies
+  # are the PKGBUILD's.
+  aur:
+    name: AUR package (makepkg)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Packages
         run: |
-          pacman -S --noconfirm --needed base-devel
+          pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf \
+            libglvnd libinput libpipewire libxkbcommon mesa seatd systemd-libs
+      # The whole history: pkgver counts the commits since the last tag.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: makepkg
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git branch -f ci-package HEAD
           useradd --create-home builder
           runuser -u builder -- git config --global --add safe.directory '*'
