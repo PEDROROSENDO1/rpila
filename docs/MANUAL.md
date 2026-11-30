@@ -374,6 +374,13 @@ outputs disabled by default because they haven't yet been tested on real multi-G
 secondary GPU for scanout. Toggling this takes effect immediately on save, and `pila-report` lists
 which GPUs and outputs are active. Test reports on multi-GPU setups are very welcome.
 
+**Which GPU renders.** With `render-gpu = "auto"` (the default), Pila renders on the GPU the
+firmware booted with, passing over a boot display that can't render (such as `simpledrm` while
+the GPU's driver hasn't taken over), else on the first GPU that can; the log's `using GPU` line
+says which and why. To render on another one, such as a laptop's discrete GPU, name its device,
+preferably by its stable path from `ls -l /dev/dri/by-path`:
+`render-gpu = "/dev/dri/by-path/pci-0000:01:00.0-card"`. It takes effect at the next start.
+
 **Switching monitors:** `Mod+O` moves pointer and focus to the next monitor; `Mod+Shift+O` moves
 the focused window there, preserving its relative placement, maximized state, or snapped side.
 

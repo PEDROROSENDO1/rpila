@@ -79,7 +79,8 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
 
 1. **`GpuManager` with a single GPU (done):** `udev/` creates a
    `GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>` holding the primary GPU and borrows its
-   renderer through `RendererRef`. Rendering behavior on single-GPU bare metal is unchanged,
+   renderer through `RendererRef`. The primary GPU is the one `render-gpu` names, else the boot
+   GPU if it can render (has a render node), else the first card that can (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
    verified with `scripts/check` on a TTY and `vkms.yml`.
 2. **Secondary GPUs (done, behind `other-gpus = true`):**
    - Each GPU's DRM device and connector scanner live in a `GpuDevice` inside `UdevData::devices`,
@@ -153,5 +154,7 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
   Outputs came up, a second connector plugged in and out while running, and `scripts/check`'s
   functional checks passed. Frames reached `vkms` through memory (it can't import the T4's
   buffers), so its frame times don't stand for a real hybrid laptop. The VM's boot framebuffer
-  (`simpledrm`, `card0`) had to be unbound first: with no `boot_vga` on any card, the first card
-  is taken as the primary GPU.
+  (`simpledrm` on its VGA device, `card0`) was unbound for the run: Smithay's `primary_gpu` takes
+  the boot VGA device's card even when it can't render. Pila now chooses for itself
+  (`udev/primary.rs`): the boot GPU only if it has a render node, else the first card that has
+  one, or the one `render-gpu` names.

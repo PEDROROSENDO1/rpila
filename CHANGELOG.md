@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Added:** `render-gpu` chooses the GPU Pila renders on (`"auto"` by default, or a device such
+  as `/dev/dri/by-path/pci-0000:01:00.0-card`), taking effect at the next start.
+- **Fixed:** A boot display that can't render (such as `simpledrm` on a virtual machine's display,
+  or before a GPU's driver takes over) is no longer chosen as the GPU to render on when a GPU that
+  can render is present, which left Pila drawing on the CPU.
 - **Added:** `Mod+L` locks the screen with `swaylock` by default, in Pila's colors like the
   idle lock (`swaylock -f`; bind it to another locker in `[bindings]`).
 - **Fixed:** With monitors of different resolutions, an open overview no longer redraws every

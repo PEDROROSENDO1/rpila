@@ -295,7 +295,10 @@ Key flows and invariants:
   `outputs.rs` (connectors/outputs), `draw.rs` (frames/vblanks), `recovery.rs` (DRM failures),
   `input.rs`, and `gamma.rs`.
 
-  - *GPUs and multi-GPU:* Pila renders on the seat's primary GPU, owned by `UdevData::gpus`
+  - *GPUs and multi-GPU:* Pila renders on the seat's primary GPU, chosen at startup by
+    `primary.rs` (`render-gpu`'s card, else the boot GPU if it has a render node, else the first
+    card that has one: a boot display that can't render, such as simpledrm, is passed over),
+    owned by `UdevData::gpus`
     (`GpuManager`) and lent per use via `primary_renderer` (outside the backend, `Backend::renderer`
     returns `Option<RendererRef>`). When `other-gpus = true` (`secondary.rs`, `docs/MULTI_GPU.md`;
     off by default and toggled live via `apply_other_gpus`), secondary GPUs open at startup, on

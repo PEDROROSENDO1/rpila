@@ -1344,6 +1344,19 @@ fn need<T>(value: Option<T>, key: &str) -> Result<T, String> {
     })
 }
 
+/// `render-gpu`: `"auto"` (`None`), or a DRM device's path under
+/// `/dev/dri` (a card, a render node, or a `by-path` link).
+fn parse_render_gpu(value: &str) -> Result<Option<std::path::PathBuf>, String> {
+    match value.trim() {
+        "auto" => Ok(None),
+        path if path.starts_with("/dev/dri/") => Ok(Some(path.into())),
+        other => Err(format!(
+            "render-gpu = {other:?}: \"auto\", or a device under /dev/dri \
+             (such as \"/dev/dri/by-path/pci-0000:01:00.0-card\")"
+        )),
+    }
+}
+
 /// `value` of `key` if it's within `range`; else an error that says the
 /// range, in `unit` ("pixels"; empty: none).
 fn in_range<T: PartialOrd + std::fmt::Display>(
@@ -1388,6 +1401,7 @@ struct ConfigFile {
     rounded_corners: Option<crate::rounded::Corners>,
     gaps: Option<u32>,
     other_gpus: Option<bool>,
+    render_gpu: Option<String>,
     direct_scanout: Option<bool>,
     tearing: Option<bool>,
     render_late: Option<bool>,
@@ -2015,6 +2029,9 @@ pub struct Config {
     /// primary and copied over (`udev/secondary.rs`). Off in `EXAMPLE`:
     /// untried on real hardware.
     pub other_gpus: bool,
+    /// The GPU that renders, as `render-gpu` names it: `None` for `auto`
+    /// (`udev/primary.rs` picks one). Read at startup.
+    pub render_gpu: Option<std::path::PathBuf>,
     /// Whether a client's buffer that is all an output shows (a fullscreen
     /// video or game) goes to the screen as it is, with no frame of Pila's
     /// own (`udev/draw.rs::frame_flags`).
@@ -2296,6 +2313,8 @@ impl Config {
         )?;
         let flag = |user: Option<bool>, example: Option<bool>, key| need(user.or(example), key);
         let other_gpus = flag(file.other_gpus, example.other_gpus, "other-gpus")?;
+        let render_gpu =
+            parse_render_gpu(&need(file.render_gpu.or(example.render_gpu), "render-gpu")?)?;
         let direct_scanout = flag(
             file.direct_scanout,
             example.direct_scanout,
@@ -2467,6 +2486,7 @@ impl Config {
             rounded_corners,
             gaps,
             other_gpus,
+            render_gpu,
             direct_scanout,
             tearing,
             render_late,
@@ -3490,6 +3510,25 @@ mod tests {
             assert!(error.contains(key), "{error}");
         }
         assert!(Config::from_toml("[overview]\nhot-corner-position = \"left\"", &no_env).is_err());
+    }
+
+    #[test]
+    fn the_render_gpu_is_picked_unless_one_is_named() {
+        assert_eq!(Config::from_toml("", &no_env).unwrap().render_gpu, None);
+        let config = Config::from_toml(
+            "render-gpu = \"/dev/dri/by-path/pci-0000:01:00.0-card\"",
+            &no_env,
+        )
+        .unwrap();
+        assert_eq!(
+            config.render_gpu.as_deref(),
+            Some(std::path::Path::new(
+                "/dev/dri/by-path/pci-0000:01:00.0-card"
+            ))
+        );
+        let err = Config::from_toml("render-gpu = \"card1\"", &no_env).unwrap_err();
+        assert!(err.contains("/dev/dri"), "{err}");
+        assert!(Config::from_toml("render-gpu = 1", &no_env).is_err());
     }
 
     #[test]

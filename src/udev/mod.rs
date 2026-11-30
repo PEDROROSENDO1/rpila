@@ -41,7 +41,7 @@ use smithay::{
             ImportDma, ImportMemWl,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
-        udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
+        udev::{UdevBackend, UdevEvent},
     },
     desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
     input::{keyboard::LedState, pointer::CursorImageStatus},
@@ -77,6 +77,7 @@ mod gamma;
 mod gpus;
 mod input;
 mod outputs;
+mod primary;
 mod recovery;
 mod render_late;
 mod secondary;
@@ -981,12 +982,10 @@ pub fn init_udev(
     let seat = session.seat();
     info!(seat, "session started");
 
-    // The seat's primary GPU, or any GPU.
-    let path = primary_gpu(&seat)?
-        .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
-        .ok_or("no GPU found")?;
+    // The GPU that renders: `render-gpu`'s, or the boot one if it can.
+    let (path, reason) = primary::pick(&seat, state.config.render_gpu.as_deref())?;
     let node = primary_node(&path)?;
-    info!(gpu = %path.display(), "using GPU");
+    info!(gpu = %path.display(), ?reason, "using GPU");
 
     let fd = open_device(&mut session, &path)?;
     if supports_syncobj_eventfd(&fd) {
