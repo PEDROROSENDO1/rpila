@@ -210,7 +210,9 @@ Key flows and invariants:
   (`test_control.rs`, `$XDG_RUNTIME_DIR/<WAYLAND_DISPLAY>.control`, JSON lines; its
   commands are in the module doc) injects `TestInput` events through
   `process_input_event` (pointer moves are relative motion), reads pixels of the last
-  frame, adds/removes outputs, and answers `state` with `Pila::state_json`
+  frame, adds/removes outputs, answers `invariants` with what `broken_invariant` finds now (for
+  a test to check after each step: `tests/random_sequences.rs`, random sequences of window
+  management shrunk to the shortest that fails), and answers `state` with `Pila::state_json`
   (`introspect.rs`: windows with geometry, stacking, workspace, fill/snap state,
   decorations and rule props; focus, Mod+Tab, layers, outputs, pointer, lock,
   animations). A new feature exposes there what its tests need to check. With `PILA_HEADLESS_CHECK_REDRAWS=1` (set by the

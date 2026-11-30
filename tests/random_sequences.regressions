@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e089d5d9117b1acc038bd43ae9eb25428bdd03f43951bc87dce7b3cbbeaf4cda # shrinks to steps = [Open { client: 0, start: Normal, size: (100, 100) }, Action("toggle-always-on-top"), Open { client: 0, start: Normal, size: (100, 100) }, Lock, Open { client: 0, start: Normal, size: (100, 100) }]

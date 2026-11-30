@@ -37,6 +37,18 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
     minimized, unmapped) or a focused window in none, or a regular window stacked above an
     always-on-top window or X11 menu.
 
+- **Random sequences (`random_sequences.rs`, `proptest`):** Random steps of window management
+  (windows opened, closed, unmapped, minimized and focused; every binding's action; apps asking
+  for fill states; clients dying; outputs plugged and unplugged; lock and unlock), each followed
+  by the control socket's `invariants` (`broken_invariant` now, not after its grace) and checks
+  that Pila manages exactly the windows the apps have mapped. A failing sequence is shrunk to the
+  shortest that still fails and kept in `random_sequences.regressions`, which is replayed first
+  on every run: commit it. Each bug found that way also gets a test of its own, written from the
+  shrunk sequence, in its subsystem's file and in `FEATURES.md`. A normal run tries a few cases;
+  `PROPTEST_CASES=500 cargo test --test random_sequences` hunts longer. A new kind of step (a
+  new action, a new way to change a window) goes into `Step` or `ACTIONS`; a step that turns out
+  to be invalid (a test bug, not Pila's) is fixed in the test.
+
 `tests/FEATURES.md` maps every feature to its tests (or explains why it cannot be automated).
 `features_inventory_is_complete` fails if any listed test disappears or any integration test is
 unlisted. Known bugs are checked in as `#[ignore = "bug: ..."]` tests and listed at the end of

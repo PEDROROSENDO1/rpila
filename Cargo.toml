@@ -118,6 +118,9 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # XFixes: the tests' X11 client hides its cursor, as games do.
 x11rb = { version = "0.14", features = ["xfixes"] }
+# Random sequences of window management (tests/random_sequences.rs), shrunk
+# to the shortest that fails.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 
 
