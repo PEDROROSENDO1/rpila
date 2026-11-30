@@ -795,13 +795,59 @@ impl Pila {
         }
         match decoration {
             Decoration::TitleBar(TitleBarPart::Drag) => self.begin_move(window, start_data, serial),
-            Decoration::TitleBar(TitleBarPart::Maximize) => {
-                let (maximized, fullscreen) = fill_state(&window);
-                self.set_fill_state(&window, !maximized, fullscreen);
-            }
-            Decoration::TitleBar(TitleBarPart::Close) => crate::state::close_window(&window),
-            Decoration::TitleBar(TitleBarPart::Minimize) => self.minimize_window(&window),
+            // A button acts on the release, if it's still on it.
+            Decoration::TitleBar(part) => self.hold_title_button(window, part, start_data, serial),
             Decoration::Border(edges) => self.begin_resize(window, edges, start_data, serial),
+        }
+    }
+
+    /// A title bar button pressed: held until the button that pressed it is
+    /// let go (`grabs::TitleButtonGrab`).
+    fn hold_title_button(
+        &mut self,
+        window: Window,
+        part: TitleBarPart,
+        start_data: PointerGrabStartData<Pila>,
+        serial: Serial,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        self.input.held_title_button = Some((window.clone(), part));
+        self.queue_redraw_window(&window);
+        let grab = crate::grabs::TitleButtonGrab {
+            start_data,
+            window,
+            part,
+            pressed: false,
+        };
+        pointer.set_grab(self, grab, serial, smithay::input::pointer::Focus::Clear);
+        // After set_grab: clearing the focus resets the cursor.
+        self.set_cursor(CursorImageStatus::default_named());
+    }
+
+    /// The title bar button of a window at `pos`, if one is there.
+    pub(crate) fn title_button_at(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(Window, TitleBarPart)> {
+        self.title_bar_part_at(pos)
+            .filter(|(_, part)| *part != TitleBarPart::Drag)
+    }
+
+    /// A title bar button clicked: let go over it.
+    pub(crate) fn title_button_clicked(&mut self, window: &Window, part: TitleBarPart) {
+        if self.is_locked() {
+            return;
+        }
+        match part {
+            TitleBarPart::Maximize => {
+                let (maximized, fullscreen) = fill_state(window);
+                self.set_fill_state(window, !maximized, fullscreen);
+            }
+            TitleBarPart::Close => crate::state::close_window(window),
+            TitleBarPart::Minimize => self.minimize_window(window),
+            TitleBarPart::Drag => {}
         }
     }
 

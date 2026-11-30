@@ -1,3 +1,6 @@
+pub mod button_grab;
+pub use button_grab::TitleButtonGrab;
+
 pub mod menu_grab;
 pub use menu_grab::MenuPointerGrab;
 

@@ -19,6 +19,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 const BAR: i64 = 28;
+/// Width of each title bar button (`decoration::BUTTON_WIDTH`).
+const BUTTON: i64 = 36;
 const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
 const BAR_FOCUSED: [u8; 4] = [47, 49, 54, 255];
 const BAR_UNFOCUSED: [u8; 4] = [38, 39, 43, 255];
@@ -78,6 +80,43 @@ fn hovering_the_close_button_highlights_it() {
         near(after, [196, 43, 28, 255], 3),
         "{before:?} -> {after:?}"
     );
+}
+
+/// A title bar button held down sinks (a darker background) while the
+/// pointer is on it, and no other button lights up meanwhile.
+#[test]
+fn a_held_title_bar_button_is_lit_only_while_the_pointer_is_on_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, w, _) = rect(&pila.window("a")["geometry"]);
+    // Corners of the close and minimize buttons, away from their icons.
+    let close = ((x + w - 3) as f64, (y - BAR + 3) as f64);
+    let minimize = ((x + w - 3 * BUTTON + 3) as f64, (y - BAR + 3) as f64);
+    pila.settle();
+    let (close_off, minimize_off) = (
+        pila.pixel(close.0, close.1),
+        pila.pixel(minimize.0, minimize.1),
+    );
+
+    pila.move_to(close.0, close.1);
+    pila.press("left");
+    pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+    pila.settle();
+    let lit = pila.pixel(close.0, close.1);
+    // `close-hover`, darker (`decoration::SUNKEN`).
+    assert!(near(lit, [157, 34, 22, 255], 3), "{close_off:?} -> {lit:?}");
+
+    pila.move_to(minimize.0, minimize.1);
+    pila.settle();
+    assert_eq!(pila.pixel(close.0, close.1), close_off);
+    assert_eq!(pila.pixel(minimize.0, minimize.1), minimize_off);
+
+    pila.move_to(close.0, close.1);
+    pila.settle();
+    assert_eq!(pila.pixel(close.0, close.1), lit);
+    pila.release("left");
 }
 
 /// The defaults: GTK's own windows' corners, 8 px at the top, square at the

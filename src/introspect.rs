@@ -347,6 +347,8 @@ impl Pila {
                             "move"
                         } else if grab.downcast_ref::<crate::grabs::ResizeSurfaceGrab>().is_some() {
                             "resize"
+                        } else if grab.downcast_ref::<crate::grabs::TitleButtonGrab>().is_some() {
+                            "button"
                         } else if grab.downcast_ref::<crate::grabs::MenuPointerGrab>().is_some() {
                             "popup"
                         } else {

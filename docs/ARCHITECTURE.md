@@ -623,7 +623,7 @@ Key flows and invariants:
   (`latency_frames`, `latency_avg_ms`, `latency_max_ms`). `scripts/check` judges these
   lines and reports the idle redraws per output, the GPU time and latency per output and the
   loop's work.
-- **Pointer grabs** (`grabs/move_grab.rs`, `grabs/resize_grab.rs`): Mod+drag installs the
+- **Pointer grabs** (`grabs/move_grab.rs`, `grabs/resize_grab.rs`, `grabs/button_grab.rs`): Mod+drag installs the
   move/resize grab *before* the press is
   forwarded, so the client never sees that click. Move/resize grabs show their own cursor
   via `Pila::set_cursor`, which must be called *after* `set_grab` (`Focus::Clear` resets the
@@ -632,7 +632,13 @@ Key flows and invariants:
   its ack sends it (`XdgShellHandler::ack_configure` → `Pila::resize_acked`); the configure that
   ends the resize goes regardless. Client-requested move/resize goes through
   `check_grab` (`handlers/xdg_shell.rs`), which requires a live implicit grab on that
-  client's surface. Popup grabs (menus, `XdgShellHandler::grab`) use Smithay's
+  client's surface. A left press on a title bar button (minimize, maximize, close) holds it
+  with `TitleButtonGrab` (`grabs/button_grab.rs`, `InputState::held_title_button`): the
+  button acts on the release only if the pointer is still on it (`Pila::title_button_at`),
+  from an idle callback (minimizing moves the pointer's focus, which the grab holds), and
+  meanwhile it's drawn sunk (`SceneTitleBar::pressed`: `decoration::sunken`, the close
+  button's red darker, another's a well darker than the bar; the icon a pixel lower) only while the pointer is on it, and no other
+  button lights up (`Pila::scene_windows`). Popup grabs (menus, `XdgShellHandler::grab`) use Smithay's
   `PopupKeyboardGrab` and, for the pointer, `MenuPointerGrab` (`grabs/menu_grab.rs`): Smithay's
   `PopupPointerGrab` but over an input method's candidate window, which gets the pointer and
   its clicks without dismissing the menu (a text field in a popover types through it); they are the only keyboard grabs Pila takes, but
@@ -2012,7 +2018,7 @@ Key flows and invariants:
   re-rendered only when it changes, one set per buffer scale (`TitleBarBuffers::scaled`, the
   last few used: drawing a window on an output of another scale leaves the others' alone); they can't be shared between windows (element ids must
   be unique per frame). A window keeps a few looks of each (`variant`: a button focused,
-  unfocused and hovered, the title focused and unfocused), so focus going back and forth
+  unfocused, hovered and pressed, the title focused and unfocused), so focus going back and forth
   (Mod+Tab) rasterizes nothing again. A title that fit whole is kept for any room it still fits in
   (`TitleTexture::shows`): a resize changes the room every frame, and it would be shaped and
   uploaded again each time. Titles come from `text.rs` (cosmic-text), in the system's sans-serif

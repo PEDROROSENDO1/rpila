@@ -328,6 +328,95 @@ fn the_title_bar_minimize_button_minimizes() {
     });
 }
 
+/// A title bar button acts when the left button is let go over it, not when
+/// it's pressed: the press only holds it.
+#[test]
+fn a_title_bar_button_acts_on_release_not_on_press() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, width, _) = rect(&w["geometry"]);
+    let bar_y = (y - BAR / 2) as f64;
+
+    // Close.
+    pila.move_to((x + width - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+    client.roundtrip();
+    assert!(!client.with_window(a, |w| w.close_requested));
+    pila.release("left");
+    client.wait("close request", |s| s.windows[a.0].close_requested);
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+
+    // Maximize.
+    pila.move_to((x + width - BUTTON - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    let state = pila.wait("maximize held", |s| s["pointer"]["grab"] == "button");
+    assert_eq!(window_in(&state, "a").unwrap()["maximized"], false);
+    pila.release("left");
+    pila.wait("maximized", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == true && w["geometry"]["w"] == 1280
+    });
+    client.wait_configure(a, "maximized configure", |c| c.has(states::MAXIMIZED));
+    pila.click_at((1280 - BUTTON - BUTTON / 2) as f64, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && rect(&w["geometry"]) == (x, y, 400, 300)
+    });
+
+    // Minimize.
+    pila.move_to((x + width - 2 * BUTTON - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    let state = pila.wait("minimize held", |s| s["pointer"]["grab"] == "button");
+    assert_eq!(window_in(&state, "a").unwrap()["minimized"], false);
+    pila.release("left");
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+}
+
+/// Let go off the button it was pressed on, a title bar button does nothing
+/// (nor does the bar it's let go on drag the window); back on it, it acts.
+#[test]
+fn leaving_a_title_bar_button_before_release_cancels_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, width, height) = rect(&w["geometry"]);
+    let bar_y = (y - BAR / 2) as f64;
+    let close = (x + width - BUTTON / 2) as f64;
+    let maximize = (x + width - BUTTON - BUTTON / 2) as f64;
+
+    // Off to the title bar's drag area, and to the maximize button.
+    for away in [(x + 20) as f64, maximize] {
+        pila.move_to(close, bar_y);
+        pila.press("left");
+        pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+        pila.move_to(away, bar_y);
+        pila.release("left");
+        let state = pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+        let w = window_in(&state, "a").unwrap();
+        assert_eq!(rect(&w["geometry"]), (x, y, width, height));
+        assert_eq!(w["maximized"], false);
+        client.roundtrip();
+        assert!(!client.with_window(a, |w| w.close_requested));
+    }
+
+    // Off and back on.
+    pila.move_to(maximize, bar_y);
+    pila.press("left");
+    pila.wait("maximize held", |s| s["pointer"]["grab"] == "button");
+    pila.move_to((x + 20) as f64, bar_y);
+    pila.move_to(maximize, bar_y);
+    pila.release("left");
+    pila.wait("maximized", |s| {
+        window_in(s, "a").unwrap()["maximized"] == true
+    });
+}
+
 #[test]
 fn the_title_bar_drags_the_window() {
     let mut pila = TestPila::start();

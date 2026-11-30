@@ -408,6 +408,8 @@ pub struct SceneTitleBar {
     pub rect: Rectangle<i32, Logical>,
     pub focused: bool,
     pub hover: Option<TitleBarPart>,
+    /// The `hover` button is held down (`InputState::held_title_button`).
+    pub pressed: bool,
     pub colors: Colors,
 }
 
@@ -980,6 +982,7 @@ fn single_window_elements(
             rect,
             bar.focused,
             bar.hover,
+            bar.pressed,
             &bar.colors,
             rounding.map(|r| r.radius),
             entry.alpha,

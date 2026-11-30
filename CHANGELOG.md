@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** The title bar's minimize, maximize and close buttons act when the mouse button
+  is let go over them, not as soon as it's pressed: moving off a button before letting go
+  does nothing. While held with the pointer on it, a button looks pressed: darker, its icon a
+  pixel lower.
 - **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer gives
   the focus to a window the last workspace left already had: the window that had it keeps it
   as it comes along. Nor do the windows on screen slide out and back in.

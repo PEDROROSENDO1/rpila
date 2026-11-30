@@ -222,9 +222,10 @@ enum Icon {
 /// A rasterized button and what it was drawn for, so it's only redrawn
 /// (and re-uploaded) when the icon or its colors change.
 struct ButtonTexture {
-    /// Icon, background, icon color, buffer scale and the rounded corner it's
-    /// cut by (in buffer pixels; the close button's, at the bar's top-right).
-    key: (Icon, Option<[f32; 3]>, [f32; 3], i32, i32),
+    /// Icon, background, icon color, buffer scale, the rounded corner it's
+    /// cut by (in buffer pixels; the close button's, at the bar's top-right)
+    /// and whether it's drawn pressed.
+    key: (Icon, Option<[f32; 3]>, [f32; 3], i32, i32, bool),
     buffer: MemoryRenderBuffer,
 }
 
@@ -254,9 +255,9 @@ struct ScaledParts {
 }
 
 /// How many looks of a button a window keeps (`variant`): focused,
-/// unfocused, hovered. Focus going back and forth (Mod+Tab) and the pointer
-/// passing over a button then rasterize nothing again.
-const BUTTON_LOOKS: usize = 3;
+/// unfocused, hovered, pressed. Focus going back and forth (Mod+Tab) and the
+/// pointer passing over a button then rasterize nothing again.
+const BUTTON_LOOKS: usize = 4;
 
 /// How many titles a window keeps: focused and unfocused.
 const TITLE_LOOKS: usize = 2;
@@ -342,6 +343,7 @@ pub fn title_bar_elements(
     rect: Rectangle<i32, Logical>,
     focused: bool,
     hover: Option<TitleBarPart>,
+    pressed: bool,
     colors: &Colors,
     radius: Option<f64>,
     alpha: f32,
@@ -388,6 +390,14 @@ pub fn title_bar_elements(
         Icon::Restore
     } else {
         Icon::Maximize
+    };
+
+    let bar_color = if focused {
+        colors.bar
+    } else if crate::urgency::is_urgent(window) {
+        colors.bar_urgent
+    } else {
+        colors.bar_inactive
     };
 
     let mut elements = Vec::with_capacity(4);
@@ -463,11 +473,18 @@ pub fn title_bar_elements(
             _ => 0,
         };
         let (background, color) = button_colors(part);
-        let key = (icon, background, color, buffer_scale, corner);
+        // The hovered one held down sinks (`sunken`), the icon a pixel lower.
+        let sunk = pressed && hover == Some(part);
+        let background = if sunk {
+            Some(sunken(part, colors, bar_color))
+        } else {
+            background
+        };
+        let key = (icon, background, color, buffer_scale, corner, sunk);
         let make = || {
             Some(ButtonTexture {
                 key,
-                buffer: button_buffer(icon, background, color, buffer_scale, corner),
+                buffer: button_buffer(icon, background, color, buffer_scale, corner, sunk),
             })
         };
         if let Some(texture) = variant(slot, |texture| texture.key == key, BUTTON_LOOKS, make) {
@@ -475,16 +492,7 @@ pub fn title_bar_elements(
         }
     }
 
-    bar.update(
-        rect.size,
-        if focused {
-            colors.bar
-        } else if crate::urgency::is_urgent(window) {
-            colors.bar_urgent
-        } else {
-            colors.bar_inactive
-        },
-    );
+    bar.update(rect.size, bar_color);
     let loc: Point<i32, Physical> = rect.loc.to_physical_precise_round(scale);
     let bar = SolidColorRenderElement::from_buffer(bar, loc, scale, alpha, Kind::Unspecified);
     elements.push(match (radius, &shaders) {
@@ -505,14 +513,30 @@ pub fn title_bar_elements(
 /// hovered, so the bar shows through) and an anti-aliased 10px glyph in the
 /// middle. A nonzero `corner` (buffer pixels) rounds off the top-right
 /// corner: the close button's, when windows have rounded corners.
+/// How much darker a pressed close button's background is than its hover
+/// one, and another pressed button's than the bar around it.
+const SUNKEN: f32 = 0.8;
+
+/// A pressed button's background: the close button's hover red, darker;
+/// another's a well darker than the bar (`bar`, opaque), as its hover color
+/// is too near the bar's for a darker one to show.
+fn sunken(part: TitleBarPart, colors: &Colors, bar: [f32; 4]) -> [f32; 3] {
+    let base = match part {
+        TitleBarPart::Close => colors.close_hover,
+        _ => [bar[0], bar[1], bar[2]],
+    };
+    base.map(|c| c * SUNKEN)
+}
+
 fn button_buffer(
     icon: Icon,
     background: Option<[f32; 3]>,
     color: [f32; 3],
     scale: i32,
     corner: i32,
+    sunk: bool,
 ) -> MemoryRenderBuffer {
-    let pixels = rasterize_button(icon, background, color, scale, corner);
+    let pixels = rasterize_button(icon, background, color, scale, corner, sunk);
     MemoryRenderBuffer::from_slice(
         &pixels,
         Fourcc::Argb8888,
@@ -525,13 +549,15 @@ fn button_buffer(
 
 /// Premultiplied ARGB8888 pixels (little-endian: B, G, R, A) for a button,
 /// `scale` physical pixels per logical one, with the top-right corner
-/// rounded by `corner` physical pixels.
+/// rounded by `corner` physical pixels; `sunk`, the icon a logical pixel
+/// lower (pressed).
 fn rasterize_button(
     icon: Icon,
     background: Option<[f32; 3]>,
     color: [f32; 3],
     scale: i32,
     corner: i32,
+    sunk: bool,
 ) -> Vec<u8> {
     let radius = f64::from(corner) / f64::from(scale);
     let (w, h) = (BUTTON_WIDTH * scale, TITLE_BAR_HEIGHT * scale);
@@ -539,7 +565,10 @@ fn rasterize_button(
     // Glyph center, in logical pixels. At scale 1, outline edges land on
     // pixel centers, so 1px strokes are crisp; at 2, on pixel edges, where
     // 2px strokes are.
-    let (cx, cy) = (BUTTON_WIDTH as f64 / 2.0, TITLE_BAR_HEIGHT as f64 / 2.0);
+    let (cx, cy) = (
+        BUTTON_WIDTH as f64 / 2.0,
+        TITLE_BAR_HEIGHT as f64 / 2.0 + if sunk { 1.0 } else { 0.0 },
+    );
     let mut pixels = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
@@ -711,6 +740,25 @@ mod tests {
         pixels[((y * BUTTON_WIDTH * 2 + x) * 4 + 3) as usize]
     }
 
+    /// A pressed button's icon is the same a logical pixel lower, on a
+    /// darker background.
+    #[test]
+    fn a_pressed_button_sinks() {
+        let colors = crate::config::Config::default().colors;
+        for scale in [1, 2] {
+            let up = rasterize_button(Icon::Maximize, None, colors.icon, scale, 0, false);
+            let down = rasterize_button(Icon::Maximize, None, colors.icon, scale, 0, true);
+            let row = (BUTTON_WIDTH * scale * 4) as usize;
+            let lower = &down[row * scale as usize..];
+            assert_eq!(&up[..lower.len()], lower, "scale {scale}");
+            assert_ne!(up, down);
+        }
+        let close = sunken(TitleBarPart::Close, &colors, colors.bar);
+        assert!((0..3).all(|i| close[i] < colors.close_hover[i]));
+        let other = sunken(TitleBarPart::Maximize, &colors, colors.bar);
+        assert!((0..3).all(|i| other[i] < colors.bar[i]));
+    }
+
     #[test]
     fn button_glyphs_are_crisp_and_centered() {
         let px = rasterize_button(
@@ -719,6 +767,7 @@ mod tests {
             crate::config::Config::default().colors.icon,
             1,
             0,
+            false,
         );
         // The square's left edge (x = 13.5) lands on pixel column 13.
         assert_eq!(alpha_at(&px, 13, TITLE_BAR_HEIGHT / 2), 255);
@@ -733,6 +782,7 @@ mod tests {
             crate::config::Config::default().colors.icon,
             1,
             0,
+            false,
         );
         assert!(alpha_at(&px, BUTTON_WIDTH / 2, TITLE_BAR_HEIGHT / 2) > 200); // the cross
         assert_eq!(alpha_at(&px, 0, 0), 0);
@@ -745,6 +795,7 @@ mod tests {
             colors.close_hover_icon,
             1,
             0,
+            false,
         );
         assert!(px.chunks(4).all(|p| p[3] == 255));
     }
@@ -757,6 +808,7 @@ mod tests {
             crate::config::Config::default().colors.icon,
             2,
             0,
+            false,
         );
         assert_eq!(px.len() as i32, BUTTON_WIDTH * 2 * TITLE_BAR_HEIGHT * 2 * 4);
         // The left edge (logical x = 13.5, 1px wide) covers columns 26-27.

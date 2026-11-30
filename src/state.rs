@@ -326,6 +326,9 @@ pub struct InputState {
     /// Pointer buttons whose press only woke the monitors: their release
     /// isn't forwarded either.
     pub suppressed_buttons: HashSet<u32>,
+    /// The title bar button held down (`grabs::TitleButtonGrab`): it's lit
+    /// only while the pointer is on it, and no other one is meanwhile.
+    pub held_title_button: Option<(Window, crate::decoration::TitleBarPart)>,
     /// The last pointer button press: a client may ask for the window menu
     /// with its serial after the release (`window_menu::recent_press`).
     pub last_press: Option<crate::window_menu::LastPress>,
@@ -819,6 +822,17 @@ impl Pila {
         self.show_capture_permission();
     }
 
+    /// The window and the part of its title bar at `pos`, if that's what's
+    /// there (`Pila::under`).
+    pub fn title_bar_part_at(&self, pos: Point<f64, Logical>) -> Option<(Window, TitleBarPart)> {
+        match self.under(pos) {
+            Some(Under::Window(window, Hit::Decoration(Decoration::TitleBar(part)))) => {
+                Some((window, part))
+            }
+            _ => None,
+        }
+    }
+
     /// What's under `pos`, in stacking order: layer surfaces above the
     /// windows, the windows, then layer surfaces below them. While locked,
     /// only the lock surface of the output under it: nothing else can be hit.
@@ -1014,14 +1028,14 @@ impl Pila {
                 .is_some_and(|bar| bar.to_f64().contains(pointer))
         });
         let hovered = if over_title_bar {
-            match self.under(pointer) {
-                Some(Under::Window(window, Hit::Decoration(Decoration::TitleBar(part)))) => {
-                    Some((window, part))
-                }
-                _ => None,
-            }
+            self.title_bar_part_at(pointer)
         } else {
             None
+        };
+        // A button held down is lit only while the pointer is on it.
+        let hovered = match &self.input.held_title_button {
+            Some(held) => hovered.filter(|hovered| hovered == held),
+            None => hovered,
         };
         let ghosts = self.scene_ghosts(&windows, now);
         let windows = windows
@@ -1102,10 +1116,16 @@ impl Pila {
                 corners
             },
         );
+        let hover = hovered.filter(|(w, _)| w == window).map(|(_, part)| *part);
         let title_bar = bar_rect.map(|rect| SceneTitleBar {
             rect,
             focused: focused == Some(window),
-            hover: hovered.filter(|(w, _)| w == window).map(|(_, part)| *part),
+            hover,
+            pressed: self
+                .input
+                .held_title_button
+                .as_ref()
+                .is_some_and(|(w, part)| w == window && hover == Some(*part)),
             colors: self.config.colors,
         });
         let render_location = loc - window.geometry().loc;
