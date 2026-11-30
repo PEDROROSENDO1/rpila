@@ -1,8 +1,7 @@
 # How Pila is made
 
-Most of Pila's code is written with AI assistants: Claude Code, and since 2026-11-24 also Google's
-Antigravity CLI. The README mentions this up front, and every commit one of them worked on carries a
-`Co-Authored-By` trailer naming it.
+Most of Pila's code is written with AI coding assistants. The README mentions this up front, and
+every commit an assistant worked on carries a `Co-Authored-By` trailer.
 
 I know how that sounds in open source. Maintainers regularly get generated pull requests and bug
 reports that were never tested and get dumped on them to review in their free time, and plenty of
@@ -34,14 +33,12 @@ In practice, my review looks like this: I read the code that can't be verified s
 outside: input handling, session locking, sandbox protocol filtering, and the DRM/KMS backend. For
 everything else, I read the tests first, because code passing a weak or wrong test proves nothing.
 Visual changes and anything involving real hardware aren't committed until I've tested them myself.
-If I don't like an implementation Claude Code wrote, I throw it out and have it redone.
+If I don't like an implementation an assistant wrote, I throw it out and have it redone.
 
 ## What the AI does
 
-Claude Code writes most of the Rust code, tests, and documentation following my instructions. It
-also translates what I write into English, including this page. The Antigravity CLI is installed in
-the same dev container and gets the same work under the same rules; so far it has done far less of
-it.
+AI assistants write most of the Rust code, tests, and documentation following my instructions.
+They also translate what I write into English, including this page.
 
 The assistants run inside a dev container, without root, where Pila opens nested as a window on my
 desktop. Inside the container, they can build the project, run the test suite, launch real Wayland
@@ -49,11 +46,11 @@ clients against Pila, and inspect logs. They can't see the screen or access bare
 anything visual and everything in the DRM/KMS backend comes back to me to test.
 
 The exact instructions they follow live in the repo: [CLAUDE.md](../CLAUDE.md),
-[tests/CLAUDE.md](../tests/CLAUDE.md), and [scripts/CLAUDE.md](../scripts/CLAUDE.md);
-[AGENTS.md](../AGENTS.md) gives Antigravity the same CLAUDE.md, inlined, so there is one set of
-rules whichever assistant does the work. Human contributors follow the same rules. They are written
-down in detail because an assistant follows explicit rules well, but won't pick up unwritten
-conventions on its own.
+[tests/CLAUDE.md](../tests/CLAUDE.md), and [scripts/CLAUDE.md](../scripts/CLAUDE.md), with
+[AGENTS.md](../AGENTS.md) inlining the first for assistants that read that file instead, so there
+is one set of rules whichever assistant does the work. Human contributors follow the same rules.
+They are written down in detail because an assistant follows explicit rules well, but won't pick
+up unwritten conventions on its own.
 
 ## How changes are verified
 
@@ -251,14 +248,13 @@ them so testers can see whether the margin holds on their hardware.
 
 ### A docs rewrite that lost things
 
-On 2026-11-29, a pass over all the documentation for clarity (`a46e675`, made with Antigravity)
-broke dense paragraphs into lists and sections. Every test still passed: the doc test only checks
-that the files and symbols the docs name exist, and they all still did. Reading the diff turned up
-what no test could: invariants and the reasons for them dropped from ARCHITECTURE.md, and a few
-statements that had become wrong (what the capture indicator shows in waybar, which environment
-variables Pila exports, when an edited idle setting applies). The next commit (`61244ca`) put them
-back. Rewording docs is held to the same review as code, because a
-sentence can lose its meaning without losing any of its names.
+On 2026-11-29, a pass over all the documentation for clarity (`a46e675`) broke dense paragraphs into
+lists and sections. Every test still passed: the doc test only checks that the files and symbols the
+docs name exist, and they all still did. Reading the diff turned up what no test could: invariants
+and the reasons for them dropped from ARCHITECTURE.md, and a few statements that had become wrong
+(what the capture indicator shows in waybar, which environment variables Pila exports, when an
+edited idle setting applies). The next commit (`61244ca`) put them back. Rewording docs is held to
+the same review as code, because a sentence can lose its meaning without losing any of its names.
 
 ## Other projects' rules
 
