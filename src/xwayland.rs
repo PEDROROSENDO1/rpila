@@ -897,6 +897,10 @@ impl XwmHandler for Pila {
     // `stop_xwayland`/`xwayland_gone` end with it; and it takes a reference,
     // so it can't be told there's none. (A clipboard transfer's source that
     // fired after the window manager went away would still get here.)
+    #[expect(
+        clippy::expect_used,
+        reason = "it returns a reference: no fallback to give (see above)"
+    )]
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         self.xwayland
             .wm

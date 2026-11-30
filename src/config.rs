@@ -2082,6 +2082,7 @@ fn env_override(name: &str) -> Option<String> {
 
 impl Default for Config {
     /// `EXAMPLE` as it is.
+    #[expect(clippy::expect_used, reason = "the built-in example; a test parses it")]
     fn default() -> Self {
         Self::from_toml("", &|_| None).expect("the example is valid")
     }

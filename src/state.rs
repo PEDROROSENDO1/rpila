@@ -518,8 +518,16 @@ impl Pila {
         // run, and no session to lose yet (`main` logs the crash).
         // Wakes the event loop (`queue_redraw`); there's nothing to do on
         // waking but run the idle callbacks that follow every dispatch.
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
         let (wake, wake_source) =
             smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
         loop_handle
             .insert_source(wake_source, |_, _, _| {})
             .expect("failed to insert the wake source");
@@ -548,6 +556,7 @@ impl Pila {
                 ?kb,
                 "invalid keyboard config; using the default keymap"
             );
+            #[expect(clippy::expect_used, reason = "the default keymap always compiles")]
             seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
                 .expect("failed to initialize keyboard");
             // Only in the log otherwise: say so on screen too.
@@ -663,6 +672,10 @@ impl Pila {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "startup: nothing to run without it, no session to lose yet"
+    )]
     fn init_wayland_listener(
         display: Display<Pila>,
         event_loop: &mut EventLoop<'static, Pila>,

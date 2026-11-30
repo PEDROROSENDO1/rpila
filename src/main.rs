@@ -1,6 +1,12 @@
 //! The `pila` command: the compositor (the library, `lib.rs`), `pila msg`
 //! (`ipc_client.rs`) and `pila --check-config`.
 
+// A panic ends the session (CLAUDE.md, "Panics end the session"): an
+// `unwrap` or `expect` past startup is only for an invariant the code
+// around it keeps, marked `#[expect(clippy::expect_used, reason = ...)]`.
+// Tests may unwrap (`clippy.toml`).
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::IsTerminal;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
@@ -378,6 +384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         BackendKind::Winit => winit::init_winit(&mut event_loop, &mut state)?,
         BackendKind::Udev => udev::init_udev(&mut event_loop, &mut state)?,
         BackendKind::Headless => {
+            #[expect(clippy::expect_used, reason = "the built-in default output spec")]
             let specs = headless_outputs.unwrap_or_else(|| {
                 headless::parse_output_specs(headless::DEFAULT_OUTPUTS).expect("valid")
             });

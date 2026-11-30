@@ -276,6 +276,10 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     let mut right_edge = 0;
     for (id, config) in &configs {
         let id = *id;
+        #[expect(
+            clippy::expect_used,
+            reason = "the configs are made from these outputs"
+        )]
         let surface = outputs.get_mut(&id).expect("listed above");
         let name = surface.output.name();
         let config = Some(config);
@@ -562,6 +566,10 @@ pub(super) fn unique_name(data: &UdevData, id: OutputId, name: String) -> String
 
 /// `name` if it isn't `taken`, else the first of `name-2`, `name-3`, ...
 /// that isn't.
+#[expect(
+    clippy::expect_used,
+    reason = "an unbounded range always has a free name"
+)]
 pub(super) fn free_name(name: String, taken: impl Fn(&str) -> bool) -> String {
     if !taken(&name) {
         return name;

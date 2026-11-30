@@ -985,6 +985,7 @@ impl BlurCache {
                 },
             );
         }
+        #[expect(clippy::expect_used, reason = "inserted just above")]
         let entry = self.entries.get_mut(key).expect("inserted above");
         entry.used = true;
         if entry.size != size {

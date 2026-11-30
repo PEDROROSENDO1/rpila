@@ -1108,6 +1108,7 @@ fn render_output(
             }
         }
     }
+    #[expect(clippy::expect_used, reason = "created just above")]
     let texture = o.texture.as_mut().expect("created above");
 
     // Named cursors are left out unless magnified, as nested (the host

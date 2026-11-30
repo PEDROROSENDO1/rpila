@@ -74,6 +74,7 @@ fn entry(display: u32, cookie: &[u8]) -> Vec<u8> {
     let mut bytes = FAMILY_WILD.to_be_bytes().to_vec();
     let number = display.to_string();
     for field in [&b""[..], number.as_bytes(), COOKIE_NAME, cookie] {
+        #[expect(clippy::expect_used, reason = "each field is a few bytes")]
         let len = u16::try_from(field.len()).expect("a field of a few bytes");
         bytes.extend(len.to_be_bytes());
         bytes.extend(field);

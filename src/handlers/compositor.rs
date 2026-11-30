@@ -31,6 +31,10 @@ impl CompositorHandler for Pila {
         &mut self.protocols.compositor
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every client gets its data as it connects"
+    )]
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // Xwayland is a client too, with Smithay's own client data.
         if let Some(state) = client.get_data::<XWaylandClientData>() {

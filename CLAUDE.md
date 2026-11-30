@@ -293,7 +293,9 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
 - **Backends:** code outside them uses `Backend`'s methods rather than matching on it.
 - **Panics end the session:** past startup no `unwrap`/`expect` but on a local invariant the
   message states; `.locked()` (`sync.rs`) for a mutex, `get_or_insert` for user data, else
-  `let`-`else`, logging what means something went wrong.
+  `let`-`else`, logging what means something went wrong. Clippy enforces it (`unwrap_used`,
+  `expect_used`; tests are free to): such an `expect` carries `#[expect(clippy::expect_used,
+  reason = "...")]`.
 - **Settings:** a new one is read when used or re-applied in `apply_config`. Its default is
   written in `config.example.toml` alone, as an active line (examples stay commented out, and
   come before it: `the_examples_come_before_the_value_they_would_replace`): the

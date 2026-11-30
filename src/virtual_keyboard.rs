@@ -200,6 +200,10 @@ impl Pila {
 
     fn keyboard_state(&mut self) -> SavedKeyboardState {
         // `Pila::new` gives the seat its keyboard, and it's never removed.
+        #[expect(
+            clippy::expect_used,
+            reason = "the seat gets its keyboard at startup and keeps it"
+        )]
         let keyboard = self.seat.get_keyboard().expect("a keyboard");
         let mods = keyboard.modifier_state();
         let (layout, names) = keyboard.with_xkb_state(self, |context| {

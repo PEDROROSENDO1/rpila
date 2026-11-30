@@ -11,6 +11,12 @@
 //! hand, or nested as a window inside another Wayland or X11 session
 //! (`winit.rs`).
 
+// A panic ends the session (CLAUDE.md, "Panics end the session"): an
+// `unwrap` or `expect` past startup is only for an invariant the code
+// around it keeps, marked `#[expect(clippy::expect_used, reason = ...)]`.
+// Tests may unwrap (`clippy.toml`).
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod animation;
 pub mod app_shortcuts;
 pub mod backend;

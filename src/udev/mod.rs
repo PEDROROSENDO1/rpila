@@ -722,6 +722,7 @@ impl UdevData {
         else {
             return false;
         };
+        #[expect(clippy::expect_used, reason = "looked up just above")]
         let surface = outputs.get_mut(&id).expect("found above");
         let name = surface.output.name();
         if !on {
@@ -1088,6 +1089,7 @@ pub fn init_udev(
                     }
                     let ids: Vec<_> = data.outputs.keys().copied().collect();
                     for id in ids {
+                        #[expect(clippy::expect_used, reason = "listed just above")]
                         let surface = data.outputs.get_mut(&id).expect("listed");
                         // The device was reset: no frame is on its way, the
                         // vblanks start over, failures while away were for
