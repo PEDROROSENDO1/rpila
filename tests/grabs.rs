@@ -713,3 +713,136 @@ fn a_filled_gtk_window_dragged_by_its_header_comes_back_under_the_pointer() {
         assert!(a["snapped"].is_null(), "{what}");
     }
 }
+
+/// Escape during a move puts the window back where it was, as on other
+/// desktops, and drops a snap preview; the rest of the drag, until the
+/// button is let go, moves nothing. The app never sees the Escape.
+#[test]
+fn escape_puts_a_moved_window_back() {
+    let (mut pila, client, _, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x + 20) as f64, (y - BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(0.0, 300.0);
+    pila.wait("a preview", |s| !s["snap_preview"].is_null());
+    pila.key("Escape");
+    pila.wait("back, without a preview", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h) && s["snap_preview"].is_null()
+    });
+    pila.move_by(60.0, 40.0);
+    pila.stays("still back", std::time::Duration::from_millis(200), |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h)
+    });
+    pila.release("left");
+    let state = pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    let a = window_in(&state, "a").unwrap();
+    assert_eq!(rect(&a["geometry"]), (x, y, w, h));
+    assert_eq!(a["snapped"], Value::Null);
+    client.roundtrip();
+    assert!(client.keys().is_empty());
+    assert!(client.buttons().is_empty());
+}
+
+/// A maximized window a drag restored is maximized again by Escape, and
+/// keeps the size and place it had to go back to.
+#[test]
+fn escape_maximizes_again_a_window_dragged_out_of_maximized() {
+    const BUTTON: i64 = 36;
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.click_at((x + w - BUTTON - BUTTON / 2) as f64, (y - BAR / 2) as f64);
+    pila.wait("maximized", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    client.wait_configure(window, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(0.0, 150.0);
+    pila.wait("restored by the drag", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+    });
+    pila.key("Escape");
+    pila.wait("maximized again", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    client.wait_configure(window, "maximized again", |c| c.has(states::MAXIMIZED));
+    // Its restore button brings back the size and place it had.
+    pila.settle();
+    client.roundtrip();
+    pila.click_at((1280 - BUTTON - BUTTON / 2) as f64, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == false && rect(&a["geometry"]) == (x, y, w, h)
+    });
+}
+
+/// Escape during a resize gives the window back its size and place; the
+/// rest of the drag resizes nothing.
+#[test]
+fn escape_puts_a_resized_window_back() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    // The left edge, so the window moves as well as grows.
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.press("left");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(-50.0, 0.0);
+    client.wait_configure(window, "wider", |c| c.size == (450, 300));
+    pila.wait("resized", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+    });
+    pila.key("Escape");
+    client.wait_configure(window, "its size again", |c| c.size == (400, 300));
+    pila.wait("back", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h)
+    });
+    pila.move_by(-30.0, 0.0);
+    pila.release("left");
+    let last = client.wait_configure(window, "resize over", |c| !c.has(states::RESIZING));
+    assert_eq!(last.size, (400, 300));
+    client.roundtrip();
+    let state = pila.settle();
+    assert_eq!(
+        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+    assert!(client.keys().is_empty());
+}
+
+/// A snapped window a drag took off its half is snapped again by Escape,
+/// and snapping that side again still gives back its size and place from
+/// before the snap.
+#[test]
+fn escape_snaps_again_a_window_dragged_off_its_half() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.combo("Super+Left");
+    pila.wait("snapped left", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && a["geometry"]["w"] == 640
+    });
+    client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(100.0, 150.0);
+    pila.wait("off its half", |s| {
+        window_in(s, "a").unwrap()["snapped"].is_null()
+    });
+    pila.key("Escape");
+    pila.wait("snapped again", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && rect(&a["geometry"]) == (0, BAR, 640, 800 - BAR)
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    pila.settle();
+    client.roundtrip();
+    pila.combo("Super+Left");
+    pila.wait("back as before the snap", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"].is_null() && rect(&a["geometry"]) == (x, y, w, h)
+    });
+}

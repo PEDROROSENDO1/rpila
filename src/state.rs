@@ -329,6 +329,9 @@ pub struct InputState {
     /// The title bar button held down (`grabs::TitleButtonGrab`): it's lit
     /// only while the pointer is on it, and no other one is meanwhile.
     pub held_title_button: Option<(Window, crate::decoration::TitleBarPart)>,
+    /// Escape asked the move or resize under way to put its window back:
+    /// its grab does at the next motion (`Pila::cancel_drag` sends one).
+    pub cancel_drag: bool,
     /// The last press, if it was a left one on a title bar's drag area: the
     /// next one makes it a double click if it's soon and close enough
     /// (`input::TitleBarPress`).
@@ -1948,6 +1951,12 @@ impl Pila {
         let Some(initial_window_location) = self.space.element_location(&window) else {
             return;
         };
+        let origin = crate::grabs::move_grab::MoveOrigin {
+            location: initial_window_location,
+            fill: fill_state(&window),
+            restore: restore_geometry(&window),
+            snapped: crate::snap::snapped_side(&window).zip(crate::snap::snapped_from(&window)),
+        };
         let grab = MoveSurfaceGrab {
             start_data,
             window,
@@ -1955,6 +1964,8 @@ impl Pila {
             snap: None,
             moved: false,
             restore_on_drag,
+            origin,
+            cancelled: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After set_grab: clearing the focus resets the cursor to the default.

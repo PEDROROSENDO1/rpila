@@ -88,6 +88,9 @@ pub struct ResizeSurfaceGrab {
 
     initial_rect: Rectangle<i32, Logical>,
     last_window_size: Size<i32, Logical>,
+    /// Escape gave the window back its size: the rest of the drag resizes
+    /// nothing.
+    cancelled: bool,
 }
 
 impl ResizeSurfaceGrab {
@@ -117,6 +120,7 @@ impl ResizeSurfaceGrab {
             edges,
             initial_rect,
             last_window_size: initial_rect.size,
+            cancelled: false,
         }
     }
 }
@@ -125,6 +129,35 @@ impl ResizeSurfaceGrab {
     /// The window being resized.
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// Ask the window for `last_window_size` (an X11 one is set to it), the
+    /// edge opposite the one dragged staying put.
+    fn apply_size(&self, data: &mut Pila) {
+        if let Some(xdg) = self.window.toplevel() {
+            xdg.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+                state.size = Some(self.last_window_size);
+            });
+            // One configure in flight: a pointer reports up to a thousand
+            // motions a second, more than an app draws. The size pending
+            // when the app acks goes then (`resize_acked`).
+            if !awaiting_ack(xdg) {
+                xdg.send_pending_configure();
+            }
+        } else if let Some(x11) = self.window.x11_surface() {
+            // Keep the opposite edge in place when resizing from top/left.
+            let mut loc = self.initial_rect.loc;
+            if self.edges.intersects(ResizeEdge::LEFT) {
+                loc.x += self.initial_rect.size.w - self.last_window_size.w;
+            }
+            if self.edges.intersects(ResizeEdge::TOP) {
+                loc.y += self.initial_rect.size.h - self.last_window_size.h;
+            }
+            let _ = x11.configure(Rectangle::new(loc, self.last_window_size));
+            data.map_window(self.window.clone(), loc, true);
+            data.keep_transients_above(&self.window);
+        }
     }
 }
 
@@ -143,6 +176,15 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         // resize is over (and must not map the window again).
         if !self.window.alive() || data.space.element_location(&self.window).is_none() {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            return;
+        }
+        // Escape: its size and place when the resize started.
+        if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
+            self.cancelled = true;
+            self.last_window_size = self.initial_rect.size;
+            self.apply_size(data);
+        }
+        if self.cancelled {
             return;
         }
 
@@ -198,31 +240,7 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
             new_window_width.max(min_width).min(max_width),
             new_window_height.max(min_height).min(max_height),
         ));
-
-        if let Some(xdg) = self.window.toplevel() {
-            xdg.with_pending_state(|state| {
-                state.states.set(xdg_toplevel::State::Resizing);
-                state.size = Some(self.last_window_size);
-            });
-            // One configure in flight: a pointer reports up to a thousand
-            // motions a second, more than an app draws. The size pending
-            // when the app acks goes then (`resize_acked`).
-            if !awaiting_ack(xdg) {
-                xdg.send_pending_configure();
-            }
-        } else if let Some(x11) = self.window.x11_surface() {
-            // Keep the opposite edge in place when resizing from top/left.
-            let mut loc = self.initial_rect.loc;
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                loc.x += self.initial_rect.size.w - self.last_window_size.w;
-            }
-            if self.edges.intersects(ResizeEdge::TOP) {
-                loc.y += self.initial_rect.size.h - self.last_window_size.h;
-            }
-            let _ = x11.configure(Rectangle::new(loc, self.last_window_size));
-            data.map_window(self.window.clone(), loc, true);
-            data.keep_transients_above(&self.window);
-        }
+        self.apply_size(data);
     }
 
     fn relative_motion(

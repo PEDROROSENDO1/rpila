@@ -250,6 +250,8 @@ impl Pila {
         // the window menu, a binding's repeat to start, a tap's action (run
         // once the client got the release).
         let mut menu_key = None;
+        // Escape during a move or resize (`Pila::cancel_drag`).
+        let mut cancel_drag = false;
         // A key that hides the shortcuts cheatsheet (`shortcuts_view.rs`).
         let mut hide_shortcuts = false;
         let mut modal_key = None;
@@ -320,6 +322,16 @@ impl Pila {
                 {
                     state.input.suppressed_keys.insert(keycode);
                     menu_key = Some(handle.modified_sym());
+                    return FilterResult::Intercept(None);
+                }
+                // Escape puts a window being moved or resized back.
+                if key_state == KeyState::Pressed
+                    && !state.is_locked()
+                    && handle.modified_sym() == Keysym::Escape
+                    && state.grabbed_window().is_some()
+                {
+                    state.input.suppressed_keys.insert(keycode);
+                    cancel_drag = true;
                     return FilterResult::Intercept(None);
                 }
                 // While locked, everything goes to the locker; debug builds
@@ -430,6 +442,9 @@ impl Pila {
         let mut acted = action.is_some();
         if let Some(sym) = menu_key {
             self.window_menu_key(sym);
+        }
+        if cancel_drag {
+            self.cancel_drag();
         }
         if let Some(key) = modal_key {
             self.modal_panel_key(key);
@@ -803,6 +818,29 @@ impl Pila {
 
     /// A left click on a title bar or resize border. The window has already
     /// been focused and raised; the client gets no pointer events here.
+    /// Escape during a move or resize: its grab puts the window back where
+    /// and as it was, at the motion sent here, where the pointer is (a grab
+    /// only hears the pointer); the rest of the drag does nothing.
+    fn cancel_drag(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        self.input.cancel_drag = true;
+        let location = pointer.current_location();
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            },
+        );
+        pointer.frame(self);
+        // Not heard (the grab ended meanwhile): nothing to put back.
+        self.input.cancel_drag = false;
+    }
+
     /// A press on a window's decoration. `previous` is the press before it,
     /// if that was a left one on a title bar's drag area.
     fn on_decoration_press(

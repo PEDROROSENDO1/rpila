@@ -1,6 +1,7 @@
 // Based on Smithay's smallvil example (MIT).
 use crate::{
-    snap::{edge_target, SnapTarget},
+    snap::{edge_target, Side, SnapTarget},
+    state::set_restore_geometry,
     Pila,
 };
 use smithay::{
@@ -13,7 +14,7 @@ use smithay::{
         GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
         RelativeMotionEvent,
     },
-    utils::{IsAlive, Logical, Point},
+    utils::{IsAlive, Logical, Point, Rectangle},
 };
 
 pub struct MoveSurfaceGrab {
@@ -30,6 +31,54 @@ pub struct MoveSurfaceGrab {
     /// starts following the pointer) only once the pointer has moved
     /// `RESTORE_DISTANCE` from where the grab started.
     pub restore_on_drag: bool,
+    /// How the window was when the move started, for Escape to put it back.
+    pub origin: MoveOrigin,
+    /// Escape put the window back: the rest of the drag moves nothing.
+    pub cancelled: bool,
+}
+
+/// Where a moved window was, and whether it filled its output or was
+/// snapped, when the move started (`MoveSurfaceGrab::origin`).
+pub struct MoveOrigin {
+    pub location: Point<i32, Logical>,
+    pub fill: (bool, bool),
+    /// The size and place a maximize goes back to.
+    pub restore: Option<Rectangle<i32, Logical>>,
+    /// The side it was snapped to, and the size and place it had before.
+    pub snapped: Option<(Side, Rectangle<i32, Logical>)>,
+}
+
+impl MoveSurfaceGrab {
+    /// Escape: the window where and as it was when the move started, and
+    /// no snap preview. A filled or snapped window the drag restored fills
+    /// or snaps again, keeping what it goes back to.
+    fn put_back(&mut self, data: &mut Pila) {
+        self.cancelled = true;
+        self.snap = None;
+        if data.snap_preview.take().is_some() {
+            data.queue_redraw();
+        }
+        // Still waiting for the pointer to move far enough: nothing changed.
+        if self.restore_on_drag {
+            return;
+        }
+        let window = &self.window;
+        let (maximized, fullscreen) = self.origin.fill;
+        if maximized || fullscreen {
+            data.set_fill_state(window, maximized, fullscreen);
+            if let Some(restore) = self.origin.restore {
+                set_restore_geometry(window, restore);
+            }
+        } else if let Some((side, before)) = self.origin.snapped {
+            // Where it was before, as snapping remembers where it is.
+            data.map_window(window.clone(), before.loc, true);
+            data.snap_window(window, side);
+        } else {
+            data.map_window(window.clone(), self.origin.location, true);
+            data.keep_transients_above(window);
+            data.x11_window_moved(window);
+        }
+    }
 }
 
 /// How far the pointer moves before a drag restores a filled or snapped
@@ -50,6 +99,12 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         // move is over (and must not map the window again).
         if !self.window.alive() || data.space.element_location(&self.window).is_none() {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            return;
+        }
+        if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
+            self.put_back(data);
+        }
+        if self.cancelled {
             return;
         }
         self.moved = true;

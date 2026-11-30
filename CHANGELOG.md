@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** Escape while moving or resizing a window puts it back where and as it was: maximized
+  or snapped again if the drag had taken it out of that.
 - **Added:** A middle click on a Pila title bar sends the window behind the others; if it had
   the focus, the window now on top takes it.
 - **Added:** Double-clicking a Pila title bar maximizes the window, or restores it, as on other
