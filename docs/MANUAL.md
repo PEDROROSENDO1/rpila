@@ -276,7 +276,7 @@ autostart = [
     "swaybg -i ~/Pictures/wallpaper.jpg -m fill",
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 
@@ -376,7 +376,7 @@ which GPUs and outputs are active. Test reports on multi-GPU setups are very wel
 **Switching monitors:** `Mod+O` moves pointer and focus to the next monitor; `Mod+Shift+O` moves
 the focused window there, preserving its relative placement, maximized state, or snapped side.
 
-**Monitor power:** By default, `swayidle` turns monitors off after 10 minutes of inactivity (see
+**Monitor power:** By default, `swayidle` turns monitors off after 20 minutes of inactivity (see
 [Locking the screen and idling](#locking-the-screen-and-idling)). To turn monitors off manually,
 run `pila msg action power-off-monitors` (or bind it to a key). Any key press, click, or pointer
 movement wakes them, and that waking key or click is consumed so it won't accidentally trigger
@@ -614,7 +614,7 @@ launcher = "fuzzel"
 autostart = [
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 
@@ -867,7 +867,7 @@ autostart = [
     "swaybg",
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
 ]
 ```
@@ -889,8 +889,8 @@ locker). While locked, only the lock screen receives keyboard and pointer input 
 are disabled (`Ctrl+Alt+F1..F12` VT switching still works).
 
 Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
-`swaylock` after 5 minutes of inactivity and before system sleep, and to power off monitors after
-10 minutes. Any input wakes the monitors (consuming that first key or click).
+`swaylock` after 15 minutes of inactivity and before system sleep, and to power off monitors after
+20 minutes. Any input wakes the monitors (consuming that first key or click).
 
 Apps can keep the session awake in two ways:
 - **Wayland (`idle-inhibit`):** keeps the session awake while the app's window is visible (on the
@@ -912,8 +912,8 @@ yourself with the new arguments):
 autostart = [
     "waybar",
     "mako",
-    # Lock after 15 minutes, turn monitors off after 20, lock before sleep.
-    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    # Lock after 5 minutes, turn monitors off after 10, lock before sleep.
+    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 

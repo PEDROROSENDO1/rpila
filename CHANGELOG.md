@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed:** The default `swayidle` line now locks the screen after 15 minutes of inactivity
+  (was 5) and turns the monitors off after 20 (was 10). Configs with their own `autostart` keep
+  their timings.
 - **Fixed:** Moving a window can no longer push its title bar underneath a top bar (or past the
   monitor's top edge), where the mouse could not grab it again; the window now stops at the bar's
   edge while the pointer continues freely.

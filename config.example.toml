@@ -39,10 +39,10 @@ launcher = "fuzzel"
 #     shows [colors] background.
 #   - waybar: top bar on every monitor.
 #   - mako: notification daemon.
-#   - swayidle: locks with swaylock after 5 min idle and before sleep, and
-#     powers off monitors after 10 min (any input wakes them; visible videos
+#   - swayidle: locks with swaylock after 15 min idle and before sleep, and
+#     powers off monitors after 20 min (any input wakes them; visible videos
 #     inhibit idling). For monitor power-off without locking:
-#     "swayidle -w timeout 600 'pila msg action power-off-monitors'".
+#     "swayidle -w timeout 1200 'pila msg action power-off-monitors'".
 #
 # Missing programs from these four defaults are skipped quietly (install
 # `pila-desktop` to get them all); missing programs in custom commands trigger
@@ -50,7 +50,7 @@ launcher = "fuzzel"
 # autostart = [                    # e.g.
 #     "waybar",
 #     "mako",
-#     "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+#     "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 #     "swaybg -i ~/Pictures/wallpaper.jpg -m fill",  # fill, fit, center, ...
 #     "fcitx5 -d",                 # input method (Chinese, Japanese, Korean, ...)
 #     "kitty",
@@ -59,7 +59,7 @@ autostart = [
     "swaybg",
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 
 # Generate matching configs (using [colors] and the title bar font) in
