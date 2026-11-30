@@ -5,10 +5,15 @@ description: How to move the smithay dependency's rev forward in Cargo.toml, inc
 
 # Bumping Smithay
 
-A bump is a change of its own: read Smithay's `CHANGELOG.md` and log since the old one, run the whole suite, `scripts/check --nested` and
-`scripts/apps`, and have the user check bare metal (`udev/`). While the dependency is Pila's
-fork (`Cargo.toml` says which rev of Smithay's it is and what it adds), a bump tags the rev
-`main` pinned (`rev-<sha>`, so the releases that pin it keep building) and rebases its
-`pila` branch on the new rev, or goes back to Smithay's own once it has the fixes: each has a
-test that fails without it. The branch is moved through the GitHub API (no git network here),
-at the user's word.
+Always make a Smithay bump its own commit:
+
+1. Read Smithay's `CHANGELOG.md` and git log since the previously pinned `rev`.
+2. While Pila uses its fork (`Cargo.toml` documents the upstream base `rev` and each carried fix):
+   - Tag the previously pinned commit on the fork as `rev-<sha>` so older releases remain
+     buildable.
+   - Rebase the `pila` branch onto the new upstream `rev` (or switch back to upstream Smithay once
+     all carried fixes land—each fix has a test that fails without it).
+   - Because the dev container has no git network access, update the branch through the GitHub API
+     once the user approves.
+3. Run the full test suite (`cargo test`), `scripts/check --nested`, and `scripts/apps`, and ask
+   the user to verify bare metal (`udev/`).

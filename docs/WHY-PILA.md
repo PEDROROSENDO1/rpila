@@ -48,8 +48,8 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Desktop tools, portals, and input
 - **Desktop protocols:** Layer shell (`waybar`, `fuzzel`, `mako`, `swaybg`), session lock
-  (`swaylock`), idle notification and inhibition (`swayidle`, video players; also over D-Bus,
-  `org.freedesktop.ScreenSaver`, as browsers and call apps ask), clipboard managers
+  (`swaylock`), idle notification and inhibition (`swayidle`, video players, plus D-Bus
+  `org.freedesktop.ScreenSaver` used by browsers and video-call apps), clipboard managers
   (`ext-data-control`), screenshots (`ext-image-copy-capture`, `wlr-screencopy`), taskbars
   (`foreign-toplevel-management`), night light (gamma control), output power and management,
   background blur (`ext-background-effect`), workspace indicators (`ext-workspace`), visual system
@@ -72,10 +72,10 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
   Nothing is shared through the portal without your approval, shared windows pause updates while
   locked, and global shortcuts are disabled on the lock screen.
 - **Capture permissions and indicator:** Optional rules (`[permissions]`, `[[permission]]`) allow,
-  deny, or prompt for programs capturing the screen directly (`grim`, `wf-recorder`). Whatever
-  captures, through the portal or directly, lights a small accent square on the captured monitor
-  (never in the capture itself) and shows a tray icon whose menu stops it; `pila msg captures`
-  lists who captures what.
+  deny, or prompt for programs capturing the screen directly (`grim`, `wf-recorder`). Any active
+  capture—whether through the portal or direct—lights a small accent square on the captured monitor
+  (never visible in the capture itself) and displays a tray icon with a menu to stop it;
+  `pila msg captures` lists all active captures.
 - **Input:** Keyboard layouts, repeat rate, and startup Num Lock; libinput touchpad and mouse
   settings; configurable 3-, 4-, and 5-finger touchpad swipes (other gestures pass through to
   apps); pointer lock and confinement for games; shake-to-find cursor (`[cursor]`); bindable media

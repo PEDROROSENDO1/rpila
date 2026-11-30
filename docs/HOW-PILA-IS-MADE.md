@@ -78,11 +78,11 @@ Some bugs have no obvious visual symptom, so the test suite checks them continuo
 
 - **On-demand per-output redraws:** Under test, Pila panics if an output's rendered content changes
   without a corresponding redraw request (`PILA_HEADLESS_CHECK_REDRAWS`).
-- **No stuck input, no lost windows:** Under test, Pila panics if a popup grab outlives its menu,
-  if keyboard focus remains on a layer surface that doesn't accept keyboard input, if anything
-  but the lock screen holds the keyboard or pointer while locked, if a window is in two places
-  at once (say, on screen and minimized) or nowhere, or if a window ends up above one kept on
-  top (`PILA_HEADLESS_CHECK_INVARIANTS`).
+- **No stuck input, no lost windows:** Under test, Pila panics (`PILA_HEADLESS_CHECK_INVARIANTS`)
+  if a popup grab outlives its menu, if keyboard focus remains on a layer surface that doesn't
+  accept keyboard input, if anything other than the lock screen holds the keyboard or pointer while
+  locked, if a window is tracked in two places at once (for example, on screen and minimized) or
+  nowhere, or if a regular window ends up above an always-on-top window.
 - **Session lock isolation:** While locked, any code path that tries to deliver input to anything
   other than a lock surface panics in debug builds.
 - **No stale doc references:** A test fails if the documentation references a source file or symbol
@@ -123,9 +123,9 @@ what still needs testing: newer NVIDIA cards, non-systemd systems, and multi-GPU
 ### CI
 
 Every push runs `cargo fmt`, `clippy -D warnings`, a `--locked` release build, the tests (split in
-two halves on two runners), real apps (foot, kitty, GTK 4, xterm, fcitx5) driven with real input
-by `scripts/apps`, the AUR package's build as its users build it, a staged install, and
-`shellcheck`. Weekly, and whenever dependencies change, CI also builds on Debian, Ubuntu, Fedora,
+two halves across two runners), real apps (`foot`, `kitty`, GTK 4, `xterm`, `fcitx5`) driven with
+real input by `scripts/apps`, an AUR package build (the same way users build it), a staged install,
+and `shellcheck`. Weekly, and whenever dependencies change, CI also builds on Debian, Ubuntu, Fedora,
 and Nix, checks the minimum supported Rust version, and runs `cargo audit`. Also weekly, the
 `cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC requests, saved app shortcuts and
 sessions, and Wayland protocol streams) run for a few minutes each, and the DRM/KMS backend runs on

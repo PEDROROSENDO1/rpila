@@ -2,29 +2,29 @@
 
 ## Unreleased
 
-- **Fixed:** Moving a window can no longer leave its title bar under a top bar (or above the
-  monitor's top edge), where the mouse couldn't grab it again: it stops at the bar's edge while
-  the pointer goes on.
+- **Fixed:** Moving a window can no longer push its title bar underneath a top bar (or past the
+  monitor's top edge), where the mouse could not grab it again; the window now stops at the bar's
+  edge while the pointer continues freely.
 - **Added:** A `window-menu` action opens the focused window's menu from the keyboard, bound to
-  `Alt+space` by default as on other desktops, whatever `mod` is.
-- **Added:** `Alt+F4` closes the focused window by default, as on other desktops, whatever `mod`
-  is (`Mod+Shift+Q` still does too).
-- **Added:** Escape while moving or resizing a window puts it back where and as it was: maximized
-  or snapped again if the drag had taken it out of that.
-- **Added:** A middle click on a Pila title bar sends the window behind the others; if it had
-  the focus, the window now on top takes it.
-- **Added:** Double-clicking a Pila title bar maximizes the window, or restores it, as on other
+  `Alt+space` by default (regardless of `mod`), matching other desktops.
+- **Added:** `Alt+F4` now closes the focused window by default regardless of `mod`, matching other
+  desktops (`Mod+Shift+Q` still works as well).
+- **Added:** Pressing Escape while moving or resizing a window cancels the drag and returns the
+  window to its previous position and state (re-maximizing or re-snapping it if the drag had
+  pulled it out).
+- **Added:** Middle-clicking a Pila title bar lowers the window behind the others; if it was
+  focused, focus moves to the new topmost window.
+- **Added:** Double-clicking a Pila title bar maximizes or restores the window, matching other
   desktops.
-- **Fixed:** The title bar's minimize, maximize and close buttons act when the mouse button
-  is let go over them, not as soon as it's pressed: moving off a button before letting go
-  does nothing. While held with the pointer on it, a button looks pressed: darker, its icon a
-  pixel lower.
-- **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer gives
-  the focus to a window the last workspace left already had: the window that had it keeps it
-  as it comes along. Nor do the windows on screen slide out and back in.
-- **Fixed:** Copying an app's shared-memory picture to the GPU no longer waits without limit
-  for the GPU to be done with the previous copy (since 0.9.10): after 4 ms it's copied the way
-  it was before, so a GPU that stops answering doesn't freeze Pila there.
+- **Fixed:** Title bar buttons (minimize, maximize, close) now trigger on mouse release over the
+  button rather than on press, so dragging off cancels the click. While held over the button, it
+  renders pressed (darker background, icon shifted down 1 px).
+- **Fixed:** Reducing `workspaces` on a config reload while on a removed workspace now keeps focus
+  on the window moving to the last remaining workspace instead of switching focus to a window
+  already there, and avoids sliding on-screen windows out and back in.
+- **Fixed:** Copying a client's shared-memory buffer to the GPU no longer waits indefinitely for the
+  previous copy to finish (introduced in 0.9.10); after 4 ms it falls back to striped uploads so an
+  unresponsive GPU cannot freeze Pila.
 
 ## 0.9.11 (2026-11-28)
 

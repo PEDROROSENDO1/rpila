@@ -12,9 +12,9 @@ testing and protocols Pila doesn't implement yet.
 
 ## Now: the next release
 
-Small items that can be tested in CI without new hardware. None left for now: what the tests
-still miss (`scripts/coverage`, 86% of lines) is mostly the bare-metal backend, which waits for a
-TTY session, and error paths that need a failing GPU.
+There are no small CI-testable items queued right now. What the test suite still doesn't cover
+(`scripts/coverage`, 86% of lines) is mostly the bare-metal backend—which requires a TTY
+session—and GPU error paths that need a failing driver.
 
 ## Next
 
@@ -48,18 +48,19 @@ now.
 
 ## Under consideration
 
-Behaviors that could reasonably go either way. Each stays as it is unless users ask otherwise.
+Behaviors that could reasonably go either way. Each remains as it is unless users ask for a change.
 
 - **Virtual keyboards on the lock screen:** Programs using `virtual-keyboard-unstable-v1`
   (`wtype`, on-screen keyboards, remote input) can type into the lock screen. Sandboxed apps
-  can't see the protocol, and blocking it would stop an on-screen keyboard from typing the
+  cannot see this protocol, and blocking it would prevent on-screen keyboards from entering the
   password.
 - **Screen sharing while locked:** An approved monitor share keeps streaming while the session is
-  locked, showing the lock screen and the pointer. Pausing it instead is a small change if
-  users prefer the other side to see nothing.
-- **Turning off the last monitor:** `wlr-randr` (or any output-management client) may turn off
-  every monitor, leaving a black screen until one is turned back on or from a TTY. Refusing to
-  turn off the last one would prevent mistakes but break scripts that do it on purpose.
+  locked, showing the lock screen and pointer. Pausing it instead would be a small change if users
+  prefer the other side to see nothing.
+- **Turning off the last monitor:** `wlr-randr` (or any output-management client) can disable
+  every monitor, leaving a black screen until a monitor is re-enabled by another command or from a
+  TTY. Refusing to disable the last monitor would prevent mistakes, but would break scripts that do
+  so intentionally.
 
 ## Waiting for other projects
 
@@ -70,8 +71,9 @@ Behaviors that could reasonably go either way. Each stays as it is unless users 
   keyboard, and input method) will be replaced by its `ext-` successor once available in
   `wayland-protocols` and Smithay.
 - **Upstreaming Smithay fork patches:** Once Smithay merges the fixes Pila currently carries
-  (async page flips, reserving X displays separately from Xwayland, shm uploads in strips and
-  through pixel unpack buffers made ahead, and looking up `xdg-foreign` surfaces), Pila will switch back to upstream Smithay.
+  (async page flips, reserving X displays separately from Xwayland, striped shared-memory uploads
+  with preallocated pixel unpack buffers, and `xdg-foreign` surface lookup), Pila will switch back
+  to upstream Smithay.
 - **Direct scanout of OpenGL apps on AMD GPUs:** On AMD Renoir with Mesa 26.3.1 (`radeonsi`),
   fullscreen OpenGL apps (such as `kitty` or `weston-simple-egl`) keep a render-only compressed
   (DCC) buffer layout that the display engine cannot scan out, even after Pila advertises

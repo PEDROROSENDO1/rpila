@@ -189,11 +189,11 @@ shake-magnification = 3.0        # maximum scale factor (1.5 to 5.0)
 
 # Overview settings (opened with `overview` / Mod+W).
 [overview]
-hot-corner = true                # push pointer into a corner of the screen to toggle (not over fullscreen)
-hot-corner-position = "top-left" # top-left, top-right, bottom-left or bottom-right
-# hot-corner-pressure = 100       # e.g.: push this far (logical pixels, 0 to 2000) past the corner
-hot-corner-pressure = 0          # 0: reaching the corner is enough (pressure needs a mouse or touchpad)
-# hot-corner-delay = 250          # e.g.: stay this long (milliseconds, 0 to 5000) in the corner, from reaching it
+hot-corner = true                # push pointer into a screen corner to toggle (disabled over fullscreen)
+hot-corner-position = "top-left" # "top-left", "top-right", "bottom-left", or "bottom-right"
+# hot-corner-pressure = 100       # e.g.: logical pixels to push past the corner (0 to 2000; mouse/touchpad)
+hot-corner-pressure = 0          # 0 = reaching the corner is enough
+# hot-corner-delay = 250          # e.g.: ms to stay in the corner (0 to 5000, counted from entering it)
 hot-corner-delay = 0
 
 # Xwayland starts on demand when the first X11 app connects. Set idle-timeout
@@ -347,28 +347,28 @@ tap = true                       # tap to click
 "Mod+Shift+WheelScrollUp" = "move-to-workspace-prev"
 "Mod+Shift+Q" = "close"
 "Alt+F4" = "close"                 # works regardless of `mod`
-"Alt+space" = "window-menu"        # the focused window's menu, whatever `mod` is
+"Alt+space" = "window-menu"        # focused window menu; works regardless of `mod`
 "Mod+Shift+E" = "confirm-quit"
 "Mod+Shift+slash" = "show-shortcuts"  # Mod+?
 
-# Screen capture permissions (wlr-screencopy and ext-image-copy-capture).
+# Direct screen-capture permissions (wlr-screencopy and ext-image-copy-capture).
 # Off by default: any unsandboxed program may capture the screen (sandboxed
-# apps, such as Flatpak, never see these protocols). Set `enforce = true` to
+# apps, such as Flatpaks, never see these protocols). Set `enforce = true` to
 # prompt before an unlisted program captures the screen (Allow lasts until you
 # log out), and add `[[permission]]` rules below for tools you want to allow
-# or deny for good.
+# or deny permanently.
 # Portal screen sharing and screenshots always use Pila's own picker.
 [permissions]
 # enforce = true
 enforce = false
-# While a program captures a monitor (or a window or region on it), a small
-# square in the accent lights the middle of its top edge, on the screen only,
-# never in what's captured; `pila msg captures` lists who captures what either way.
+# Show a small accent square at the top-center edge of any monitor being
+# captured (rendered on screen only, never in the capture itself). `pila msg
+# captures` lists active captures either way.
 # indicator = false
 indicator = true
-# While anything captures, an icon in the system tray (waybar's `tray`, or
-# any bar's that hosts StatusNotifierItems) names who captures what; its menu
-# stops a capture (a program stopped can't capture again until it restarts).
+# Show a system tray icon (in waybar's `tray` module or any StatusNotifierItem
+# host) while anything is capturing, with a tooltip and a menu to stop each
+# capture (a stopped direct capturer cannot capture again until it restarts).
 # tray = false
 tray = true
 
@@ -489,9 +489,9 @@ tray = true
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
 #
-# # Screen capture permission rules (used when `[permissions] enforce = true`).
+# # Direct screen-capture permission rules (used when `[permissions] enforce = true`).
 # # Matches a client's executable path with `*` wildcards; rules apply in order,
-# # and the last match wins. `access` is "allow", "ask" or "deny".
+# # and the last match wins. `access` is "allow", "ask", or "deny".
 #
 # [[permission]]
 # executable = "/usr/bin/grim"

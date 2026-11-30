@@ -5,38 +5,49 @@ description: What Pila's frame statistics log (RUST_LOG=pila::frames=debug, fram
 
 # Frame statistics
 
-The budget and the rules are in CLAUDE.md, "Performance pillar". This is how to read the numbers.
+The performance budget and rules live in `CLAUDE.md` (*Performance pillar*). This guide explains
+how to read the metrics logged by `RUST_LOG=pila::frames=debug` (`frame_stats.rs`) and summarized
+by `scripts/check`.
 
-`RUST_LOG=pila::frames=debug` (`frame_stats.rs`) logs per output,
-every 5 s, frames, average and worst CPU time and missed refreshes, plus every frame
-over half the period, and apart the redraws that found nothing new to show (`idle`, with
-their summed CPU time; `scripts/check` reports them per output) and, on bare metal, the
-frames that were a client's buffer as it is (`direct`: direct scanout, nothing drawn; why
-not, when it changes: `direct scanout refused` with the buffer's format and modifier, and
-`dmabuf feedback` with `scanout` for a surface told the plane's formats) and
-those shown at once by an asynchronous flip (`torn`: a fullscreen game with vsync off, which
-miss no refresh).
-Missed refreshes are vblanks with no new frame while an animation runs and, on bare metal,
-a frame asked for in time but shown a vblank late, animation or not (`late`): exact on bare
-metal (the DRM sequence of the vblanks that showed frames) and an estimate nested (gaps
-over 1.5 periods; the host decides when frames show); `pila::frames=trace` logs every
-frame. The first frame after an output is set up (connected, powered on, a new mode, back
-from another VT: swapchain and modeset) is a cost of setting it up, logged on its own and
-not counted. The GPU's part of a frame (`gpu_avg_ms`, `gpu_max_ms`: from its submission to
-its native fence signaling, not waited for; none on software rendering) is logged with the
-rest, and `scripts/check` reports it per output, unjudged: the budget is CPU time. On bare
-metal frames are drawn late while the scene is steady, as close to their vblank as recent
-frames allow (`render-late`, `udev/render_late.rs`), and their latency (redraw asked →
-vblank that showed it) is logged and reported too; `PILA_CHECK_RENDER_LATE=false
-scripts/check` gives the numbers without it. Screen captures, which build frames of their
-own after the outputs', are logged apart (`captures`), held to the same budget
-(`scripts/check` streams one, as a screen share does: `scripts/capture-stream`). The event
-loop's own work after each iteration (`after_frames`: taskbars, IPC, the `Space`), paced
-by events rather than frames, is logged apart too (`loop`), and so are clients' shm buffers,
-copied to the GPU at their commits rather than in the frame (`uploads`, `upload.rs`), and
-captures' copies into shm, their part on the event loop once the GPU is done with the frame
-they read back (`copies`, `Pila::when_copied`: mapping the read-back, and writing a portal
-share's buffer; a capture client's buffer and a screenshot are written on the copy thread,
-`copy_thread.rs`, so a copy there is ~0.05 ms).
-`scripts/check` holds each upload and each copy to 8 ms: half a 60 Hz period, render late's
-margin, since they hold the event loop and any frame due meanwhile.
+## Per-output frame lines (every 5 s)
+
+- **`frames`, CPU average/max, and slow frames:** Drawn frames per output, their mean and worst
+  CPU time, plus an individual log line for any frame exceeding half the refresh period. Use
+  `RUST_LOG=pila::frames=trace` to log every individual frame.
+- **First frame after setup:** The first frame after an output is connected, powered on, mode-set,
+  or restored after a VT switch includes swapchain/modeset setup; it is logged separately and
+  excluded from the budget.
+- **`idle`:** Redraw passes that found nothing new to present, along with their summed CPU time
+  (`scripts/check` reports them per output).
+- **Missed and `late` refreshes:** Vblanks skipped while an animation runs, plus (on bare metal)
+  any frame requested in time that presented a vblank late (`late`), animated or not. On bare
+  metal this is measured directly from DRM vblank sequences; in nested mode it is estimated from
+  gaps over 1.5 refresh periods (since the host controls presentation).
+- **`gpu_avg_ms`, `gpu_max_ms`:** GPU time from frame submission until its native fence signals
+  (non-blocking; unavailable on software renderers). Reported per output by `scripts/check` as
+  informational—the 4 ms budget applies to CPU time.
+- **`direct` (bare metal):** Frames presented directly from a client buffer on the primary plane
+  without compositing. Rejections and format changes log separately when state changes:
+  `direct scanout refused` (format and modifier) and `dmabuf feedback` (`scanout` tranche changes).
+- **`torn` (bare metal):** Asynchronous page flips for fullscreen apps with vsync disabled (such as
+  `vkcube`); torn frames never count as missed refreshes.
+- **Late rendering (`render-late`, `udev/render_late.rs`, bare metal):** In steady scenes, Pila
+  holds frames and renders just before vblank. Logs and `scripts/check` report held frame counts,
+  margins, spare time before vblank, and end-to-end latency (redraw request to presenting vblank).
+  Run `PILA_CHECK_RENDER_LATE=false scripts/check` to compare against immediate rendering.
+
+## Separate subsystem lines
+
+- **`captures`:** Screen-capture frames rendered after outputs (`scripts/check` exercises this via
+  `scripts/capture-stream`); held to the same 4 ms average CPU budget.
+- **`loop`:** Event-loop post-frame housekeeping (`after_frames`: taskbars, IPC, `Space` updates),
+  paced by events rather than frames.
+- **`uploads` (`upload.rs`):** Client shared-memory buffers uploaded to the GPU on commit rather
+  than mid-frame.
+- **`copies` (`Pila::when_copied`):** Event-loop time spent finishing GPU read-backs into shared
+  memory (mapping read-backs and writing portal-share buffers; regular capture buffers and
+  screenshots are written off-loop on `copy_thread.rs`, keeping event-loop time around ~0.05 ms).
+
+`scripts/check` enforces an **8 ms** per-event ceiling on both `uploads` and `copies` (half a 60 Hz
+refresh period, matching `render-late`'s margin) because both run on the event loop and can delay
+frames due at the same time.

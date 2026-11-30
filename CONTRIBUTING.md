@@ -16,12 +16,13 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
 - **No distro assumptions:** Code and host-side scripts must work on any Linux distribution,
   without assuming systemd (elogind and seatd are supported), and with configurable install paths.
 - **Checks before submitting:** Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and
-  `cargo test`. Clippy rejects `unwrap` and `expect` outside tests (a panic ends the session): an
-  `expect` that holds an invariant carries `#[expect(clippy::expect_used, reason = "...")]`. CI runs
-  these (the tests with `cargo nextest`, in two halves), `scripts/apps` (real apps driven with real
-  input), the AUR package's build and `shellcheck` on scripts on every push; the fuzz targets and
-  the DRM/KMS backend on vkms every week; and distro/Nix/MSRV builds and `cargo audit` weekly and
-  whenever dependencies, Nix files, `scripts/install`, or `resources/` change.
+  `cargo test`. Clippy rejects `unwrap` and `expect` outside tests (since a panic ends the
+  session); any `expect` relying on a local invariant must carry
+  `#[expect(clippy::expect_used, reason = "...")]`. On every push, CI runs these checks (splitting
+  the test suite in two with `cargo nextest`), `scripts/apps` (real apps driven with real input),
+  an AUR package build, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets and
+  the DRM/KMS backend on `vkms`; distro/Nix/MSRV builds and `cargo audit` run weekly and whenever
+  dependencies, Nix files, `scripts/install`, or `resources/` change.
 - **Testing:** Every new feature needs integration tests (`tests/*.rs` on a headless Pila; add new
   tests to `tests/FEATURES.md`), plus unit tests for pure logic. Visual behavior is checked nested
   (`cargo run`), and DRM/KMS behavior on a TTY (`scripts/tty`). `scripts/check` runs a smoke and
@@ -65,8 +66,8 @@ directly.
 | `config` | A TOML config file with `PILA_*` overrides (`Config::from_toml`, including rules) |
 | `edid` | Monitor EDID bytes (`edid::parse`) |
 | `gamma_ramp` | A client gamma ramp from a file or open pipe (`gamma_control::read_ramp`) |
-| `app_shortcuts` | An `app-shortcuts.json` read back and its triggers, a trigger an app prefers (read, then saved and read again the same), an app id named by its desktop entry (never a path) |
-| `sessions` | A `sessions.json` read back (`session_management::parse_sessions`), the sizes and places it restores fitted to a monitor |
+| `app_shortcuts` | Saved `app-shortcuts.json` files and their shortcut triggers, app-requested preferred triggers (parsed, serialized, and round-tripped), and desktop-entry app IDs (ensuring no path traversal) |
+| `sessions` | Saved `sessions.json` files (`session_management::parse_sessions`) and fitting restored window geometries to an output |
 | `protocol` | Wayland request sequences (surfaces, buffers, scales, offsets, subsurfaces, viewports, windows, popups, regions, blur regions, window menus after a click) against a running headless Pila |
 
 ```sh
@@ -100,8 +101,8 @@ desktop kept as a fallback), with **Claude Code** inside the container.
   `gtk4-widget-factory`, `xterm`) and desktop tools (`kitty`, `fuzzel`, `waybar`, `swaybg`, `mako`,
   `swaylock`, `wl-clipboard`, `grim`, `slurp`, `wtype`, `wlr-randr`, `wlopm`, `wlsunset`, `fcitx5`).
 - **Claude Code:** Native install with credentials and history persisted across container rebuilds.
-- **Antigravity CLI:** Google's `agy`, native install, its login and settings (`~/.gemini`)
-  persisted the same way.
+- **Antigravity CLI:** Native install of Google's `agy`, with login credentials and settings
+  (`~/.gemini`) persisted across container rebuilds.
 
 The container connects to whichever desktop session you invoke `scripts/dev` from: run it inside
 Pila and nested Pila opens there; run it inside GNOME and it opens on GNOME. Bare-metal changes are

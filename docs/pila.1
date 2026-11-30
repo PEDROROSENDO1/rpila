@@ -142,7 +142,7 @@ Query windows, enabled monitors, workspaces, keyboard layouts,
 .B [colors]
 values, active window-switcher state, the focused window, or Pila's version.
 .TP
-.BR "pila msg " [ \-\-json ] " subscribe " [ windows | workspaces | outputs | keyboard | colors | switch ...]
+.BR "pila msg " [ \-\-json ] " subscribe " [ windows | workspaces | outputs | keyboard | colors | switch | captures ...]
 Stream full state snapshots whenever any subscribed category changes, until Pila exits.
 .TP
 .BI "pila msg action " action
@@ -157,38 +157,41 @@ returned by
 (focusing a minimized window restores it).
 .TP
 .BR "pila msg " [ \-\-json ] " screen\-shares"
-List the screen shares remembered for apps, which they get again without the share picker.
+List remembered screen shares that apps can reuse without reopening the picker.
 .TP
 .BI "pila msg forget\-screen\-share " id\fR|\fBall
-Forget a remembered screen share by the
+Revoke a remembered screen share by the
 .I id
 returned by
 .BR "pila msg screen\-shares" ,
-or all of them.
+or revoke all of them.
 .TP
 .BR "pila msg " [ \-\-json ] " capture\-permissions"
-List the programs allowed in the prompt to capture the screen directly (wlr-screencopy,
-ext-image-copy-capture) when
+List direct screen-capture permissions (wlr-screencopy, ext-image-copy-capture) granted via the
+prompt for the current session when
 .B [permissions] enforce
-is on, until you log out; rules in the configuration aren't listed.
+is enabled; static rules in
+.I config.toml
+are not listed.
 .TP
 .BI "pila msg forget\-capture\-permission " id\fR|\fBall
-Forget a capture permission by the
+Revoke a session capture permission by the
 .I id
 returned by
 .BR "pila msg capture\-permissions" ,
-or all of them; the program's captures stop.
+or revoke all of them, stopping any active captures from those programs.
 .TP
 .BR "pila msg " [ \-\-json ] " captures"
-List the programs capturing the screen now (through the portal, ext-image-copy-capture or
-wlr-screencopy) and what each captures, then the capture that ended last and how long ago; with
+List active screen captures (portal, ext-image-copy-capture, or wlr-screencopy) and their targets,
+along with the most recently ended capture and how long ago it finished.
+With
 .BR \-\-waybar ,
-follow them as a waybar custom module.
+stream capture updates as JSON for a Waybar custom module.
 .TP
 .BR "pila msg " [ \-\-json ] " idle\-inhibitors"
-List the apps keeping the screen on now: those that asked over D-Bus
+List apps currently preventing idle timeouts via D\-Bus
 .RB ( org.freedesktop.ScreenSaver )
-and the visible windows and layer surfaces with a Wayland idle inhibitor.
+or visible Wayland windows and layer surfaces holding an idle inhibitor.
 .PP
 Scripts should pass
 .BR \-\-json ,
@@ -314,8 +317,13 @@ Close the focused window (Alt+F4 regardless of the Mod setting).
 Open the focused window's menu (\fBwindow-menu\fR), regardless of the Mod setting.
 .TP
 .B Mod+Shift+E
-Quit Pila, after asking: Enter, Mod+Shift+E again or Quit quits; Escape or Cancel stays
-(\fBconfirm-quit\fR; the \fBquit\fR action doesn't ask).
+Quit Pila after a confirmation dialog (press Enter, Mod+Shift+E again, or click Quit to exit;
+Escape or Cancel to stay).
+Bound to
+.B confirm\-quit
+by default; bind
+.B quit
+to exit without asking.
 .TP
 .B Mod+Shift+slash
 Toggle the shortcuts cheatsheet (Mod+?); a shorter welcome overlay appears on first run.

@@ -66,11 +66,11 @@ launch twice. Under systemd, logs are also available via `journalctl --user -u p
 a second Pila session while one is running is prevented. Set `PILA_NO_SYSTEMD=1` to run Pila
 directly instead of through systemd, matching non-systemd behavior.
 
-**Exiting:** Press **Mod+Shift+E** to quit Pila and return to the display manager or TTY: a
-dialog asks first (Enter, Mod+Shift+E again or Quit to quit; Esc or Cancel to stay). To quit
-without asking, bind `quit` instead of `confirm-quit`, or run `pila msg action quit`. If the
-screen ever freezes, press **Ctrl+Alt+F1** through **F12** to switch to another TTY, log in, and
-run `pkill pila`.
+**Exiting:** Press **Mod+Shift+E** to quit Pila and return to the display manager or TTY. A
+confirmation dialog opens first (press Enter, press `Mod+Shift+E` again, or click **Quit** to exit;
+press Escape or click **Cancel** to stay). To quit immediately without asking, bind `quit` instead
+of `confirm-quit`, or run `pila msg action quit`. If the screen ever freezes, press
+**Ctrl+Alt+F1** through **F12** to switch to another TTY, log in, and run `pkill pila`.
 
 ## The Mod key and default bindings
 
@@ -135,13 +135,14 @@ Touchpad gestures are covered in [Keyboard, mouse, and touchpad](#keyboard-mouse
 ## Windows
 
 **Mouse controls.** Apps that accept server-side decorations get a Pila title bar with minimize,
-maximize, and close buttons: drag the title bar to move, double-click it to maximize or restore,
-middle-click it to send the window behind the others, and drag any edge or corner to resize; Escape
-during a move or resize puts the window back. Apps that draw their own title bars (GTK apps,
-browsers) keep their native behavior. `Mod` + left drag moves any window from anywhere inside it,
-and `Mod` + right drag resizes from the nearest corner. Right-clicking any title bar (Pila's or an
-app's own), or `Alt+space`, opens the window menu (minimize, maximize, always on top, all
-workspaces, close), navigable with Up/Down/Enter and closed with Escape or a click outside.
+maximize, and close buttons. Drag the title bar to move, double-click it to maximize or restore,
+middle-click it to send the window behind the others, and drag any edge or corner to resize. Press
+Escape during a move or resize to cancel and put the window back where it was. Apps that draw their
+own title bars (GTK apps, browsers) keep their native behavior. `Mod` + left drag moves any window
+from anywhere inside it, and `Mod` + right drag resizes from the nearest corner. Right-clicking any
+title bar (Pila's or an app's own), or pressing `Alt+space`, opens the window menu (minimize,
+maximize, always on top, all workspaces, close); navigate it with Up/Down/Enter and close it with
+Escape or by clicking outside.
 
 **Snapping.** Drag a window to the left or right screen edge to snap it to that half, near a corner
 to snap it to a quarter, or to the top edge to maximize it. A translucent preview highlights the
@@ -207,13 +208,17 @@ wallpaper while keeping your bar visible.
 - Click a window, or select it with the arrow keys (or pointer) and press Enter, to focus it.
 - Close the overview with Escape, `Mod+W`, the hot corner, a four-finger swipe down, or by clicking
   empty space.
-- The hot corner is set under `[overview]`: `hot-corner-position` picks the corner (`top-left`,
-  `top-right`, `bottom-left` or `bottom-right`; on several monitors, only a corner of the whole
-  layout counts), and two settings keep it from firing by accident: `hot-corner-pressure` (logical
-  pixels the pointer must be pushed past the corner, with a mouse or touchpad; try 100) and
-  `hot-corner-delay` (milliseconds it must stay there; try 250). With both, the delay counts from
-  reaching the corner, not from the push: a push that takes longer than the delay opens it as soon
-  as it's far enough. `hot-corner = false` turns it off.
+- Configure the hot corner under `[overview]`:
+  - `hot-corner = false` disables it.
+  - `hot-corner-position` chooses which corner triggers the overview (`top-left`, `top-right`,
+    `bottom-left`, or `bottom-right`). On multi-monitor layouts, only an outer corner of the whole
+    desktop layout counts.
+  - `hot-corner-pressure` requires pushing the pointer a given distance (in logical pixels, e.g.
+    `100`) past the corner edge with a mouse or touchpad, preventing accidental triggers.
+  - `hot-corner-delay` requires holding the pointer in the corner for a given time (in
+    milliseconds, e.g. `250`). When both pressure and delay are set, the delay timer starts as soon
+    as the pointer enters the corner—so if pushing past the pressure threshold takes longer than the
+    delay, the overview opens the moment the threshold is met.
 - Other keybindings close the overview and run normally, except workspace-switching bindings
   (`Mod+1`–`Mod+9`, etc.), which switch workspaces while keeping the overview open.
 - When you have more than one workspace, a live workspace strip appears at the top of each monitor
@@ -233,9 +238,9 @@ workspace. Focusing the window clears the urgent state.
 windows). `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
 be set via window rules.
 
-**Closing windows.** `Mod+Shift+Q`, `Alt+F4` or the close button sends a close request, giving the
+**Closing windows.** `Mod+Shift+Q`, `Alt+F4`, or the close button sends a close request, giving the
 app a chance to prompt about unsaved work. Like `Alt+Tab`, `Alt+F4` and `Alt+space` (the window
-menu) work whatever `mod` is, and apps don't see them; an app that needs one gets it back with
+menu) work regardless of your `mod` setting, so apps won't see them unless you unbind them with
 `"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
 
 **Session restore.** Apps supporting `xdg-session-management` automatically get their previous
@@ -722,21 +727,22 @@ locking the screen cancels an open picker and pauses updates to active window sh
 cursor is included according to the app's request. Requires `xdg-desktop-portal`, `pipewire`, and a
 session D-Bus bus (set up by your login manager or `pila-session`; not available in nested mode).
 
-**Remembering a share:** Apps that ask the portal to remember their share (recorders such as Kooha
-and OBS do) get a **Remember** toggle under the picker's tiles, off by default: press `R` or click
-it. With it on, the next time that app asks, it gets the same monitor, region, or window (matched
-by app ID and title) again without the picker. If what was remembered isn't there (a monitor
-unplugged, a window closed), the picker asks again with the toggle on; turning it off forgets the
-grant. Nothing is shared while the screen is locked. Grants the app asked to keep are saved in
-`~/.local/state/pila/screen-shares.json` (those meant to last while the app runs stay in memory).
-List them with `pila msg screen-shares`, and revoke one with `pila msg forget-screen-share <id>`
-(or `all`).
+**Remembering a share:** When an app asks the portal to remember its share (recorders such as Kooha
+and OBS do), the picker shows a **Remember** toggle below the tiles, off by default (press `R` or
+click it). When enabled, future share requests from that app automatically reuse the same monitor,
+region, or window (matched by app ID and title) without showing the picker again. If the remembered
+target is no longer available (for example, a monitor was unplugged or the window was closed), the
+picker reopens with **Remember** enabled; turning it off forgets the saved grant. Remembered shares
+never start while the screen is locked. Persistent grants are saved in
+`~/.local/state/pila/screen-shares.json`, while per-run grants stay in memory. List saved grants
+with `pila msg screen-shares`, and revoke them with `pila msg forget-screen-share <id>` (or `all`).
 
 **Direct screen capture permissions:** Unsandboxed Wayland tools such as `grim`, `wf-recorder`, and
 screen lockers that blur a screenshot capture the screen directly via `wlr-screencopy` or
-`ext-image-copy-capture` without going through the desktop portal (sandboxed apps, such as
-Flatpaks, never see these protocols). By default, any unsandboxed program is allowed. To require confirmation before an unlisted program
-captures the screen, enable `[permissions]` and add `[[permission]]` rules for tools you trust:
+`ext-image-copy-capture` without going through the desktop portal. (Sandboxed apps, such as
+Flatpaks, never see these protocols.) By default, any unsandboxed program is allowed. To require
+confirmation before an unlisted program captures the screen, enable `[permissions]` and add
+`[[permission]]` rules for tools you trust:
 
 ```toml
 [permissions]
@@ -751,53 +757,57 @@ executable = "/usr/bin/wf-recorder"
 access = "allow"
 ```
 
-Rules match the client's executable path with `*` wildcards; they apply in order and the last match
-wins (`access` is `"allow"`, `"ask"`, or `"deny"`). The configuration is the only place a
-permission is kept across sessions. When an unlisted program (or one matched by
-`access = "ask"`) tries to capture, Pila opens a modal prompt showing its name and executable path.
-A program allowed may capture the screen and any window, whichever it asked for first.
-Press `Enter` (or click **Allow**) to allow it until you log out (or Pila restarts), even if it
-quits and starts again, or `Esc` (or click **Deny**) to refuse it. To allow it for good, add an
-`access = "allow"` rule for it; a rule added or changed applies at once (the configuration is
-reloaded when saved), also to programs allowed in the prompt. Allow takes effect only half a
-second after the prompt appears, so an `Enter` typed into an app as it pops up doesn't allow anything, and keys
-from a virtual keyboard (`wtype`, an on-screen keyboard) answer none of Pila's prompts: a program
-can't allow itself, so answer with the keyboard or a click. A denied
-program isn't asked again until it starts over (connects again). While the screen is locked,
-programs that would be asked are refused. List the programs allowed in the prompt with
-`pila msg capture-permissions`, and revoke one with `pila msg forget-capture-permission <id>` (or `all`), which also stops active
-captures from that program. Turning `enforce` on while programs capture stops those that no rule
-or grant allows, without asking. Portal screen sharing and screenshots are unaffected and always use
-Pila's picker.
+- **Rules:** Each `[[permission]]` rule matches a client's executable path using `*` wildcards.
+  Rules are evaluated in order and the last matching rule wins (`access` is `"allow"`, `"ask"`, or
+  `"deny"`). Your config file is the only place permissions persist across sessions; saving edits
+  reloads and re-evaluates rules immediately, including for programs previously allowed via the
+  prompt.
+- **Prompts:** When an unlisted program (or one matched by `access = "ask"`) tries to capture, Pila
+  shows a modal prompt displaying its name and executable path:
+  - Press `Enter` or click **Allow** to grant access until you log out or Pila restarts (even if the
+    program exits and starts again). Once allowed, the program can capture the screen or any window,
+    regardless of which it asked for first. **Allow** only becomes active half a second after the
+    prompt appears so an `Enter` press typed into another app won't accidentally confirm it.
+  - Press `Esc` or click **Deny** to refuse it. A denied client isn't prompted again until it
+    reconnects.
+  - Keys from virtual keyboards (`wtype`, on-screen keyboards) are ignored by all Pila prompts so a
+    program cannot approve its own capture; answer using a physical keyboard or pointer.
+  - While the screen is locked, programs that would prompt are automatically denied.
+- **Managing active grants:** List prompt-granted permissions with `pila msg capture-permissions`,
+  and revoke one with `pila msg forget-capture-permission <id>` (or `all`), which also stops any
+  active captures from that program. Enabling `enforce = true` while captures are already running
+  immediately stops any capture that isn't permitted by a rule or grant. Portal screen sharing and
+  screenshots are unaffected and always use Pila's picker.
 
-The executable path is what's checked (`/proc/<pid>/exe`), so this guards against programs you
-didn't expect, not against a program set on getting around it. **Rules by executable don't protect
-against malicious code already running as your user:** such a process can pass for an allowed
-program, by running it in a mount namespace of its own where another binary sits at the allowed path,
-or by loading its code into the real one with `LD_PRELOAD`. It can also edit
-the configuration, or connect and then start an allowed
-program in its own process (the path is read when the program first captures). Interpreters are one program for all
-their scripts (allowing `python3` allows every Python script), and on Nix the store path changes
-with each update (match it with `*`, such as `/nix/store/*-grim-*/bin/grim`). A program updated
-while running keeps its path.
+*Security note:* Because Pila checks the client's executable path (`/proc/<pid>/exe`), this feature
+guards against unexpected programs rather than a determined attacker. **Executable-path rules do not
+protect against malicious code already running as your user:** such a process could impersonate an
+allowed binary using a private mount namespace or `LD_PRELOAD`, edit `config.toml` directly, or
+`exec` an allowed binary over its existing Wayland connection (the path is inspected when the client
+first captures). Note also that interpreters share one executable path across all scripts (allowing
+`python3` allows every Python script), and on NixOS store paths change on upgrade (use a wildcard
+such as `/nix/store/*-grim-*/bin/grim`). A program upgraded while running retains its original path.
 
-**Capture indicator:** While anything captures the screen, through the portal (browsers, OBS,
-Kooha) or directly (`grim`, `wf-recorder`), with or without permissions enforced, Pila shows it:
+**Capture indicator:** Whenever anything captures the screen—through the portal (browsers, OBS,
+Kooha) or directly (`grim`, `wf-recorder`), regardless of whether `[permissions] enforce` is
+enabled—Pila makes it visible in three ways:
 
-- A small square in the accent color lights the middle of the top edge of each monitor being
-  captured (for a window, the monitor it's on). It's drawn on the screen only, never in what's
-  captured. A screenshot lights it for about a second. Turn it off with `indicator = false` in
-  `[permissions]`; it also keeps a fullscreen game from tearing while it's being recorded.
-- An icon in the system tray (waybar's `tray` module, or any bar that hosts StatusNotifierItems),
-  a square in the accent, there only while something captures: its tooltip says who captures
-  what, and its menu has a **Stop** for each capture. A share through the portal ends (the app is
-  told, as when a monitor is unplugged); a program capturing directly is stopped and can't
-  capture again until it restarts, or a recorder would just start over. Turn the icon off with
-  `tray = false` in `[permissions]`. It needs the session D-Bus bus.
-- `pila msg captures` lists who captures what, and how, and the capture that ended last, with how
-  long ago (a screenshot over before you could look is still named). For a waybar module of its
-  own instead of the tray icon (the app's name in the accent, each capture in the tooltip,
-  nothing while nothing captures), add:
+- **Screen indicator:** A small accent-colored square appears at the top-center edge of each
+  captured monitor (for a captured window, the monitor it is on). It is rendered only on screen and
+  never appears in the capture itself. One-shot screenshots light the indicator for about a second.
+  Disable it with `indicator = false` under `[permissions]`. Note that an active indicator also
+  prevents fullscreen games from tearing while being recorded.
+- **System tray icon:** An accent-colored square appears in the system tray (waybar's `tray` module
+  or any bar hosting `StatusNotifierItem`s) only while a capture is active. Hover to see which
+  program is capturing what, and open its menu to **Stop** any capture. Stopping a portal share
+  notifies the app as if the monitor were unplugged; stopping a direct capture terminates it and
+  blocks that client from capturing again until it restarts (so a recorder won't immediately retry).
+  Disable it with `tray = false` under `[permissions]` (requires a session D-Bus bus).
+- **IPC and custom Waybar module:** `pila msg captures` lists all active captures (program, target,
+  and protocol) along with the most recently ended capture and how long ago it finished, so even a
+  brief screenshot can still be identified afterward. To show active captures in a custom Waybar
+  module instead of the tray icon (displaying the app name in the accent color, full details in the
+  tooltip, and hiding itself when idle), add:
 
 ```jsonc
 "modules-right": ["custom/pila-captures", ...],
@@ -809,7 +819,7 @@ Kooha) or directly (`grim`, `wf-recorder`), with or without permissions enforced
 }
 ```
 
-Pila's own screenshots through the portal (after its picker) aren't listed.
+Screenshots taken through Pila's own portal picker are not listed as captures.
 
 ## Portals, polkit, and the keyring
 
@@ -879,16 +889,22 @@ are disabled (`Ctrl+Alt+F1..F12` VT switching still works).
 
 Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
 `swaylock` after 5 minutes of inactivity and before system sleep, and to power off monitors after
-10 minutes. Any input wakes the monitors (consuming that first key or click). Apps that ask to
-keep the screen on keep the session awake: through the Wayland idle-inhibit protocol while their
-window is visible (on the current workspace, not minimized), or through D-Bus
-(`org.freedesktop.ScreenSaver`, as Firefox, Chromium, mpv and call apps do, and Flatpaks through
-the portal) wherever their window is. `pila msg idle-inhibitors` lists the apps keeping it on
-now (a forgotten browser tab playing a video, for one), and Pila's log names each app that asks
-("an app inhibits idling"). Apps that say the user is active over D-Bus (`SimulateUserActivity`)
-count as input does. Whether an app asks is up to it: a web page that draws its video itself may not. To change timings or disable automatic
-locking, customize the `swayidle` entry in `autostart` (takes effect on next login or manual
-restart):
+10 minutes. Any input wakes the monitors (consuming that first key or click).
+
+Apps can keep the session awake in two ways:
+- **Wayland (`idle-inhibit`):** keeps the session awake while the app's window is visible (on the
+  current workspace and not minimized).
+- **D-Bus (`org.freedesktop.ScreenSaver`):** used by Firefox, Chromium, `mpv`, video-call apps, and
+  Flatpaks via the portal; keeps the session awake regardless of where the window is. Apps calling
+  `SimulateUserActivity` over D-Bus also reset the idle timer just like real input.
+
+Run `pila msg idle-inhibitors` to see which apps are currently keeping the screen awake (handy for
+spotting a forgotten browser tab playing video); Pila also logs each inhibitor request (`an app
+inhibits idling`). Note that inhibiting is up to the app—a web page rendering video on its own may
+not request it.
+
+To change idle timings or disable automatic locking, edit the `swayidle` entry in `autostart`
+(changes take effect on the next login or after restarting `swayidle`):
 
 ```toml
 autostart = [
@@ -1025,20 +1041,20 @@ for all rule fields.
 `pila msg` queries a running Pila instance and executes any bindable action:
 
 ```bash
-pila msg windows                 # list all windows with ID, app ID, title, and workspace
-pila msg --json outputs | jq     # inspect monitors as JSON
-pila msg action workspace 2      # run any [bindings] action
-pila msg focus <id>              # focus a window by ID
-pila msg close <id>              # close a window by ID
-pila msg minimize <id>           # minimize a window (focus restores it)
-pila msg switch                  # inspect active Mod+Tab switcher state
-pila msg screen-shares           # list the screen shares remembered for apps
-pila msg forget-screen-share <id> # revoke one (or all)
-pila msg capture-permissions     # list direct screen capture permissions
-pila msg captures                # list what's capturing the screen now
-pila msg forget-capture-permission <id> # revoke one (or all)
-pila msg idle-inhibitors         # list the apps keeping the screen on
-pila msg --json subscribe        # stream live window, workspace, and output changes
+pila msg windows                          # list all windows with ID, app ID, title, and workspace
+pila msg --json outputs | jq              # inspect monitors as JSON
+pila msg action workspace 2               # run any [bindings] action
+pila msg focus <id>                       # focus a window by ID
+pila msg close <id>                       # close a window by ID
+pila msg minimize <id>                    # minimize a window (focus restores it)
+pila msg switch                           # inspect active Mod+Tab switcher state
+pila msg screen-shares                    # list remembered app screen shares
+pila msg forget-screen-share <id>         # revoke one remembered share (or `all`)
+pila msg capture-permissions              # list direct screen-capture permissions
+pila msg forget-capture-permission <id>   # revoke one capture permission (or `all`)
+pila msg captures                         # list active screen captures and the most recent one
+pila msg idle-inhibitors                  # list apps currently keeping the screen awake
+pila msg --json subscribe                 # stream live window, workspace, and output changes
 ```
 
 Always pass `--json` in scripts; plain-text formatting is for human reading and may change. Bars and

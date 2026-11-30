@@ -7,25 +7,26 @@ Unix socket.
 ## `pila msg`
 
 ```
-pila msg [--json] windows            List all windows across all workspaces
-pila msg [--json] outputs            List enabled monitors
-pila msg [--json] workspaces         List workspaces
-pila msg [--json] keyboard           List keyboard layouts and the active one
-pila msg [--json] colors             Show current [colors] values
-pila msg [--json] focused            Show the focused window
-pila msg [--json] version            Show Pila's version
-pila msg [--json] subscribe [EVENTS] Stream events as they happen until Pila exits
-pila msg action <action>             Run an action (same syntax as [bindings])
-pila msg focus <id>                  Focus a window on any workspace
-pila msg close <id>                  Ask a window to close
-pila msg minimize <id>               Minimize a window (use focus to restore it)
-pila msg [--json] screen-shares      List the screen shares remembered for apps
-pila msg forget-screen-share <id>|all  Forget one remembered screen share, or all of them
-pila msg [--json] capture-permissions  List direct screen capture permissions
+pila msg [--json] windows                    List all windows across all workspaces
+pila msg [--json] outputs                    List enabled monitors
+pila msg [--json] workspaces                 List workspaces
+pila msg [--json] keyboard                   List keyboard layouts and the active one
+pila msg [--json] colors                     Show current [colors] values
+pila msg [--json] switch                     Show active Mod+Tab switcher state
+pila msg [--json] focused                    Show the focused window
+pila msg [--json] version                    Show Pila's version
+pila msg [--json] subscribe [EVENTS]         Stream events as they happen until Pila exits
+pila msg action <action>                     Run an action (same syntax as [bindings])
+pila msg focus <id>                          Focus a window on any workspace
+pila msg close <id>                          Ask a window to close
+pila msg minimize <id>                       Minimize a window (use focus to restore it)
+pila msg [--json] screen-shares              List remembered app screen shares
+pila msg forget-screen-share <id>|all        Forget one remembered screen share, or all of them
+pila msg [--json] capture-permissions        List direct screen-capture permissions
 pila msg forget-capture-permission <id>|all  Forget one capture permission, or all of them
-pila msg [--json] idle-inhibitors    List the apps keeping the screen on now
-pila msg [--json] captures           List what's capturing the screen now
-pila msg --waybar captures           Follow the captures as a waybar custom module
+pila msg [--json] idle-inhibitors            List apps currently keeping the screen awake
+pila msg [--json] captures                   List active screen captures and the most recent one
+pila msg --waybar captures                   Stream active captures as a Waybar custom module
 ```
 
 Examples:
@@ -89,16 +90,16 @@ increment `protocol`. Available actions match those documented in `config.exampl
 | `close` | `id` | — |
 | `minimize` | `id` | — (succeeds even if already minimized; `focus` restores it) |
 | `screen-shares` | — | `protocol`, `screen_shares` |
-| `forget-screen-share` | `id`, or `all`: `true` | with `all`, `forgotten` (how many); fails for an unknown `id`, and before Pila has read the remembered shares (it does once it serves the portal) |
+| `forget-screen-share` | `id`, or `all`: `true` | With `all`, `forgotten` (count). Fails for an unknown `id`, or if called before Pila has finished loading saved shares at portal startup |
 | `capture-permissions` | — | `protocol`, `capture_permissions` |
-| `forget-capture-permission` | `id`, or `all`: `true` | with `all`, `forgotten` (how many); fails for an unknown `id` |
+| `forget-capture-permission` | `id`, or `all`: `true` | With `all`, `forgotten` (count). Fails for an unknown `id` |
 | `idle-inhibitors` | — | `protocol`, `idle_inhibitors` |
 | `captures` | — | `protocol`, `captures`, `last` |
 
 While the session is locked, `action`, `focus`, `close`, and `minimize` are refused (including
-`quit`), while queries continue to work, and so do `forget-screen-share` and
-`forget-capture-permission`, which only take access away. The only actions allowed while locked are
-`power-off-monitors`, `power-on-monitors`, and `switch-layout`, so idle daemons can turn off
+`quit`). Read-only queries continue to work, as do `forget-screen-share` and
+`forget-capture-permission` (since they only revoke access). The only actions allowed while locked
+are `power-off-monitors`, `power-on-monitors`, and `switch-layout`, so idle daemons can turn off
 monitors after locking and lock screens can switch keyboard layouts. Note that `spawn` actions run
 commands as your user, which any process running under your account can already do.
 
@@ -107,8 +108,9 @@ commands as your user, which any process running under your account can already 
 **Window:**
 - `id`: string unique for the window's lifetime (matches `ext-foreign-toplevel-list`)
 - `app_id`, `title`: strings set by the application (may contain arbitrary characters, including
-  terminal escapes; plain-text `pila msg` output replaces control characters, and `--json`
-  escapes DEL and the C1 controls as `\u` escapes, as JSON already does those below U+0020)
+  terminal escapes; plain-text `pila msg` output replaces control characters, and `--json` escapes
+  DEL and C1 control characters as `\u` sequences in addition to JSON's standard escaping below
+  U+0020)
 - `workspace`: 1-based workspace index
 - `output`: monitor name, or `null` if off-screen
 - `focused`: boolean
@@ -164,54 +166,60 @@ its own switcher UI; this field exists for external tools that also want to disp
 Sending a `focus` request ends the active switch on that window.
 
 **Screen share (`screen-shares`):**
-A share remembered for an app, which it gets again without the picker (see the manual, "Screen
-sharing"), sorted by app:
-- `id`: the grant's id, for `forget-screen-share` (a secret the app's portal keeps; don't share it)
-- `app`: the app as the picker named it; `app_id`: as the portal named it (empty for an app it
-  doesn't name)
-- `shares`: an object with `kind`: `"output"` (with `output`, a monitor name), `"region"` (with
-  `output` and `x`, `y`, `width`, `height` in logical pixels, from the monitor's top-left), or
-  `"window"` (with `app_id` and `title`)
-- `persistent`: `true` if it's kept until revoked (saved), `false` while the app runs
+A remembered screen share that an app can reuse without reopening the picker (see *Screenshots and
+screen sharing* in [MANUAL.md](MANUAL.md)), sorted by app name:
+- `id`: grant identifier passed to `forget-screen-share` (treat as secret; shared only with the
+  portal)
+- `app`: display name shown in the picker
+- `app_id`: portal application ID (empty if not provided by the portal)
+- `shares`: target object with `kind` set to:
+  - `"output"`, with `output` (monitor name)
+  - `"region"`, with `output`, `x`, `y`, `width`, `height` (logical pixels relative to the
+    monitor's top-left corner)
+  - `"window"`, with `app_id` and `title`
+- `persistent`: `true` if saved to disk until revoked, or `false` if kept only while the app runs
 
 **Capture permission (`capture-permissions`):**
-A direct Wayland capture permission granted through the confirmation prompt, until Pila exits
-(see the manual, "Direct screen capture permissions"; `[[permission]]` rules aren't listed),
-sorted by executable:
-- `id`: the grant's id, for `forget-capture-permission`
-- `executable`: the client's executable path (from `/proc/<pid>/exe`)
-- `persistent`: always `false` (only the configuration keeps a permission across restarts; up to
-  0.9.8, `true` for one remembered in `capture-permissions.json`)
+A direct Wayland capture permission granted via the confirmation prompt for the current session
+(see *Direct screen capture permissions* in [MANUAL.md](MANUAL.md); static `[[permission]]` config
+rules are not listed), sorted by executable path:
+- `id`: grant identifier passed to `forget-capture-permission`
+- `executable`: client executable path (resolved from `/proc/<pid>/exe`)
+- `persistent`: always `false` (permissions persist across restarts only via `config.toml`; in
+  versions up to 0.9.8, this was `true` for entries saved in `capture-permissions.json`)
 
 **Idle inhibitor (`idle-inhibitors`):**
-Something keeping the screen on now (swayidle neither locks nor turns the monitors off): first
-the apps that asked over D-Bus, in the order they asked, then the visible windows and layer
-surfaces with a Wayland idle inhibitor, by `app`. Listed while the session is locked too, when
-none of them counts.
-- `source`: `"dbus"` (`org.freedesktop.ScreenSaver`'s `Inhibit`) or `"wayland"` (idle-inhibit)
-- `app`: for `dbus`, the name the app gave; for `wayland`, the window's app id or the layer
-  surface's namespace
-- `reason`: for `dbus`, the reason the app gave; `null` for `wayland`
+An app or surface currently preventing idle timeouts (`swayidle` will neither lock nor power off
+monitors). Entries are ordered with D-Bus inhibitors first (in request order), followed by visible
+Wayland windows and layer surfaces sorted by `app`. Inhibitors are still listed while the session is
+locked, even though they have no effect during lock.
+- `source`: `"dbus"` (`org.freedesktop.ScreenSaver.Inhibit`) or `"wayland"` (`idle-inhibit`)
+- `app`: application name reported over D-Bus, or the Wayland window's `app_id` / layer surface's
+  `namespace`
+- `reason`: human-readable reason string for `"dbus"`, or `null` for `"wayland"`
 
 **Capture (`captures`):**
-A program capturing the screen now, or that stopped less than a second ago (so a one-shot
-screenshot shows): portal shares first, then direct captures. The same program capturing two
-things is listed twice.
-- `app`: for `portal`, the app as the share picker names it; otherwise the program's executable
-  name (its process id, as `process 1234`, until Pila has read it)
-- `protocol`: `"portal"`, `"ext-image-copy-capture"` or `"wlr-screencopy"`
-- `target`: an object with `kind`: `"output"` (with `output`, a monitor name), `"region"` (with
-  `output` and `x`, `y`, `width`, `height` in logical pixels, from the monitor's top-left), or
-  `"window"` (with `id`, as in `windows`, `app_id`, and `output`: the monitor it's on, or `null`)
+A program currently capturing the screen—or one that finished less than a second ago, so one-shot
+screenshots still show up briefly. Portal shares are listed first, followed by direct captures; a
+program capturing multiple targets appears once per target.
+- `app`: picker display name for `"portal"`, or executable name for direct captures (shown as
+  `process <pid>` until Pila finishes reading `/proc/<pid>/exe`)
+- `protocol`: `"portal"`, `"ext-image-copy-capture"`, or `"wlr-screencopy"`
+- `target`: target object with `kind` set to:
+  - `"output"`, with `output` (monitor name)
+  - `"region"`, with `output`, `x`, `y`, `width`, `height` (logical pixels relative to the
+    monitor's top-left corner)
+  - `"window"`, with `id` (same as in `windows`), `app_id`, and `output` (monitor name, or `null`)
 
-`last` is the capture that ended most recently, as above plus `ended` (when, in Unix seconds), so
-a screenshot over before anyone looked can still be named; `null` until one has ended. Only the
-last one is kept, in memory.
+`last` holds the most recently ended capture in the same format plus `ended` (Unix timestamp in
+seconds), or `null` if no capture has ended yet. Only the single most recent capture is kept in
+memory, allowing brief screenshots to be identified after they finish.
 
-`pila msg --waybar captures` subscribes to `captures` and prints a line of JSON for a waybar
-custom module (`"return-type": "json"`) now and at each change: `text` (empty while nothing
-captures, which hides the module; the app's name, or how many apps, after a `●`), `tooltip` (a
-line per capture) and `class` (`"capturing"` or `"idle"`).
+`pila msg --waybar captures` subscribes to `captures` and prints a JSON line suitable for a Waybar
+custom module (`"return-type": "json"`) initially and on every change:
+- `text`: empty when nothing is capturing (hiding the module), or `● <app>` / `● <n> apps`
+- `tooltip`: one line per active capture
+- `class`: `"capturing"` or `"idle"`
 
 ## Events
 

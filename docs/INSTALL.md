@@ -31,8 +31,8 @@ a terminal, and `Mod+Shift+E` (or simply closing the window) to quit.
 
 On a TTY or in a login session, Mod is **Super**:
 
-- **Super+Shift+E** quits Pila, after a dialog asks (Enter confirms), and returns to your display
-  manager or TTY.
+- **Super+Shift+E** quits Pila after a confirmation dialog (press Enter to confirm) and returns to
+  your display manager or TTY.
 - **Ctrl+Alt+F1..F12** switches to another virtual terminal, where you can log in and run
   `pkill pila` if the screen ever stops responding.
 - If the Pila login session fails to start, pick your usual desktop at the login screen and inspect
@@ -95,8 +95,8 @@ receive automatic updates.
 
 These packages install the same files as `scripts/install` under `/usr`. Every release package is
 tested on a clean system (installed, started headless, and re-verified after publishing with
-`pila-desktop`). A tester has confirmed a full login session on Debian with SDDM; Ubuntu and
-Fedora still need real-world testing; please [report](../README.md#help-test-pila) how they behave.
+`pila-desktop`). A tester has confirmed a full login session on Debian with SDDM. Ubuntu and
+Fedora still need real-world testing—please [report](../README.md#help-test-pila) how they behave.
 
 ## Nix and NixOS
 
@@ -184,7 +184,7 @@ This installs:
   helpers in `$PREFIX/share/pila/check`)
 - the `pila(1)` man page
 - the Wayland session entry in `$PREFIX/share/wayland-sessions/pila.desktop`, and Pila's icon
-- the systemd user units Pila runs as where there's systemd (`pila.service` and
+- the systemd user units used when running under systemd (`pila.service` and
   `pila-shutdown.target` in `$PREFIX/lib/systemd/user`, or `SYSTEMDUSERUNITDIR`)
 - Pila's desktop portal backend (`$PREFIX/share/xdg-desktop-portal/portals/pila.portal` and
   `$SYSCONFDIR/xdg/xdg-desktop-portal/pila-portals.conf`)

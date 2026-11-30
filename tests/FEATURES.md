@@ -1,14 +1,12 @@
 # Pila's features and their tests
 
-Every feature and invariant Pila has (`docs/ARCHITECTURE.md`), and the tests that cover it: integration tests as
-file::test (in tests/FILE.rs, on the headless backend), unit tests as
-src/FILE.rs::test. `tests/features_inventory.rs` checks that every test
-named here exists and that every integration test is named here, so this
-file can't fall behind. A feature without a test says why: it runs only
-on bare metal (`udev/`: `scripts/check` on a TTY runs the DRM/KMS
-backend through real programs and checks frame times; what it doesn't
-exercise, the user checks by hand) or only eyes can judge it. Known bugs are tests marked `#[ignore]`
-(`cargo test -- --ignored` runs them); they're listed at the end.
+This inventory maps every feature and invariant in Pila (`docs/ARCHITECTURE.md`) to the tests that
+cover it: integration tests as file::test (in tests/FILE.rs, running on the headless backend)
+and unit tests as src/FILE.rs::test. `tests/features_inventory.rs` verifies that every test
+listed here exists and that every integration test is listed, keeping this file from drifting. Any
+feature without an automated test explains why—either it runs only on bare metal (`udev/`, tested
+on a TTY with `scripts/check` or manually by the user) or it is purely visual. Known bugs live as
+`#[ignore]` tests (`cargo test -- --ignored`) and are listed at the end.
 
 ## Harness
 
