@@ -816,8 +816,6 @@ impl Pila {
         }
     }
 
-    /// A left click on a title bar or resize border. The window has already
-    /// been focused and raised; the client gets no pointer events here.
     /// Escape during a move or resize: its grab puts the window back where
     /// and as it was, at the motion sent here, where the pointer is (a grab
     /// only hears the pointer); the rest of the drag does nothing.
@@ -841,8 +839,10 @@ impl Pila {
         self.input.cancel_drag = false;
     }
 
-    /// A press on a window's decoration. `previous` is the press before it,
-    /// if that was a left one on a title bar's drag area.
+    /// A press on a window's decoration: its title bar or resize border. The
+    /// window has already been focused and raised; the client gets no pointer
+    /// events here. `previous` is the press before it, if that was a left one
+    /// on a title bar's drag area.
     fn on_decoration_press(
         &mut self,
         window: Window,

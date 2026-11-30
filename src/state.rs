@@ -563,7 +563,11 @@ impl Pila {
                 ?kb,
                 "invalid keyboard config; using the default keymap"
             );
-            #[expect(clippy::expect_used, reason = "the default keymap always compiles")]
+            #[expect(
+                clippy::expect_used,
+                reason = "startup: the default keymap (or the environment's XKB_DEFAULT_*), \
+                          and nothing to run without a keyboard"
+            )]
             seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
                 .expect("failed to initialize keyboard");
             // Only in the log otherwise: say so on screen too.
