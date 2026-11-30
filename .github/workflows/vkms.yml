@@ -1,4 +1,4 @@
-# By hand only, an experiment: pila's DRM/KMS backend (`udev/`), which the
+# Every week, and by hand: pila's DRM/KMS backend (`udev/`), which the
 # test suite can't run, on vkms, the kernel's virtual KMS driver, loaded into
 # the runner's own kernel (a VM): a session from seatd, the device opened,
 # modesetting, vblank-paced frames and their statistics, a client drawing,
@@ -16,6 +16,8 @@ on:
       env:
         description: "Extra environment for pila, NAME=value separated by spaces (e.g. LP_NUM_THREADS=0)"
         default: ""
+  schedule:
+    - cron: "53 6 * * 5"
 
 env:
   CARGO_TERM_COLOR: always

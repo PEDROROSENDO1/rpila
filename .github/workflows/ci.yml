@@ -1,7 +1,7 @@
-# On every push: lint, test and build pila on Arch, and check the scripts. Other
-# distros, the minimum Rust version, the Nix package and the advisories are in
-# compat.yml. Actions are pinned by commit, so a moved tag can't change what
-# runs here.
+# On every push: lint, test and build pila on Arch, drive real apps on it, and
+# check the scripts. Other distros, the minimum Rust version, the Nix package
+# and the advisories are in compat.yml. Actions are pinned by commit, so a
+# moved tag can't change what runs here.
 name: CI
 
 on:
@@ -88,6 +88,35 @@ jobs:
           chown -R builder "$dir"
           (cd "$dir" && runuser -u builder -- makepkg --nodeps)
           ls -l "$dir"/*.pkg.tar.zst
+
+  # Real apps (foot, kitty, weston-terminal, xterm, GTK 4, fcitx5 typing
+  # into them) driven with real input on a sealed headless Pila
+  # (scripts/apps, scripts/CLAUDE.md): what the tests' synthetic client
+  # can't show. A job of its own, beside the tests rather than after them.
+  apps:
+    name: Real apps (scripts/apps)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Packages
+        # The machine id: D-Bus clients (fcitx5, GTK) need one.
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire python dbus foot kitty weston gtk4-demos xterm grim wl-clipboard \
+            fcitx5 fcitx5-rime rime-luna-pinyin wqy-microhei
+          dbus-uuidgen --ensure=/etc/machine-id
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked
+      - run: scripts/apps
+      # Each app's log, Pila's log and screenshots, to see what failed.
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pila-apps
+          path: pila-apps/
+          if-no-files-found: ignore
 
   scripts:
     name: Shell scripts

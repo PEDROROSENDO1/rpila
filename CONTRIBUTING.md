@@ -80,8 +80,8 @@ Crash inputs are saved to `fuzz/artifacts/<target>/`. Replay with
 every crash into a regression test (or an `#[ignore = "bug: ..."]` test if the root cause is
 upstream) before fixing it. Note that the `protocol` target only tracks coverage in the fuzzer
 process itself rather than the Pila subprocess, so it explores more slowly; give it extra time. The
-manual `Fuzz` workflow (`.github/workflows/fuzz.yml`) runs every target for a few minutes and saves
-any crash artifacts.
+`Fuzz` workflow (`.github/workflows/fuzz.yml`) runs every target for a few minutes every week, or by
+hand with `gh workflow run fuzz.yml`, and saves any crash artifacts.
 
 ## Development environment
 

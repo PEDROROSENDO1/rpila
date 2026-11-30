@@ -1,5 +1,6 @@
-# By hand: run each fuzz target (`fuzz/`, cargo-fuzz) for a few minutes, and
-# keep what crashed. Not on every push: it takes nightly Rust and its time.
+# Every week, and by hand: run each fuzz target (`fuzz/`, cargo-fuzz) for a few
+# minutes, and keep what crashed. Not on every push: it takes nightly Rust and
+# its time.
 # How to run one locally, and what each covers: CONTRIBUTING.md.
 name: Fuzz
 
@@ -9,6 +10,8 @@ on:
       minutes:
         description: "Minutes per target"
         default: "5"
+  schedule:
+    - cron: "41 6 * * 3"
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,7 +49,7 @@ jobs:
       - name: Fuzz
         env:
           PILA_HEADLESS_DEVICE: software
-          MINUTES: ${{ inputs.minutes }}
+          MINUTES: ${{ inputs.minutes || '5' }}
           TARGET: ${{ matrix.target }}
         run: |
           case "$MINUTES" in
