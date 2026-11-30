@@ -284,7 +284,9 @@ Rust version (`rust-version`).
 ## Not there yet
 
 Pila is still alpha. Missing features include touchscreens and drawing tablets (`tablet-v2`).
-NVIDIA has only been tested on one GTX 1060 with the proprietary driver, and secondary-GPU outputs
-remain off by default until tested on real multi-GPU hardware. See
+NVIDIA has been tested by a tester on one GTX 1060 with the proprietary driver, and on a rented
+cloud Tesla T4 (Turing) with both the proprietary driver and nouveau with Mesa's NVK (test suite,
+real apps, and the DRM backend rendering for a virtual `vkms` display). Secondary-GPU outputs remain
+off by default until tested on real multi-GPU hardware. See
 [Status](../README.md#status), the [roadmap](ROADMAP.md), and
 [Help test Pila](../README.md#help-test-pila) if you can test on other hardware.

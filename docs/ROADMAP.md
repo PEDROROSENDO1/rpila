@@ -33,9 +33,11 @@ implemented or ready to work on once someone can test them on real hardware; com
 far, and by whom, is in [TESTERS.md](TESTERS.md).
 
 - **Monitors on a second GPU** (`other-gpus = true`, disabled by default): Untested on a real
-  dual-GPU machine; direct scanout on secondary-GPU outputs will follow once basic multi-GPU is
-  verified.
-- **NVIDIA** beyond the one tested GTX 1060, as well as hybrid-graphics laptops.
+  dual-GPU machine (a cloud NVIDIA T4 rendering for a virtual `vkms` display works, with frames
+  copied through memory); direct scanout on secondary-GPU outputs will follow once basic multi-GPU
+  is verified.
+- **NVIDIA** beyond the tested GTX 1060 and a cloud Tesla T4 (Turing: NVIDIA's driver and
+  nouveau with NVK), on real monitors, as well as hybrid-graphics laptops.
 - **Touchscreens** (`wl_touch`): Currently, touch events only count as idle-resetting activity.
 - **Drawing tablets** (`tablet-v2`).
 - **VR headsets** (`wp-drm-lease-v1`): Only if there is user demand.

@@ -1104,6 +1104,7 @@ to `~/.local/state/pila/pila-tty.log`. Run `pila-check --nested` to test inside 
 | No bar or terminal at login | Pila only launches programs in `autostart` and never auto-opens a terminal (`Mod+Return` opens one). Install `waybar` or add your preferred bar/terminal to `autostart`. |
 | App needs `Mod` + mouse wheel | Unbind it with `"Mod+WheelScrollDown" = "none"` and `"Mod+WheelScrollUp" = "none"` under `[bindings]` (in nested mode, `Mod` is `Alt`). |
 | Tapping `Mod` opens the launcher unexpectedly | Disable it with `"Mod" = "none"` under `[bindings]` (in nested mode, `Mod` is `Alt`). |
+| Everything is slow on an NVIDIA GPU with nouveau, and the log's `GL Renderer` line says `llvmpipe` | Pila is drawing on the CPU. Install the GPU firmware (package `linux-firmware`) and Mesa's Vulkan drivers: since Mesa 25.1, OpenGL on Turing (GTX 16 / RTX 20) and newer runs on top of NVK, Mesa's Vulkan driver for NVIDIA. |
 | Fullscreen window flickers or has wrong colors | Set `direct-scanout = false` (applies on save) and report the issue with `pila-report.txt`. |
 | Screen froze | Switch to a free TTY (`Ctrl+Alt+F3`), log in, run `pkill pila`, and report the bug with the log. |
 | Pila crashed back to the login screen | Report the bug with `pila.log.old` or `pila-report.txt` (look for the `"pila crashed"` line and backtrace). |

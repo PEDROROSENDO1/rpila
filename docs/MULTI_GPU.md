@@ -127,9 +127,12 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
 - **Explicit sync across devices:** Copy synchronization relies on Smithay's internal fences;
   Pila's `wait_for_client_rendering` (implicit fences and syncobj acquire points) targets the
   primary GPU only.
-- **Drivers and power management:** Proprietary NVIDIA GBM behavior on either side of a copy
-  (single-GPU NVIDIA has been confirmed on a tester's GTX 1060) and waking a sleeping discrete GPU
-  under runtime PM both need real-hardware validation. Hybrid laptops are the primary target, while
+- **Drivers and power management:** Proprietary NVIDIA GBM behavior on either side of a hardware
+  copy (single-GPU NVIDIA has been confirmed on a tester's GTX 1060; a cloud Tesla T4 as the
+  primary GPU, below) and waking a sleeping discrete GPU under runtime PM both need real-hardware
+  validation. NVIDIA's driver renders to no linear buffer (EGL lists `LINEAR` as external-only and
+  GBM won't allocate one to render to), so a copy from it needs a tiled modifier the other GPU can
+  import. Hybrid laptops are the primary target, while
   the development machine (AMD Renoir) has only a single GPU.
 - **Vblank pacing:** Each output already paces itself on its own vblanks, and a secondary output's
   vblank naturally waits for its copy to finish. `idle_wait` and `late_refreshes` are already
@@ -144,3 +147,11 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
 - CI (`vkms.yml`) covers part of step 2 by hotplugging a second virtual `vkms` GPU via configfs,
   exercising device lifecycle and secondary outputs (rendering on `llvmpipe`, copying through
   memory, and scanning out on `vkms`), but not hardware dmabuf copies between physical GPUs.
+- A rented cloud GPU (EC2 g4dn: an NVIDIA Tesla T4 with no connectors, Ubuntu 26.04) ran step 2
+  with a hardware primary: the T4 rendering, with NVIDIA's driver (595) and with nouveau and Mesa's
+  NVK (zink), for a `vkms` device made through configfs after boot, with `other-gpus = true`.
+  Outputs came up, a second connector plugged in and out while running, and `scripts/check`'s
+  functional checks passed. Frames reached `vkms` through memory (it can't import the T4's
+  buffers), so its frame times don't stand for a real hybrid laptop. The VM's boot framebuffer
+  (`simpledrm`, `card0`) had to be unbound first: with no `boot_vga` on any card, the first card
+  is taken as the primary GPU.

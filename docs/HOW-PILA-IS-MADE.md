@@ -128,7 +128,10 @@ Because the DRM/KMS backend can't run in the dev container, I run `scripts/check
 my development laptop, which also runs Pila as my daily login session. Testers have reported Pila
 working on Intel GPUs (including an Intel NUC on Arch), an AMD Radeon RX 6800 XT, one NVIDIA
 GTX 1060, NixOS, Debian with SDDM, LightDM, and started from a login script with no display manager;
-[TESTERS.md](TESTERS.md) lists who tested what and what their reports changed. What still needs
+[TESTERS.md](TESTERS.md) lists who tested what and what their reports changed. A rented cloud GPU
+(an NVIDIA Tesla T4) ran the test suite, the real apps and the DRM backend on both NVIDIA's driver
+and nouveau with NVK, rendering for a virtual `vkms` display; it has no monitors or input of its
+own, so it complements testers rather than replacing them. What still needs
 testing, as the README tracks it: newer NVIDIA cards, dual-GPU laptops and outputs on a second GPU,
 non-systemd systems, high refresh rates, 4K displays, and mixed monitor scaling.
 

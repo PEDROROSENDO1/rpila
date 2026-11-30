@@ -54,10 +54,12 @@ require systemd; logind, elogind, and seatd all work.
 
 Pila is currently **alpha**. It's usable day to day, though development happens on a single
 machine: an AMD laptop with an external monitor running Arch Linux. Testers have also reported it
-working on Intel GPUs, Debian, NixOS, and one NVIDIA card (a GTX 1060).
+working on Intel GPUs, Debian, NixOS, and one NVIDIA card (a GTX 1060). On a rented cloud NVIDIA
+Tesla T4 (Turing), the test suite passes with both NVIDIA's driver and nouveau with Mesa's NVK.
 
 Known gaps include touchscreens and drawing tablets. Multi-GPU output support (monitors wired to a
-second GPU) is disabled by default and hasn't been tested on real hardware yet. See the
+second GPU) is disabled by default and has only been tested with a virtual display (`vkms`) fed by
+the cloud T4, not on a real dual-GPU machine yet. See the
 [roadmap](https://github.com/igalmarino/pila/blob/main/docs/ROADMAP.md) for what's planned next.
 
 ## Help test Pila
