@@ -199,7 +199,11 @@ Key flows and invariants:
 - **Headless (tests):** virtual outputs (`--headless-outputs NAME:WxH[@HZ],...`; each
   also offers 1024x768 and 1920x1080) rendered into offscreen textures on a render node
   or Mesa's software device, each paced by a timer at its refresh rate (at most one redraw
-  per period, `HeadlessOutput::last_render`) while a redraw is asked for it; `[[output]]` applies in full (`headless::apply_output_config`, with
+  per period, `HeadlessOutput::last_render`) while a redraw is asked for it. One that's off or
+  disabled isn't drawn, and what was asked for it is dropped there (`prepare`), as bare metal
+  drops it for an output without a CRTC: kept, its last frame never moving on, it would bring
+  the timer back at once forever; the pass still runs, and confirms a pending lock with every
+  output off. `[[output]]` applies in full (`headless::apply_output_config`, with
   wlr-output-management's overrides), gamma, power and adaptive sync (every virtual output
   can do it, reported back on its head as udev does) are kept in memory. Mod defaults
   to Super and nothing starts without `-c`/autostart. The control socket

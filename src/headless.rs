@@ -1026,14 +1026,19 @@ type Prepared = Result<(Output, Rectangle<i32, smithay::utils::Logical>, Duratio
 /// waits); if so, its commit timers applied, so the scene built next has what
 /// they unblocked.
 fn prepare(state: &mut Pila, index: usize, lock_pending: bool) -> Prepared {
-    let Some(Backend::Headless(data)) = &state.backend else {
+    let Some(Backend::Headless(data)) = &mut state.backend else {
         return Err(false);
     };
-    let Some(o) = data.outputs.get(index) else {
+    let Some(o) = data.outputs.get_mut(index) else {
         return Err(false);
     };
-    // An output that is off or asleep shows nothing, locked or not.
+    // An output that is off or asleep shows nothing, locked or not. What was
+    // asked for it is dropped, as bare metal drops it for an output without a
+    // CRTC: kept, it would bring the frame timer back at once, forever (its
+    // last frame doesn't move on). Coming back asks for a redraw of its own
+    // (`Pila::set_output_power`, `apply_outputs`).
     if !o.enabled() || !o.power {
+        o.redraw_needed = false;
         return Err(true);
     }
     if !o.redraw_needed && !lock_pending {

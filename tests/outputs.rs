@@ -780,6 +780,39 @@ fn an_output_can_be_turned_off_and_on() {
     pila.wait("on", |s| s["outputs"][0]["power"] == true);
 }
 
+/// Found by `random_sequences`: an output turned off while it waited to be
+/// drawn kept the headless frame timer firing at once, again and again (it
+/// wasn't drawn, so its redraw stayed asked and its last frame stayed old),
+/// spinning the event loop until it came back on.
+#[test]
+fn outputs_turned_off_leave_the_event_loop_idle() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_window("a");
+    pila.settle();
+    assert_eq!(
+        pila.msg(&["action", "power-off-monitors"]).status.code(),
+        Some(0)
+    );
+    pila.wait("off", |s| s["outputs"][0]["power"] == false);
+    let before = pila.state()["event_loop"]["iterations"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let after = pila.state()["event_loop"]["iterations"].as_u64().unwrap();
+    assert!(
+        after - before < 100,
+        "{} event loop iterations in half a second with the output off",
+        after - before
+    );
+    // Nothing waits to be drawn while it's off.
+    pila.settle();
+    // On again, it's drawn.
+    let frames = pila.state()["outputs"][0]["frames"].as_u64();
+    pila.msg(&["action", "power-on-monitors"]);
+    pila.wait("on", |s| s["outputs"][0]["power"] == true);
+    pila.wait("a frame", |s| s["outputs"][0]["frames"].as_u64() > frames);
+}
+
 #[test]
 fn a_lock_is_confirmed_with_an_output_turned_off() {
     let mut pila = two_outputs();
@@ -791,6 +824,23 @@ fn a_lock_is_confirmed_with_an_output_turned_off() {
     pila.wait("B off", |s| s["outputs"][1]["power"] == false);
     let lock = client.lock_session();
     client.lock_surface(&lock, "A", [255, 0, 0, 0]);
+    client.wait_logged("lock", "Locked");
+}
+
+/// Found by `random_sequences`, after a first fix for the turned-off outputs'
+/// busy loop that stopped drawing passes altogether while none was on: then
+/// nothing confirmed the lock.
+#[test]
+fn a_lock_is_confirmed_with_every_output_turned_off() {
+    let mut pila = two_outputs();
+    pila.msg(&["action", "power-off-monitors"]);
+    pila.wait("both off", |s| {
+        s["outputs"][0]["power"] == false && s["outputs"][1]["power"] == false
+    });
+    let client = pila.client();
+    let lock = client.lock_session();
+    client.lock_surface(&lock, "A", [255, 0, 0, 0]);
+    client.lock_surface(&lock, "B", [255, 0, 0, 0]);
     client.wait_logged("lock", "Locked");
 }
 
