@@ -346,6 +346,7 @@ tap = true                       # tap to click
 "Mod+Shift+WheelScrollDown" = "move-to-workspace-next"
 "Mod+Shift+WheelScrollUp" = "move-to-workspace-prev"
 "Mod+Shift+Q" = "close"
+"Alt+F4" = "close"                 # works regardless of `mod`
 "Mod+Shift+E" = "confirm-quit"
 "Mod+Shift+slash" = "show-shortcuts"  # Mod+?
 

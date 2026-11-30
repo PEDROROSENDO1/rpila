@@ -9,6 +9,7 @@ use common::*;
 
 // Evdev key codes, as clients get them.
 const KEY_Q: u32 = 16;
+const KEY_F4: u32 = 62;
 const KEY_J: u32 = 36;
 const KEY_A: u32 = 30;
 const KEY_5: u32 = 6;
@@ -43,6 +44,21 @@ fn mod_shift_q_closes_and_the_client_never_sees_q() {
     assert!(
         !client.keys().iter().any(|(k, _)| *k == KEY_Q),
         "q reached the client: {:?}",
+        client.keys()
+    );
+}
+
+/// Alt+F4 closes the focused window, as on other desktops, whatever `mod`
+/// is; the app doesn't see F4.
+#[test]
+fn alt_f4_closes() {
+    let (mut pila, client, window, _) = one_window("");
+    pila.combo("Alt+F4");
+    client.wait("close request", |s| s.windows[window.0].close_requested);
+    client.roundtrip();
+    assert!(
+        !client.keys().iter().any(|(k, _)| *k == KEY_F4),
+        "F4 reached the client: {:?}",
         client.keys()
     );
 }

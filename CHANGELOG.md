@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** `Alt+F4` closes the focused window by default, as on other desktops, whatever `mod`
+  is (`Mod+Shift+Q` still does too).
 - **Added:** Escape while moving or resizing a window puts it back where and as it was: maximized
   or snapped again if the drag had taken it out of that.
 - **Added:** A middle click on a Pila title bar sends the window behind the others; if it had

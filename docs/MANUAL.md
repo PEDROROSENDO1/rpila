@@ -114,7 +114,7 @@ or login session, and **Alt** when running nested. Set `mod` in your config to `
 | `XF86AudioMute`, `XF86AudioMicMute` | Toggle speaker or microphone mute (requires `wpctl`) |
 | `XF86MonBrightnessUp`, `XF86MonBrightnessDown` | Adjust screen brightness ±5% (repeats while held, won't turn backlight completely off; requires `brightnessctl`) |
 | `XF86AudioPlay`, `XF86AudioPause`, `XF86AudioNext`, `XF86AudioPrev`, `XF86AudioStop` | Control media playback (requires `playerctl`) |
-| `Mod+Shift+Q` | Close the focused window |
+| `Mod+Shift+Q`, `Alt+F4` | Close the focused window (`Alt+F4` regardless of what `mod` is set to) |
 | `Mod+Shift+E` | Quit Pila, after asking (`confirm-quit`; `quit` doesn't ask) |
 | `Mod+Shift+slash` | `Mod+?`: toggle the shortcuts cheatsheet (any key or click dismisses it) |
 | `Mod` + left drag | Move a window from anywhere inside it |
@@ -233,7 +233,7 @@ workspace. Focusing the window clears the urgent state.
 windows). `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
 be set via window rules.
 
-**Closing windows.** `Mod+Shift+Q` or the close button sends a close request, giving the app a
+**Closing windows.** `Mod+Shift+Q`, `Alt+F4` or the close button sends a close request, giving the app a
 chance to prompt about unsaved work.
 
 **Session restore.** Apps supporting `xdg-session-management` automatically get their previous
