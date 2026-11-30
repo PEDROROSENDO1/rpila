@@ -301,8 +301,9 @@ fn only_a_share_in_shared_memory_has_a_read_back_texture() {
     pila.wait("the texture gone with the share", |s| {
         s["capture"]["textures"] == 0
     });
-    // Dma-bufs: drawn into, no texture.
-    if pila.state()["capture"]["dmabuf"] != true {
+    // Dma-bufs: drawn into, no texture. Linear ones, for the consumer to
+    // map: on a GPU that renders to them.
+    if pila.state()["capture"]["dmabuf"] != true || !common::protocols::renders_linear() {
         return;
     }
     let node = share(&mut pila, &mut portal, "dmabufs");
@@ -345,8 +346,9 @@ fn pipewire_is_connected_from_the_start_and_stays() {
 #[test]
 fn an_app_that_takes_dmabufs_gets_the_frames_drawn_into_them() {
     let (mut pila, bus, pipewire) = start();
-    if pila.state()["capture"]["dmabuf"] != true {
-        eprintln!("no GPU to draw into dma-bufs: skipped");
+    // Linear dma-bufs, for the consumer to map.
+    if pila.state()["capture"]["dmabuf"] != true || !common::protocols::renders_linear() {
+        eprintln!("no GPU to draw into linear dma-bufs: skipped");
         return;
     }
     let client = pila.client();

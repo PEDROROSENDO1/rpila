@@ -1098,7 +1098,9 @@ impl Client {
     }
 
     /// A dmabuf-backed buffer of `size` on the first render node, or `None`
-    /// where pila has none to import it with (no GPU, as in CI).
+    /// where pila has none to import it with (no GPU, as in CI). Linear
+    /// where the GPU renders to linear buffers, else in its own layout
+    /// (NVIDIA's driver renders to none): nothing reads its pixels.
     pub fn dmabuf_buffer(
         &self,
         size: (i32, i32),
@@ -1117,13 +1119,11 @@ impl Client {
                 .ok()?,
         )
         .ok()?;
-        let bo = device
-            .create_buffer_object::<()>(
-                size.0 as u32,
-                size.1 as u32,
-                Format::Argb8888,
-                BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR,
-            )
+        let create = |flags| {
+            device.create_buffer_object::<()>(size.0 as u32, size.1 as u32, Format::Argb8888, flags)
+        };
+        let bo = create(BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR)
+            .or_else(|_| create(BufferObjectFlags::RENDERING))
             .ok()?;
         let manager: ZwpLinuxDmabufV1 = self.bind("zwp_linux_dmabuf_v1", 3);
         let params: ZwpLinuxBufferParamsV1 =
@@ -1262,6 +1262,29 @@ impl Client {
 }
 
 /// The render node a test pila renders on, unless it was told to use none.
+/// Whether the first render node's GPU renders to linear buffers, which
+/// a consumer can map to read: not NVIDIA's driver, whose linear buffers
+/// are only for reading from.
+pub fn renders_linear() -> bool {
+    use smithay::reexports::gbm::{BufferObjectFlags, Device, Format};
+    let Some(node) = render_node() else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::options().read(true).write(true).open(node) else {
+        return false;
+    };
+    Device::new(file).is_ok_and(|device| {
+        device
+            .create_buffer_object::<()>(
+                64,
+                64,
+                Format::Argb8888,
+                BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR,
+            )
+            .is_ok()
+    })
+}
+
 pub fn render_node() -> Option<std::path::PathBuf> {
     if std::env::var("PILA_HEADLESS_DEVICE").as_deref() == Ok("software") {
         return None;

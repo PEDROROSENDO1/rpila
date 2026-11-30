@@ -365,7 +365,7 @@ fn an_output_is_captured_into_a_dmabuf() {
     pila.settle();
     let source = output_source(&client, "HEADLESS-1");
     let (session, size) = session(&client, &source, "session");
-    // A linear dma-buf, which GPUs render to; none without one (CI).
+    // A dma-buf, which GPUs render to; none without one (CI).
     if !client.has_logged("session", "DmabufFormat") {
         return;
     }

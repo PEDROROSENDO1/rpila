@@ -127,13 +127,14 @@ pci_name() {
 # driver, without lspci. PILA_REPORT_SYSFS stands for /sys (the tests), here,
 # in gpu_driver and in section_monitors.
 section_gpu() {
-    local card name dev driver vendor device revision label names
+    local card name dev driver vendor device revision label names nvidia=false
     echo "## GPU"
     for card in "${PILA_REPORT_SYSFS:-/sys}"/class/drm/card*; do
         name="$(basename "$card")"
         [[ "$name" =~ ^card[0-9]+$ ]] && [ -e "$card/device" ] || continue
         dev="$card/device"
         driver="$(basename "$(readlink -f "$dev/driver")" 2>/dev/null)"
+        [ "$driver" = nvidia ] && nvidia=true
         vendor="$(cat "$dev/vendor" 2>/dev/null)"
         vendor="${vendor#0x}"
         device="$(cat "$dev/device" 2>/dev/null)"
@@ -150,7 +151,8 @@ section_gpu() {
         names="${names% }"
         echo "$name: ${names:+$names }(PCI $vendor:$device${revision:+, rev $revision}${label:+, \"$label\"}), driver ${driver:-none}"
     done
-    if [ -r /proc/driver/nvidia/version ]; then
+    # The driver's version, for a card it drives (not on a test's sysfs).
+    if $nvidia && [ -r /proc/driver/nvidia/version ]; then
         head -n 1 /proc/driver/nvidia/version
     fi
     gpu_in_use
