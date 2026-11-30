@@ -452,3 +452,26 @@ fn alt_space_opens_the_focused_windows_menu() {
         menu(s).is_null()
     });
 }
+
+/// A window pushed partly off the left of the screen gets its `window-menu`
+/// on the screen: with the window's top-left corner on no output, the menu
+/// is kept inside the first one (`Pila::output_at`).
+#[test]
+fn the_window_menu_of_a_window_partly_off_screen_stays_on_it() {
+    let (mut pila, _client, _a, (x, y, _, _)) = one_window();
+    pila.move_to((x + 300) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(100.0, (y + 100) as f64);
+    pila.wait("partly off the left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]).0 < 0
+    });
+    pila.release("left");
+    pila.key_release("Super");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    let (mx, my, _, _) = rect(&menu(&state)["geometry"]);
+    assert!(mx >= 0 && my >= 0, "the menu at {mx},{my}");
+}
