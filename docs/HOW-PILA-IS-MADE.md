@@ -1,7 +1,8 @@
 # How Pila is made
 
-Most of Pila's code is written with an AI assistant, Claude Code. The README mentions this up
-front, and every commit it worked on carries a `Co-Authored-By` trailer.
+Most of Pila's code is written with AI assistants: Claude Code, and since 2026-11-24 also Google's
+Antigravity CLI. The README mentions this up front, and every commit one of them worked on carries a
+`Co-Authored-By` trailer naming it.
 
 I know how that sounds in open source. Maintainers regularly get generated pull requests and bug
 reports that were never tested and get dumped on them to review in their free time, and plenty of
@@ -38,17 +39,21 @@ If I don't like an implementation Claude Code wrote, I throw it out and have it 
 ## What the AI does
 
 Claude Code writes most of the Rust code, tests, and documentation following my instructions. It
-also translates what I write into English, including this page.
+also translates what I write into English, including this page. The Antigravity CLI is installed in
+the same dev container and gets the same work under the same rules; so far it has done far less of
+it.
 
-It runs inside a rootless dev container where Pila opens nested as a window on my desktop. Inside
-the container, it can build the project, run the test suite, launch real Wayland clients against
-Pila, and inspect logs. It can't see the screen or access bare-metal hardware, so anything visual
-and everything in the DRM/KMS backend comes back to me to test.
+The assistants run inside a dev container, without root, where Pila opens nested as a window on my
+desktop. Inside the container, they can build the project, run the test suite, launch real Wayland
+clients against Pila, and inspect logs. They can't see the screen or access bare-metal hardware, so
+anything visual and everything in the DRM/KMS backend comes back to me to test.
 
-The exact instructions it follows live in the repo: [CLAUDE.md](../CLAUDE.md),
-[tests/CLAUDE.md](../tests/CLAUDE.md), and [scripts/CLAUDE.md](../scripts/CLAUDE.md). Human
-contributors follow the same rules. They are written down in detail because an assistant follows
-explicit rules well, but won't pick up unwritten conventions on its own.
+The exact instructions they follow live in the repo: [CLAUDE.md](../CLAUDE.md),
+[tests/CLAUDE.md](../tests/CLAUDE.md), and [scripts/CLAUDE.md](../scripts/CLAUDE.md);
+[AGENTS.md](../AGENTS.md) gives Antigravity the same CLAUDE.md, inlined, so there is one set of
+rules whichever assistant does the work. Human contributors follow the same rules. They are written
+down in detail because an assistant follows explicit rules well, but won't pick up unwritten
+conventions on its own.
 
 ## How changes are verified
 
@@ -82,7 +87,8 @@ Some bugs have no obvious visual symptom, so the test suite checks them continuo
   if a popup grab outlives its menu, if keyboard focus remains on a layer surface that doesn't
   accept keyboard input, if anything other than the lock screen holds the keyboard or pointer while
   locked, if a window is tracked in two places at once (for example, on screen and minimized) or
-  nowhere, or if a regular window ends up above an always-on-top window.
+  nowhere, if a regular window ends up above an always-on-top window, or if any window ends up
+  above an X11 menu.
 - **Session lock isolation:** While locked, any code path that tries to deliver input to anything
   other than a lock surface panics in debug builds.
 - **No stale doc references:** A test fails if the documentation references a source file or symbol
@@ -99,10 +105,11 @@ and its average CPU time per frame should stay under 4 ms (a quarter of a 60 Hz 
 output, and (on bare metal) end-to-end latency from redraw request to scanout. On bare metal, missed
 refreshes are measured exactly from DRM vblank sequences.
 
-`scripts/check` runs a release build through real programs (terminals, `xterm`, a launcher,
-screenshots, screen sharing, blur, a fullscreen app, and a bar) and fails on any missed refresh or
-budget violation. Changes touching rendering, input, or the event loop go through it before being
-committed.
+`scripts/check` runs a release build through real programs (terminals, `xterm`, a launcher, a bar,
+a 4K wallpaper, screenshots, screen sharing, blur, workspace switches, the overview, and fullscreen
+apps, including one that uploads its frames from shared memory) and fails on any missed refresh or
+budget violation, including a client upload or capture copy over 8 ms. Changes touching rendering,
+input, or the event loop go through it before being committed.
 
 Latest bare-metal numbers (2026-11-17, 0.6.1 codebase, AMD Renoir laptop):
 - **With an external monitor, on AC power:** 0 missed or late refreshes across 6,350 frames; peak
@@ -116,20 +123,25 @@ Latest bare-metal numbers (2026-11-17, 0.6.1 codebase, AMD Renoir laptop):
 ### Real hardware
 
 Because the DRM/KMS backend can't run in the dev container, I run `scripts/check` on a spare TTY of
-my development laptop, which also runs Pila as my daily login session. Testers have confirmed Pila
-works on Intel GPUs, Debian with SDDM, NixOS, LightDM, and one NVIDIA GTX 1060. The README tracks
-what still needs testing: newer NVIDIA cards, non-systemd systems, and multi-GPU outputs.
+my development laptop, which also runs Pila as my daily login session. Testers have reported Pila
+working on Intel GPUs (including an Intel NUC on Arch), an AMD Radeon RX 6800 XT, one NVIDIA
+GTX 1060, NixOS, Debian with SDDM, LightDM, and started from a login script with no display manager;
+[TESTERS.md](TESTERS.md) lists who tested what and what their reports changed. What still needs
+testing, as the README tracks it: newer NVIDIA cards, dual-GPU laptops and outputs on a second GPU,
+non-systemd systems, high refresh rates, 4K displays, and mixed monitor scaling.
 
 ### CI
 
 Every push runs `cargo fmt`, `clippy -D warnings`, a `--locked` release build, the tests (split in
-two halves across two runners), real apps (`foot`, `kitty`, GTK 4, `xterm`, `fcitx5`) driven with
-real input by `scripts/apps`, an AUR package build (the same way users build it), a staged install,
-and `shellcheck`. Weekly, and whenever dependencies change, CI also builds on Debian, Ubuntu, Fedora,
-and Nix, checks the minimum supported Rust version, and runs `cargo audit`. Also weekly, the
-`cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC requests, saved app shortcuts and
-sessions, and Wayland protocol streams) run for a few minutes each, and the DRM/KMS backend runs on
-the kernel's `vkms` virtual display driver.
+two halves across two runners), real apps (`foot`, `kitty`, `weston-terminal`, GTK 4, `xterm`,
+`fcitx5`, the window switcher, and the overview) driven with real input by `scripts/apps`, an AUR
+package build (the same way users build it), a staged install, and `shellcheck`. Each release's
+`.deb` and `.rpm` packages are built and installed in clean Ubuntu, Debian, and Fedora containers
+before they reach the package repositories. Weekly, and whenever dependencies change, CI also
+builds on Debian, Ubuntu, Fedora, and Nix, checks the minimum supported Rust version, and runs
+`cargo audit`. Also weekly, the `cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC
+requests, saved app shortcuts and sessions, and Wayland protocol streams) run for a few minutes
+each, and the DRM/KMS backend runs on the kernel's `vkms` virtual display driver.
 
 ### Documentation
 
@@ -140,8 +152,9 @@ nobody holds over 60,000 lines of code in their head.
 ## About the speed
 
 The first commit was on 2026-10-31. Less than two weeks later, Pila was a daily-driver alpha with
-roughly 36,000 lines of Rust and 20,000 lines of tests. Nobody writes that by hand in two weeks,
-and I'm not pretending I did.
+roughly 36,000 lines of Rust and 20,000 lines of tests. A month in, at 0.9.11, it's over 1,000
+commits, about 63,000 lines of Rust and 37,000 lines of integration tests. Nobody writes that by
+hand in a month, and I'm not pretending I did.
 
 Speed only helps if verification keeps up with it. Every change still has to pass the test suite,
 stay within the frame budget, and (when it touches rendering) be tested on real hardware.
@@ -235,6 +248,17 @@ version that passed:
 Every piece that could be unit- or integration-tested got a test; timing itself still relies on
 `scripts/check`. Frame statistics now log GPU time and per-frame latency, and `pila-check` prints
 them so testers can see whether the margin holds on their hardware.
+
+### A docs rewrite that lost things
+
+On 2026-11-29, a pass over all the documentation for clarity (`a46e675`, made with Antigravity)
+broke dense paragraphs into lists and sections. Every test still passed: the doc test only checks
+that the files and symbols the docs name exist, and they all still did. Reading the diff turned up
+what no test could: invariants and the reasons for them dropped from ARCHITECTURE.md, and a few
+statements that had become wrong (what the capture indicator shows in waybar, which environment
+variables Pila exports, when an edited idle setting applies). The next commit (`61244ca`) put them
+back. Rewording docs is held to the same review as code, because a
+sentence can lose its meaning without losing any of its names.
 
 ## Other projects' rules
 
