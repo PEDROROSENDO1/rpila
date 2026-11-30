@@ -1614,7 +1614,9 @@ Key flows and invariants:
   (a change of order means damage; with no window marked, a window raised can still go over a
   menu). **Whatever raises a window has
   to end in it:** `raise_family` and `keep_transients_above` do, and so every
-  `map_window` (it raises, whatever its `activate`) is followed by one of them, but X11
+  `map_window` (it raises, whatever its `activate`) is followed by one of them or by
+  `keep_on_top` itself (a new window's, in `place_new_window_with`: the focus that would raise
+  it goes to the lock screen while locked), but X11
   override-redirect windows' (on top by design) and `unpark_active`'s (`show_workspace` ends in
   `keep_on_top`). `top_layer_covered` skips a marked window
   that isn't fullscreen itself, so one kept over a fullscreen window doesn't bring panels back.

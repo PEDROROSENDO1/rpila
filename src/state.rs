@@ -1555,6 +1555,10 @@ impl Pila {
         let focused = props.open_focused != Some(false);
         debug!(app_id, ?location, size = ?window.geometry().size, maximized, fullscreen, focused, "mapping window");
         self.map_window(window.clone(), location, focused);
+        // Mapped on top: the windows kept there go back above it now, not
+        // in the focus that follows, which goes to the lock screen while
+        // locked and doesn't come for a window that opens unfocused.
+        self.keep_on_top();
         self.announce_toplevel(&window);
         // A window set on another one opens where that one is.
         let parent_workspace = self

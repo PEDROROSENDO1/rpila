@@ -1012,3 +1012,24 @@ fn windows_brought_by_fewer_workspaces_stay_below_one_on_top() {
     });
     assert_eq!(top(&state), "pin", "{:?}", stacking(&state));
 }
+
+/// Found by `random_sequences`: a window opened while locked was mapped on
+/// top, and the focus that puts the windows on top back above it went to
+/// the lock screen instead.
+#[test]
+fn a_window_opened_while_locked_stays_below_one_kept_on_top() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    pinned_and_other(&mut pila, &client);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [255, 0, 0, 0]);
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+
+    client.window("late").size(200, 200).create();
+    pila.wait_window("late");
+    assert_eq!(stacking(&pila.state()), ["other", "late", "pin"]);
+}
