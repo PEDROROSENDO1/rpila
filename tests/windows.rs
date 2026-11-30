@@ -468,6 +468,46 @@ fn a_double_click_on_the_title_bar_maximizes_and_restores() {
     assert!(client.buttons().is_empty());
 }
 
+/// A middle click on a title bar sends the window below the others, as on
+/// GNOME, KDE and Xfce. The focused one gives the focus to the window now on
+/// top; another one only goes down, the focus staying where it was. Its
+/// client never sees the click.
+#[test]
+fn a_middle_click_on_the_title_bar_lowers_the_window() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    for app in ["a", "b", "c"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("c focused", |s| s["focused"] == "c");
+    assert_eq!(stacking(&state), ["a", "b", "c"]);
+    let bar = |state: &serde_json::Value, app: &str| {
+        let (x, y, _, _) = rect(&window_in(state, app).unwrap()["geometry"]);
+        // The left end, which the windows cascaded over it leave clear.
+        ((x + 10) as f64, (y - BAR / 2) as f64)
+    };
+
+    let (x, y) = bar(&state, "c");
+    pila.move_to(x, y);
+    pila.click("middle");
+    let state = pila.wait("c lowered, b focused", |s| {
+        stacking(s) == ["c", "a", "b"] && s["focused"] == "b"
+    });
+
+    // a, under b and not focused.
+    let (x, y) = bar(&state, "a");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("a lowered", |s| stacking(s) == ["a", "c", "b"]);
+    pila.stays(
+        "b still focused",
+        std::time::Duration::from_millis(200),
+        |s| s["focused"] == "b",
+    );
+    assert!(client.buttons().is_empty());
+}
+
 #[test]
 fn the_title_bar_drags_the_window() {
     let mut pila = TestPila::start();

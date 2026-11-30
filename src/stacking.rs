@@ -122,6 +122,36 @@ impl Pila {
         self.raise_in_order(&menus);
     }
 
+    /// Send `window` with its family below the other windows, which keep
+    /// their order (a middle click on its title bar). If it had the focus,
+    /// the window now on top takes it; else the focus stays where it is.
+    pub fn lower_family(&mut self, window: &Window) {
+        let family = self.transient_family(window);
+        let others: Vec<Window> = self
+            .space
+            .elements()
+            .filter(|w| !family.contains(w))
+            .cloned()
+            .collect();
+        self.raise_in_order(&others);
+        self.keep_on_top();
+        if !self
+            .focused_window()
+            .is_some_and(|focused| family.contains(&focused))
+        {
+            return;
+        }
+        let top = self
+            .space
+            .elements()
+            .rev()
+            .find(|w| !is_override_redirect(w) && !family.contains(w))
+            .cloned();
+        if top.is_some() {
+            self.focus_window(top, SERIAL_COUNTER.next_serial());
+        }
+    }
+
     /// The outputs, by position.
     fn outputs_in_order(&self) -> Vec<Output> {
         let mut outputs: Vec<(Output, (i32, i32))> = self

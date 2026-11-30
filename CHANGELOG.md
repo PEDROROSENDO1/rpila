@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** A middle click on a Pila title bar sends the window behind the others; if it had
+  the focus, the window now on top takes it.
 - **Added:** Double-clicking a Pila title bar maximizes the window, or restores it, as on other
   desktops.
 - **Fixed:** The title bar's minimize, maximize and close buttons act when the mouse button

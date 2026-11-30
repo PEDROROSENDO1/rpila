@@ -32,6 +32,7 @@ use crate::{
 // Linux input event codes (linux/input-event-codes.h).
 const BTN_LEFT: u32 = 0x110;
 pub(crate) const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 
 /// A key pressed while a modal panel is shown (`Pila::modal_panel_key`):
 /// the keysym it types, the keymap's latin one, and the modifiers.
@@ -1021,6 +1022,14 @@ impl Pila {
                     if under.layer() == Some(Layer::Background) {
                         self.focus_window(None, serial);
                     }
+                }
+                // A middle click on a title bar lowers the window, without
+                // focusing it first.
+                Some(Under::Window(window, Hit::Decoration(Decoration::TitleBar(_))))
+                    if button == BTN_MIDDLE
+                        && !self.config.mod_key.is_pressed(&keyboard.modifier_state()) =>
+                {
+                    self.lower_family(&window);
                 }
                 Some(Under::Window(window, hit)) => {
                     // Click to focus and raise.

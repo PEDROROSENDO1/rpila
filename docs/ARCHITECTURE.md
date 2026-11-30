@@ -635,7 +635,9 @@ Key flows and invariants:
   client's surface. A left press on a title bar's drag area starts a move, but the second of a
   double click (`input::TitleBarPress`: the same window's bar, within GTK's 400 ms and 5 px;
   any other press in between breaks it, `InputState::title_bar_press` being taken at every press)
-  maximizes or restores instead. A left press on a title bar button (minimize, maximize, close) holds it
+  maximizes or restores instead. A middle press on a title bar lowers the window with its family
+  (`Pila::lower_family`, ending in `keep_on_top`), focusing nothing first; if it had the focus,
+  the window now on top takes it. A left press on a title bar button (minimize, maximize, close) holds it
   with `TitleButtonGrab` (`grabs/button_grab.rs`, `InputState::held_title_button`): the
   button acts on the release only if the pointer is still on it (`Pila::title_button_at`),
   from an idle callback (minimizing moves the pointer's focus, which the grab holds), and
