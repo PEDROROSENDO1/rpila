@@ -632,7 +632,10 @@ Key flows and invariants:
   its ack sends it (`XdgShellHandler::ack_configure` → `Pila::resize_acked`); the configure that
   ends the resize goes regardless. Client-requested move/resize goes through
   `check_grab` (`handlers/xdg_shell.rs`), which requires a live implicit grab on that
-  client's surface. A left press on a title bar button (minimize, maximize, close) holds it
+  client's surface. A left press on a title bar's drag area starts a move, but the second of a
+  double click (`input::TitleBarPress`: the same window's bar, within GTK's 400 ms and 5 px;
+  any other press in between breaks it, `InputState::title_bar_press` being taken at every press)
+  maximizes or restores instead. A left press on a title bar button (minimize, maximize, close) holds it
   with `TitleButtonGrab` (`grabs/button_grab.rs`, `InputState::held_title_button`): the
   button acts on the release only if the pointer is still on it (`Pila::title_button_at`),
   from an idle callback (minimizing moves the pointer's focus, which the grab holds), and

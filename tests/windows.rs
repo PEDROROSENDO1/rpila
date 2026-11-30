@@ -417,6 +417,57 @@ fn leaving_a_title_bar_button_before_release_cancels_it() {
     });
 }
 
+/// A double click on the title bar maximizes the window and another one
+/// restores it, as on other desktops; two clicks too far apart, in place or
+/// in time, are two clicks.
+#[test]
+fn a_double_click_on_the_title_bar_maximizes_and_restores() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, _, _) = rect(&w["geometry"]);
+    let (bar_x, bar_y) = ((x + 20) as f64, (y - BAR / 2) as f64);
+    let maximized = |s: &serde_json::Value| window_in(s, "a").unwrap()["maximized"] == true;
+
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x, bar_y);
+    pila.wait("maximized", |s| {
+        maximized(s) && window_in(s, "a").unwrap()["geometry"]["w"] == 1280
+    });
+    client.wait_configure(a, "maximized configure", |c| c.has(states::MAXIMIZED));
+    // Its bar is at the top of the output now.
+    pila.click_at(bar_x, (BAR / 2) as f64);
+    pila.click_at(bar_x, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        !maximized(s) && rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 400, 300)
+    });
+    client.wait_configure(a, "restored configure", |c| !c.has(states::MAXIMIZED));
+    pila.settle();
+    client.roundtrip();
+
+    // Too far apart.
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x + 40.0, bar_y);
+    pila.stays(
+        "not maximized",
+        std::time::Duration::from_millis(300),
+        |s| !maximized(s),
+    );
+    // Too slow.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    pila.click_at(bar_x, bar_y);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    pila.click_at(bar_x, bar_y);
+    pila.stays(
+        "not maximized",
+        std::time::Duration::from_millis(300),
+        |s| !maximized(s),
+    );
+    // The client never saw any of these clicks.
+    assert!(client.buttons().is_empty());
+}
+
 #[test]
 fn the_title_bar_drags_the_window() {
     let mut pila = TestPila::start();

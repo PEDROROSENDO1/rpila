@@ -329,6 +329,10 @@ pub struct InputState {
     /// The title bar button held down (`grabs::TitleButtonGrab`): it's lit
     /// only while the pointer is on it, and no other one is meanwhile.
     pub held_title_button: Option<(Window, crate::decoration::TitleBarPart)>,
+    /// The last press, if it was a left one on a title bar's drag area: the
+    /// next one makes it a double click if it's soon and close enough
+    /// (`input::TitleBarPress`).
+    pub title_bar_press: Option<crate::input::TitleBarPress>,
     /// The last pointer button press: a client may ask for the window menu
     /// with its serial after the release (`window_menu::recent_press`).
     pub last_press: Option<crate::window_menu::LastPress>,

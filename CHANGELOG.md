@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** Double-clicking a Pila title bar maximizes the window, or restores it, as on other
+  desktops.
 - **Fixed:** The title bar's minimize, maximize and close buttons act when the mouse button
   is let go over them, not as soon as it's pressed: moving off a button before letting go
   does nothing. While held with the pointer on it, a button looks pressed: darker, its icon a

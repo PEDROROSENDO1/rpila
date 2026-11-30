@@ -41,6 +41,32 @@ pub(crate) struct ModalKey {
     pub mods: smithay::input::keyboard::ModifiersState,
 }
 
+/// A left press on a title bar's drag area (`InputState::title_bar_press`).
+pub struct TitleBarPress {
+    window: Window,
+    time: InputTime,
+    location: Point<f64, Logical>,
+}
+
+impl TitleBarPress {
+    /// The longest a double click takes from one press to the next, and how
+    /// far apart they may be, in logical pixels: GTK's defaults.
+    const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+    const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
+
+    /// This press, after `previous`, makes a double click: on the same
+    /// window's title bar, soon enough and close enough.
+    fn doubles(&self, previous: &TitleBarPress) -> bool {
+        // Input times may go back a little (libinput doesn't promise them
+        // monotonic): that's no time at all.
+        let elapsed = self.time.micros().saturating_sub(previous.time.micros());
+        let distance = self.location - previous.location;
+        self.window == previous.window
+            && Duration::from_micros(elapsed) <= Self::DOUBLE_CLICK_TIME
+            && distance.x.hypot(distance.y) <= Self::DOUBLE_CLICK_DISTANCE
+    }
+}
+
 /// See `Pila::motion_watch`.
 #[derive(PartialEq)]
 struct MotionWatch {
@@ -776,12 +802,16 @@ impl Pila {
 
     /// A left click on a title bar or resize border. The window has already
     /// been focused and raised; the client gets no pointer events here.
+    /// A press on a window's decoration. `previous` is the press before it,
+    /// if that was a left one on a title bar's drag area.
     fn on_decoration_press(
         &mut self,
         window: Window,
         decoration: Decoration,
         start_data: PointerGrabStartData<Pila>,
         serial: Serial,
+        time: InputTime,
+        previous: Option<TitleBarPress>,
     ) {
         // A right click on a title bar opens the window menu where it is.
         if start_data.button == BTN_RIGHT && matches!(decoration, Decoration::TitleBar(_)) {
@@ -794,7 +824,21 @@ impl Pila {
             return;
         }
         match decoration {
-            Decoration::TitleBar(TitleBarPart::Drag) => self.begin_move(window, start_data, serial),
+            Decoration::TitleBar(TitleBarPart::Drag) => {
+                let press = TitleBarPress {
+                    window: window.clone(),
+                    time,
+                    location: start_data.location,
+                };
+                // The second press of a double click maximizes or restores,
+                // and starts no drag.
+                if previous.is_some_and(|previous| press.doubles(&previous)) {
+                    self.title_button_clicked(&window, TitleBarPart::Maximize);
+                } else {
+                    self.input.title_bar_press = Some(press);
+                    self.begin_move(window, start_data, serial);
+                }
+            }
             // A button acts on the release, if it's still on it.
             Decoration::TitleBar(part) => self.hold_title_button(window, part, start_data, serial),
             Decoration::Border(edges) => self.begin_resize(window, edges, start_data, serial),
@@ -913,6 +957,11 @@ impl Pila {
                 at: std::time::Instant::now(),
             });
         }
+        // Any press but the next one on a title bar breaks a double click.
+        let previous_title_bar_press = match button_state {
+            ButtonState::Pressed => self.input.title_bar_press.take(),
+            ButtonState::Released => None,
+        };
         // Locking closes Pila's panels; were one left open, clicks on the
         // lock screen still wouldn't reach it.
         // A modal panel takes every press, and its release (the color
@@ -989,7 +1038,14 @@ impl Pila {
                     if let (false, Hit::Decoration(decoration)) =
                         (self.config.mod_key.is_pressed(&mods), &hit)
                     {
-                        self.on_decoration_press(window, *decoration, start_data, serial);
+                        self.on_decoration_press(
+                            window,
+                            *decoration,
+                            start_data,
+                            serial,
+                            time,
+                            previous_title_bar_press,
+                        );
                     } else if self.config.mod_key.is_pressed(&mods) {
                         match button {
                             BTN_LEFT => self.begin_move(window, start_data, serial),
