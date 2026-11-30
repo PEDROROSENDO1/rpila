@@ -16,9 +16,12 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
 - **No distro assumptions:** Code and host-side scripts must work on any Linux distribution,
   without assuming systemd (elogind and seatd are supported), and with configurable install paths.
 - **Checks before submitting:** Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and
-  `cargo test`. CI runs these plus `shellcheck` on scripts, and also runs distro/Nix/MSRV builds
-  and `cargo audit` weekly and whenever dependencies, Nix files, `scripts/install`, or `resources/`
-  change.
+  `cargo test`. Clippy rejects `unwrap` and `expect` outside tests (a panic ends the session): an
+  `expect` that holds an invariant carries `#[expect(clippy::expect_used, reason = "...")]`. CI runs
+  these (the tests with `cargo nextest`, in two halves), `scripts/apps` (real apps driven with real
+  input), the AUR package's build and `shellcheck` on scripts on every push; the fuzz targets and
+  the DRM/KMS backend on vkms every week; and distro/Nix/MSRV builds and `cargo audit` weekly and
+  whenever dependencies, Nix files, `scripts/install`, or `resources/` change.
 - **Testing:** Every new feature needs integration tests (`tests/*.rs` on a headless Pila; add new
   tests to `tests/FEATURES.md`), plus unit tests for pure logic. Visual behavior is checked nested
   (`cargo run`), and DRM/KMS behavior on a TTY (`scripts/tty`). `scripts/check` runs a smoke and

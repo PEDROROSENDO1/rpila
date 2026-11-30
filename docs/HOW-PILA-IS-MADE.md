@@ -122,12 +122,14 @@ what still needs testing: newer NVIDIA cards, non-systemd systems, and multi-GPU
 
 ### CI
 
-Every push runs `cargo fmt`, `clippy -D warnings`, a `--locked` release build, a staged install,
-and `shellcheck`. Weekly, and whenever dependencies change, CI also builds on Debian, Ubuntu, Fedora,
-and Nix, checks the minimum supported Rust version, and runs `cargo audit`. There are `cargo-fuzz`
-targets for the config parser, EDID, gamma ramps, IPC requests, saved app shortcuts and sessions,
-and Wayland protocol streams, plus an experimental workflow running the DRM/KMS backend on the
-kernel's `vkms` virtual display driver.
+Every push runs `cargo fmt`, `clippy -D warnings`, a `--locked` release build, the tests (split in
+two halves on two runners), real apps (foot, kitty, GTK 4, xterm, fcitx5) driven with real input
+by `scripts/apps`, the AUR package's build as its users build it, a staged install, and
+`shellcheck`. Weekly, and whenever dependencies change, CI also builds on Debian, Ubuntu, Fedora,
+and Nix, checks the minimum supported Rust version, and runs `cargo audit`. Also weekly, the
+`cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC requests, saved app shortcuts and
+sessions, and Wayland protocol streams) run for a few minutes each, and the DRM/KMS backend runs on
+the kernel's `vkms` virtual display driver.
 
 ### Documentation
 
@@ -159,7 +161,7 @@ tripped an assertion in Smithay, and values near `i32::MAX` could overflow. Audi
 client-supplied number caught the issue. Invalid regions now fail the capture cleanly and are
 covered by tests. A follow-up pass removed every unchecked `unwrap` and `expect` past startup
 unless backed by an explicit local invariant, since a panic in a compositor brings down the entire
-session.
+session; clippy now rejects new ones, and each one left is marked with the invariant it holds.
 
 ### A missing library caused a panic
 

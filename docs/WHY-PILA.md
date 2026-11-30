@@ -11,7 +11,8 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 ### Windows and workspaces
 - **Decorations and resizing:** Server-side title bars (minimize, maximize, close) and resize
   borders, while respecting client-side decorations for apps that draw their own. Right-clicking a
-  title bar opens a window menu.
+  title bar (or `Alt+space`) opens a window menu; double-clicking it maximizes, middle-clicking it
+  sends the window behind the others, and Escape during a move or resize puts the window back.
 - **Mouse and keyboard management:** `Mod` + drag to move or resize from anywhere in a window;
   maximize, fullscreen, minimize, and show desktop; center, move, and resize from the keyboard;
   keep a window always on top or visible on all workspaces; move windows and focus across monitors.

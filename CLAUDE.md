@@ -64,12 +64,13 @@ timeout 10 cargo run            # nested smoke test; never leave it running
 
 - CI (`.github/workflows/ci.yml`, every push to `main` and every PR) runs `cargo fmt --check`,
   then clippy, a release build and the tests (`cargo nextest`, in two halves on two runners;
-  `cargo test` locally runs the same) with `--locked` (a `Cargo.lock` out of date
-  with `Cargo.toml` fails there, not locally), does a staged install and runs
-  `shellcheck --severity=warning --external-sources` on the scripts (and parses the Python
-  ones): run that after editing one. The other workflows are in `.github/workflows/` (the
-  package ones in the `release` skill); `aur.yml` publishes only once approved: a release's
-  `pkgver` commit by Claude, any other change by the user.
+  `cargo test` locally runs the same) with `--locked` (a `Cargo.lock` out of date with
+  `Cargo.toml` fails there, not locally), does a staged install, builds the AUR package, runs
+  `scripts/apps` and `shellcheck --severity=warning --external-sources` on the scripts (and
+  parses the Python ones): run that after editing one. The other workflows are in
+  `.github/workflows/` (fuzzing and vkms weekly; the package ones in the `release` skill);
+  `aur.yml` publishes only once approved: a release's `pkgver` commit by Claude, any other
+  change by the user.
 - Every feature gets integration tests (`tests/*.rs`; how they work is in `tests/CLAUDE.md`)
   and a new test goes into `tests/FEATURES.md`; only bare-metal paths (`udev/`), real frame
   times (`scripts/check`) and looks stay with the user. `scripts/coverage [--html]` reports line
@@ -106,7 +107,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   maximizes and snaps real apps' windows with real input on a sealed headless Pila and checks
   they follow the pointer and leave no grab; `fcitx5-foot` and `fcitx5-gtk4` type Chinese
   through fcitx5 into a terminal and a GTK text field (`scripts/CLAUDE.md`): after changing
-  grabs, decorations, fill states, input or input methods, and before a release.
+  grabs, decorations, fill states, input or input methods (CI runs it on every push too).
 - Demo video: `scripts/demo-video` records captioned scenes on a sealed headless Pila into
   `pila-demo.mp4`, `pila-demo-short.mp4` (not committed) and the README's animated
   `docs/demo.webp` (`--shots` to check the scenes quickly; `scripts/CLAUDE.md`); show them to

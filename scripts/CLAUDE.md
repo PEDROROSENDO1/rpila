@@ -57,8 +57,8 @@ panic, no client disconnected for a protocol error) and prints PASS/FAIL. Result
 the synthetic test client can't show, since real apps do things it doesn't (GTK 4 asks to leave
 fullscreen as a drag on its own title bar starts; a bug like that is then reproduced in a test,
 with the GTK-like client of `tests/common/client.rs` where it helps). Run it after changing
-grabs, decorations, fill states or input, and before a release; a behavior that only real apps
-show gets a step. Standard-library Python, like the other helpers.
+grabs, decorations, fill states or input; CI runs it on every push too (`ci.yml`'s Real apps job,
+which uploads `pila-apps/` when it fails). A behavior that only real apps show gets a step. Standard-library Python, like the other helpers.
 
 `switcher` drives the window switcher Pila draws (`run_switcher`) with three foot windows
 (`--app-id switch-a` ...), reading it from the state (`switcher_view`): a quick Super+Tab, there

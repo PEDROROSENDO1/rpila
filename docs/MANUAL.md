@@ -233,8 +233,10 @@ workspace. Focusing the window clears the urgent state.
 windows). `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
 be set via window rules.
 
-**Closing windows.** `Mod+Shift+Q`, `Alt+F4` or the close button sends a close request, giving the app a
-chance to prompt about unsaved work.
+**Closing windows.** `Mod+Shift+Q`, `Alt+F4` or the close button sends a close request, giving the
+app a chance to prompt about unsaved work. Like `Alt+Tab`, `Alt+F4` and `Alt+space` (the window
+menu) work whatever `mod` is, and apps don't see them; an app that needs one gets it back with
+`"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
 
 **Session restore.** Apps supporting `xdg-session-management` automatically get their previous
 window positions, sizes, and maximized/fullscreen states back when reopened, even after Pila
