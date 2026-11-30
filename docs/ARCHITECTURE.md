@@ -637,7 +637,10 @@ Key flows and invariants:
   any other press in between breaks it, `InputState::title_bar_press` being taken at every press)
   maximizes or restores instead. A middle press on a title bar lowers the window with its family
   (`Pila::lower_family`, ending in `keep_on_top`), focusing nothing first; if it had the focus,
-  the window now on top takes it. Escape during a move or resize (the keyboard filter, while
+  the window now on top takes it. A move keeps the window's top (its title bar's, if Pila draws
+  one) inside the usable area of the output the pointer is on (`output_area`), so a top bar's
+  exclusive zone never hides the bar the window is grabbed by; past it the pointer goes on alone,
+  and onto another output the window follows. Escape during a move or resize (the keyboard filter, while
   `grabbed_window` is one) sets `InputState::cancel_drag` and sends a motion where the pointer is
   (`Pila::cancel_drag`: a grab only hears the pointer); the grab then puts the window back
   (`MoveSurfaceGrab::origin`: its place, filled or snapped again with what it goes back to; a

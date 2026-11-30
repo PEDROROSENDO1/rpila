@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** Moving a window can no longer leave its title bar under a top bar (or above the
+  monitor's top edge), where the mouse couldn't grab it again: it stops at the bar's edge while
+  the pointer goes on.
 - **Added:** A `window-menu` action opens the focused window's menu from the keyboard, bound to
   `Alt+space` by default as on other desktops, whatever `mod` is.
 - **Added:** `Alt+F4` closes the focused window by default, as on other desktops, whatever `mod`

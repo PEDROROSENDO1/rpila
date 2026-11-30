@@ -1,5 +1,6 @@
 // Based on Smithay's smallvil example (MIT).
 use crate::{
+    decoration,
     snap::{edge_target, Side, SnapTarget},
     state::set_restore_geometry,
     Pila,
@@ -126,8 +127,27 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         }
 
         let delta = event.location - self.start_data.location;
-        let new_location = self.initial_window_location.to_f64() + delta;
-        data.map_window(self.window.clone(), new_location.to_i32_round(), true);
+        let mut new_location: Point<i32, Logical> =
+            (self.initial_window_location.to_f64() + delta).to_i32_round();
+        // Its title bar stays where the pointer can grab it again: not above
+        // the usable area of the output the pointer is on (under a top
+        // bar's exclusive zone, or past the output's top).
+        let usable_top = data
+            .space
+            .output_under(event.location)
+            .next()
+            .cloned()
+            .and_then(|output| data.output_area(&output, true))
+            .map(|area| area.loc.y);
+        if let Some(top) = usable_top {
+            let bar = if decoration::is_ssd(&self.window) {
+                decoration::TITLE_BAR_HEIGHT
+            } else {
+                0
+            };
+            new_location.y = new_location.y.max(top + bar);
+        }
+        data.map_window(self.window.clone(), new_location, true);
         data.keep_transients_above(&self.window);
         data.x11_window_moved(&self.window);
 
