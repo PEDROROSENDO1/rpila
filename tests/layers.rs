@@ -663,3 +663,30 @@ fn an_on_demand_layer_gets_the_keyboard_when_it_maps() {
     client.flush();
     pila.wait("the window has it back", |s| s["keyboard_focus"] == "a");
 }
+
+/// A window whose title bar a rule hides (`title-bar = false`) stops at the
+/// top bar's edge itself: no room is kept above it for a bar it doesn't have.
+#[test]
+fn a_moved_window_without_a_title_bar_stops_at_a_top_bar() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"a\"\ntitle-bar = false\n");
+    let client = pila.client();
+    client.layer_surface("bar", &top_bar(40), BLUE);
+    pila.wait("the usable area", |s| {
+        rect(&s["outputs"][0]["usable"]).1 == 40
+    });
+    client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, _, _) = rect(&w["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    // Up past the bar (short of the top edge, which would maximize).
+    pila.move_to((x + 100) as f64, 20.0);
+    pila.wait("stopped at the bar's edge", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, 40, 400, 300)
+    });
+    pila.release("left");
+    pila.key_release("Super");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+}

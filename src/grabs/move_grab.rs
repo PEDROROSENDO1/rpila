@@ -148,11 +148,8 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
             .and_then(|output| data.output_area(&output, true))
             .map(|area| area.loc.y);
         if let Some(top) = usable_top {
-            let bar = if decoration::is_ssd(&self.window) {
-                decoration::TITLE_BAR_HEIGHT
-            } else {
-                0
-            };
+            // The bar it's laid out with (none if a rule hides it).
+            let bar = decoration::layout_offset(&self.window, false);
             new_location.y = new_location.y.max(top + bar);
         }
         data.map_window(self.window.clone(), new_location, true);
