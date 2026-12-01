@@ -1712,7 +1712,7 @@ Key flows and invariants:
   after the panel closes so the prompt isn't captured; Deny (`Esc`) rejects and records
   `CapturePermissions::client_denials` for that connection. Locking cancels prompts
   (`cancel_capture_permissions`) and denies pending asks. Live reload
-  (`permissions_config_changed`) re-evaluates prompts and stop newly disallowed sessions
+  (`permissions_config_changed`) re-evaluates prompts and stops newly disallowed sessions
   (`stop_denied_captures`; enabling `enforce` mid-capture resolves executables via
   `Pila::read_client_executable` first).
 - **Capture indicator** (`capture_indicator.rs`): Tracks all active captures—portal casts

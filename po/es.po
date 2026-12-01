@@ -186,7 +186,7 @@ msgstr "Minimizar"
 
 #: src/shortcuts_view.rs
 msgid "Mouse"
-msgstr "Ratón"
+msgstr "Mouse"
 
 #: src/shortcuts_view.rs
 msgid "Move a window"

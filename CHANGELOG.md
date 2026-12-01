@@ -6,6 +6,7 @@
   whose display controller and GPU are separate cards, Pila picks the card with connectors again
   (0.10.0 picked the GPU, which drives no screen, leaving every monitor off). Cards are also
   weighed in the order of their numbers.
+- **Changed:** The Spanish translation says "Mouse" rather than "Ratón".
 
 ## 0.10.0 (2026-11-30)
 

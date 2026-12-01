@@ -47,7 +47,7 @@ fn pilas_text_is_in_the_locales_language() {
     );
     assert_eq!(
         view["sections"],
-        serde_json::json!(["Ventanas", "Espacios de trabajo", "Ratón", "Pila"]),
+        serde_json::json!(["Ventanas", "Espacios de trabajo", "Mouse", "Pila"]),
         "{view}"
     );
 }
