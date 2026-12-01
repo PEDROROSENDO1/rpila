@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** With `render-gpu = "auto"` on a system with no boot GPU, such as a system on a chip
+  whose display controller and GPU are separate cards, Pila picks the card with connectors again
+  (0.10.0 picked the GPU, which drives no screen, leaving every monitor off). Cards are also
+  weighed in the order of their numbers.
+
 ## 0.10.0 (2026-11-30)
 
 - **Added:** Tabs dragged out of a window become windows of their own that follow the pointer

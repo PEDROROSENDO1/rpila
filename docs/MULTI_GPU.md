@@ -80,7 +80,8 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
 1. **`GpuManager` with a single GPU (done):** `udev/` creates a
    `GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>` holding the primary GPU and borrows its
    renderer through `RendererRef`. The primary GPU is the one `render-gpu` names, else the boot
-   GPU if it can render (has a render node), else the first card that can (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
+   GPU if it can render (has a render node), else the first card that can; with no boot GPU (a
+   system on a chip), the first card with connectors (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
    verified with `scripts/check` on a TTY and `vkms.yml`.
 2. **Secondary GPUs (done, behind `other-gpus = true`):**
    - Each GPU's DRM device and connector scanner live in a `GpuDevice` inside `UdevData::devices`,
@@ -157,4 +158,6 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
   (`simpledrm` on its VGA device, `card0`) was unbound for the run: Smithay's `primary_gpu` takes
   the boot VGA device's card even when it can't render. Pila now chooses for itself
   (`udev/primary.rs`): the boot GPU only if it has a render node, else the first card that has
-  one, or the one `render-gpu` names.
+  one, or the one `render-gpu` names. With no boot GPU, the first card with connectors goes
+  first: a system on a chip's GPU (panfrost, etnaviv) is a card with no connectors, and its
+  display controller one with no render node.

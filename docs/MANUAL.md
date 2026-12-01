@@ -381,8 +381,9 @@ which GPUs and outputs are active. Test reports on multi-GPU setups are very wel
 
 **Which GPU renders.** With `render-gpu = "auto"` (the default), Pila renders on the GPU the
 firmware booted with, passing over a boot display that can't render (such as `simpledrm` while
-the GPU's driver hasn't taken over), else on the first GPU that can; the log's `using GPU` line
-says which and why. To render on another one, such as a laptop's discrete GPU, name its device,
+the GPU's driver hasn't taken over), else on the first GPU that can. With no boot GPU, as on a
+system on a chip, it uses the first card with connectors, which the GPU renders for. The log's
+`using GPU` line says which and why. To render on another one, such as a laptop's discrete GPU, name its device,
 preferably by its stable path from `ls -l /dev/dri/by-path`:
 `render-gpu = "/dev/dri/by-path/pci-0000:01:00.0-card"`. It takes effect at the next start.
 

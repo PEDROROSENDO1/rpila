@@ -317,7 +317,9 @@ Key flows and invariants:
 
   - *GPUs and multi-GPU:* Pila renders on the seat's primary GPU, chosen at startup by
     `primary.rs` (`render-gpu`'s card, else the boot GPU if it has a render node, else the first
-    card that has one: a boot display that can't render, such as simpledrm, is passed over),
+    card that has one: a boot display that can't render, such as simpledrm, is passed over; with
+    no boot GPU, as on a system on a chip, the first card with connectors, which a render-only GPU
+    draws for through Mesa's kmsro),
     owned by `UdevData::gpus`
     (`GpuManager`) and lent per use via `primary_renderer` (outside the backend, `Backend::renderer`
     returns `Option<RendererRef>`). When `other-gpus = true` (`secondary.rs`, `docs/MULTI_GPU.md`;
