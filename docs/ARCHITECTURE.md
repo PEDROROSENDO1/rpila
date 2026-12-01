@@ -174,6 +174,26 @@ Key flows and invariants:
   callbacks with the cursor (`frame::other_trees`), redrawn as the pointer moves, and dropped
   by `DndGrabHandler::dropped`/`cancelled`. Smithay never sends the source
   `wl_data_source.target`.
+- **Windows carried by a drag** (`toplevel_drag.rs`, xdg-toplevel-drag-v1, Pila's own on the
+  `wayland-protocols` bindings): a client makes a drag object for a data source and attaches
+  one of its toplevels with the pointer's offset on it (a browser's tab dragged out as a new
+  window, or a whole window dragged by its only tab). `dnd_requested` starts it
+  (`toplevel_drag_started`, the `Source` downcast to its `WlDataSource`); a window mapped then
+  is picked up (`pick_up`: out of a fill state or snap with `restore_for_drag`, raised, ending
+  in `keep_on_top`), and one attached before its first commit is placed under the pointer by
+  `place_new_window` (`toplevel_drag_place`, no open animation). Each pointer motion moves it
+  after the grab's (`toplevel_drag_motion`, `move_window`: in place in the stack), its title bar
+  kept reachable as a move keeps it (`reachable_location`, shared with the move grab), and
+  `end_dnd` leaves it where it is (`toplevel_drag_ended`), with no snapping. Always under the
+  pointer, it's never the drop target: `window_under` passes over it while the drag lasts (the
+  one place `Pila::under` and the scene's order differ). Its `Window` is kept once mapped: one
+  taken off the `Space` (unmapped, minimized) is detached at the next motion, and its next
+  mapping is a new `Window` the drag doesn't place. `grabbed_window` counts it (it comes along
+  to another workspace, isn't sent away, and IPC settles it as a move), but Escape is the
+  app's (`pointer_grab_window`, Pila's own move or resize only). Errors: a second drag object
+  for one source, another toplevel attached while one still is (the same one again only
+  changes the offset), destroyed during its drag. The offset is clamped to `MAX_EXTENT`. Not
+  `is_privileged` (a client moves only its own windows); pointer drags only (no touch).
 - **Backends** (`backend.rs`): `Pila::backend` is a `Backend` enum, `Winit` (nested,
   `winit.rs`), `Udev` (DRM/KMS + libinput + libseat on a TTY, `udev/`) or `Headless`
   (tests, `headless.rs`), chosen by `--backend` or by whether `WAYLAND_DISPLAY`/`DISPLAY`

@@ -74,6 +74,7 @@ const PUBLIC: &[&str] = &[
     "wp_commit_timing_manager_v1",
     "wp_fifo_manager_v1",
     "xdg_session_manager_v1",
+    "xdg_toplevel_drag_manager_v1",
     "xdg_toplevel_tag_manager_v1",
     "xdg_wm_dialog_v1",
     "zwp_text_input_manager_v3",

@@ -219,6 +219,7 @@ added.
 
 Beyond the basics, supported protocols include `xdg-session-management`, `ext-background-effect`,
 `ext-workspace`, `ext-image-copy-capture`, `ext-data-control`, `xdg-dialog`, `xdg-toplevel-tag`,
+`xdg-toplevel-drag`,
 `xdg-system-bell`, `wp-fifo`, `wp-commit-timing`, `wp-alpha-modifier`, `wp-pointer-warp`,
 `wp-tearing-control`, `xwayland-keyboard-grab`, `linux-drm-syncobj`, `wp-security-context`,
 `cursor-shape`, `pointer-constraints`, `relative-pointer`, `idle-notify`, `idle-inhibit`, and

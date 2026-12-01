@@ -90,6 +90,33 @@ impl MoveSurfaceGrab {
     }
 }
 
+impl Pila {
+    /// `location` for `window` moved with the pointer at `pointer`, its
+    /// title bar kept where the pointer can grab it again: not above the
+    /// usable area of the output the pointer is on (under a top bar's
+    /// exclusive zone, or past the output's top).
+    pub(crate) fn reachable_location(
+        &self,
+        window: &Window,
+        pointer: Point<f64, Logical>,
+        mut location: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let usable_top = self
+            .space
+            .output_under(pointer)
+            .next()
+            .cloned()
+            .and_then(|output| self.output_area(&output, true))
+            .map(|area| area.loc.y);
+        if let Some(top) = usable_top {
+            // The bar it's laid out with (none if a rule hides it).
+            let bar = decoration::layout_offset(window, false);
+            location.y = location.y.max(top + bar);
+        }
+        location
+    }
+}
+
 /// How far the pointer moves before a drag restores a filled or snapped
 /// window, in logical pixels: less is a click.
 const RESTORE_DISTANCE: f64 = 8.0;
@@ -135,23 +162,11 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         }
 
         let delta = event.location - self.start_data.location;
-        let mut new_location: Point<i32, Logical> =
-            (self.initial_window_location.to_f64() + delta).to_i32_round();
-        // Its title bar stays where the pointer can grab it again: not above
-        // the usable area of the output the pointer is on (under a top
-        // bar's exclusive zone, or past the output's top).
-        let usable_top = data
-            .space
-            .output_under(event.location)
-            .next()
-            .cloned()
-            .and_then(|output| data.output_area(&output, true))
-            .map(|area| area.loc.y);
-        if let Some(top) = usable_top {
-            // The bar it's laid out with (none if a rule hides it).
-            let bar = decoration::layout_offset(&self.window, false);
-            new_location.y = new_location.y.max(top + bar);
-        }
+        let new_location = data.reachable_location(
+            &self.window,
+            event.location,
+            (self.initial_window_location.to_f64() + delta).to_i32_round(),
+        );
         data.map_window(self.window.clone(), new_location, true);
         data.keep_transients_above(&self.window);
         data.x11_window_moved(&self.window);

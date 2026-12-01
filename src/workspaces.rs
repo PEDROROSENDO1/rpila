@@ -188,8 +188,16 @@ impl Pila {
         }
     }
 
-    /// The window pila is moving or resizing with the pointer, if any.
+    /// The window the pointer holds, if any: one Pila is moving or resizing,
+    /// or one an app's drag carries (`toplevel_drag.rs`).
     pub(crate) fn grabbed_window(&self) -> Option<Window> {
+        self.pointer_grab_window()
+            .or_else(|| self.toplevel_drags.dragged().cloned())
+    }
+
+    /// The window Pila's own grab moves or resizes (not an app's drag,
+    /// whose Escape is the app's).
+    pub(crate) fn pointer_grab_window(&self) -> Option<Window> {
         self.seat.get_pointer()?.with_grab(|_, grab| {
             if let Some(grab) = grab.downcast_ref::<MoveSurfaceGrab>() {
                 Some(grab.window.clone())

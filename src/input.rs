@@ -328,7 +328,7 @@ impl Pila {
                 if key_state == KeyState::Pressed
                     && !state.is_locked()
                     && handle.modified_sym() == Keysym::Escape
-                    && state.grabbed_window().is_some()
+                    && state.pointer_grab_window().is_some()
                 {
                     state.input.suppressed_keys.insert(keycode);
                     cancel_drag = true;
@@ -749,6 +749,7 @@ impl Pila {
             },
         );
         pointer.frame(self);
+        self.toplevel_drag_motion(location);
         self.shake_cursor_motion(location);
         self.overview_pointer_moved(location);
         self.color_pick_moved();

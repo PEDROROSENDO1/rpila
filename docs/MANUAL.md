@@ -147,6 +147,10 @@ title bar (Pila's or an app's own), or pressing `Alt+space`, opens the window me
 maximize, always on top, all workspaces, close); navigate it with Up/Down/Enter and close it with
 Escape or by clicking outside.
 
+**Tabs dragged out.** In apps that use the `xdg-toplevel-drag` protocol (such as browsers), a tab
+dragged out of its window becomes a window of its own that follows the pointer, and drops back
+into a window under it; a window dragged by its only tab moves the same way.
+
 **Snapping.** Drag a window to the left or right screen edge to snap it to that half, near a corner
 to snap it to a quarter, or to the top edge to maximize it. A translucent preview highlights the
 target area before you release the button.

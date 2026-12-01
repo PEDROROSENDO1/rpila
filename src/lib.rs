@@ -97,6 +97,7 @@ pub mod tearing;
 pub mod test_control;
 pub mod text;
 pub mod tool_configs;
+pub mod toplevel_drag;
 pub mod toplevel_management;
 pub mod transients;
 pub mod tray;

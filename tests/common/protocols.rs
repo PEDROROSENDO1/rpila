@@ -1315,6 +1315,10 @@ pub fn read_pixel(file: &std::fs::File, width: i32, x: i32, y: i32) -> [u8; 3] {
 // --- xdg-session-management -----------------------------------------------------
 
 logged!(XdgSessionManagerV1, XdgSessionV1);
+logged!(
+    wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1,
+    wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_v1::XdgToplevelDragV1,
+);
 logged!(WlSeat);
 
 /// A keyboard of a seat bound apart (`Client::keyboard_at_seat_version`):

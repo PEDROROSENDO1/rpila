@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Added:** Tabs dragged out of a window become windows of their own that follow the pointer
+  until the drop, and a window dragged by its tab moves with it, in apps that use the
+  `xdg-toplevel-drag` protocol (such as browsers).
 - **Removed (breaking):** `pila msg capture-permissions` and `pila msg forget-capture-permission`,
   and with them the `capture_permissions` answer; the IPC `protocol` is now `2`. An Allow in the
   capture prompt still lasts until you log out. **Migration:** to take one back sooner, or to

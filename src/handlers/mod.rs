@@ -14,7 +14,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::{
-        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        protocol::{wl_data_source::WlDataSource, wl_output::WlOutput, wl_surface::WlSurface},
         Resource,
     },
     utils::{Logical, Point, Serial},
@@ -217,6 +217,10 @@ impl WaylandDndGrabHandler for Pila {
             offset: (0, 0).into(),
         });
         self.queue_redraw();
+        // An app's window attached to it is carried along (`toplevel_drag.rs`).
+        if let Some(source) = (&source as &dyn std::any::Any).downcast_ref::<WlDataSource>() {
+            self.toplevel_drag_started(source);
+        }
         let dh = self.display_handle.clone();
         match type_ {
             GrabType::Pointer => {
@@ -260,8 +264,9 @@ impl DndGrabHandler for Pila {
 }
 
 impl Pila {
-    /// A drag ended: its icon goes.
+    /// A drag ended: its icon goes, and a window it carried stays where it is.
     fn end_dnd(&mut self) {
+        self.toplevel_drag_ended();
         if self.dnd_icon.take().is_some() {
             self.queue_redraw();
         }

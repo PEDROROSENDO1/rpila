@@ -209,6 +209,8 @@ pub struct Pila {
     pub ext_workspaces: crate::ext_workspace::ExtWorkspaces,
     /// Saved window states of clients' sessions (`session_management.rs`).
     pub session_management: crate::session_management::SessionManagement,
+    /// Windows carried by apps' drags (`toplevel_drag.rs`).
+    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
     /// Blurred backdrops of layer surfaces and windows (`blur.rs`).
     pub blur: crate::blur::BlurCache,
     /// What's known and set about outputs beyond the `Space`: monitors,
@@ -546,6 +548,7 @@ impl Pila {
         crate::toplevel_management::init_global(&dh);
         crate::ext_workspace::init_global(&dh);
         crate::session_management::init_global(&dh);
+        crate::toplevel_drag::init_global(&dh);
         crate::gamma_control::init_global(&dh);
         crate::output_power::init_global(&dh);
         crate::output_management::init_global(&dh);
@@ -660,6 +663,7 @@ impl Pila {
             workspaces: Default::default(),
             ext_workspaces: Default::default(),
             session_management: Default::default(),
+            toplevel_drags: Default::default(),
             blur: Default::default(),
             animations: Default::default(),
             workspace_slide: None,
@@ -899,8 +903,14 @@ impl Pila {
     /// front to back as it's drawn: client surfaces (incl. popups), title bar,
     /// resize border.
     /// Ignores layer surfaces; use `under` for anything input-related.
+    /// Passes over the window an app's drag carries (`toplevel_drag.rs`):
+    /// always under the pointer, it's never the drop target.
     fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, Hit)> {
+        let dragged = self.toplevel_drags.dragged();
         self.space.elements().rev().find_map(|window| {
+            if Some(window) == dragged {
+                return None;
+            }
             let loc = self.space.element_location(window)?;
             let render_loc = loc - window.geometry().loc;
             if let Some((surface, origin)) =
@@ -1512,7 +1522,14 @@ impl Pila {
 
         // Room for the title bar above the window, if pila draws one.
         let bar = decoration::layout_offset(&window, fullscreen);
-        let location = if fullscreen {
+        // Attached to an app's drag: under the pointer (a tab dragged out).
+        let dragged = (!maximized && !fullscreen)
+            .then(|| self.toplevel_drag_place(&window))
+            .flatten();
+        let location = if let Some(location) = dragged {
+            debug!(?location, "placed by a toplevel drag");
+            location
+        } else if fullscreen {
             output_geo.loc + Point::from((0, bar))
         } else if maximized {
             crate::snap::gapped(output_geo, self.config.gaps).loc + Point::from((0, bar))
@@ -1588,7 +1605,10 @@ impl Pila {
             self.refresh_pointer_focus();
             return;
         }
-        self.animate_open(&window);
+        // One carried by a drag follows the pointer at once.
+        if dragged.is_none() {
+            self.animate_open(&window);
+        }
         if !focused {
             // On top, but the keyboard and the active window stay as they
             // were.
