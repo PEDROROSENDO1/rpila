@@ -416,6 +416,15 @@ pub fn take_missing() -> Vec<(String, u8, bool)> {
     asked
 }
 
+/// `texts` from `take_missing` whose measurement didn't start (no thread):
+/// no longer on their way, the next layout that needs one asks again.
+pub fn give_back(texts: &[(String, u8, bool)]) {
+    MISSING
+        .locked()
+        .on_their_way
+        .retain(|key| !texts.contains(key));
+}
+
 /// A number for a new measurement: `set_widths` keeps only the latest's.
 pub fn next_measure() -> u64 {
     MEASURE.fetch_add(1, Ordering::Relaxed) + 1
@@ -531,6 +540,28 @@ pub(crate) fn fits(text: &str, style: Style, max_width: i32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Texts taken to be measured are asked for once; if their measurement
+    /// never started (no thread), given back, the next layout asks again.
+    /// (The globals are shared with other tests' layouts: only this text's
+    /// entries are looked at.)
+    #[test]
+    fn texts_whose_measurement_never_started_are_asked_for_again() {
+        let text = "\u{1}a text only this test measures";
+        let key = (text.to_string(), 14, false);
+        let mut widths = Widths::new();
+        widths.entry((14, true)).or_default().insert("x".into(), 1);
+        assert!(set_widths(next_measure(), widths));
+        let taken = |key: &(String, u8, bool)| take_missing().contains(key);
+
+        assert_eq!(width(text, 14, false), None);
+        assert!(taken(&key), "asked for");
+        width(text, 14, false);
+        assert!(!taken(&key), "on its way: not asked twice");
+        give_back(std::slice::from_ref(&key));
+        width(text, 14, false);
+        assert!(taken(&key), "given back: asked again");
+    }
 
     #[test]
     fn no_fonts_means_no_title_text_rather_than_a_panic() {

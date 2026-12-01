@@ -857,7 +857,8 @@ Key flows and invariants:
   into a table `text::width` reads (empty in English: nothing measured, nothing
   grows); a text a layout asks for that isn't there (an app's or program's name
   in a title) is asked for by `text::width` and measured from the next
-  `Pila::draw_panel_text` (`measure_missing_texts`); each result redraws and
+  `Pila::draw_panel_text` (`measure_missing_texts`; if its thread can't start,
+  `text::give_back` lets the next draw ask again); each result redraws and
   draws the panels' text again. Layouts stay pure functions of what they're
   given: the dialogs and the share picker take a `grow` that `panel::fit`
   finds from their items (`panel::overflow`: the widest line across the panel,

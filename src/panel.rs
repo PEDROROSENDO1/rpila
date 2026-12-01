@@ -809,9 +809,10 @@ impl crate::Pila {
             return;
         }
         let measure = crate::text::current_measure();
-        self.off_loop(
+        let job = texts.clone();
+        let started = self.off_loop(
             "pila-measure",
-            move || crate::text::measure(&texts),
+            move || crate::text::measure(&job),
             move |state, widths| {
                 if crate::text::add_widths(measure, widths) {
                     state.queue_redraw();
@@ -819,6 +820,11 @@ impl crate::Pila {
                 }
             },
         );
+        // Not on their way after all: the next draw of a panel asks again
+        // (as `draw_panel_text` does for its text).
+        if !started {
+            crate::text::give_back(&texts);
+        }
     }
 
     /// The fonts are in: the panels shown that drew no text without them
