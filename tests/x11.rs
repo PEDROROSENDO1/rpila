@@ -539,8 +539,14 @@ fn xwayland_comes_back_after_a_crash() {
     pila.wait("its windows gone", |s| {
         x11_window(s, "old").is_none() && s["xwayland_running"] == false
     });
+    // Gone: its connection closes as it starts exiting, so the process may
+    // take a moment more under load.
+    let started = std::time::Instant::now();
+    while find_xwayland(&pila).is_some() {
+        assert!(started.elapsed() < TIMEOUT, "the killed Xwayland stays");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Started again by the next X11 app, on the same display.
-    assert_eq!(find_xwayland(&pila), None);
     let x11 = X11::connect(&mut pila).unwrap();
     x11.window("new", (200, 200), 0xff0000);
     pila.wait("a window on the new one", |s| {
