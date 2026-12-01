@@ -179,9 +179,9 @@ Key flows and invariants:
   one of its toplevels with the pointer's offset on it (a browser's tab dragged out as a new
   window, or a whole window dragged by its only tab). `dnd_requested` starts it
   (`toplevel_drag_started`, the `Source` downcast to its `WlDataSource`); a window mapped then
-  is picked up (`pick_up`: out of a fill state or snap with `restore_for_drag`, raised, ending
-  in `keep_on_top`), and one attached before its first commit is placed under the pointer by
-  `place_new_window` (`toplevel_drag_place`, no open animation). Each pointer motion moves it
+  is picked up (`pick_up`: out of a fill state or snap with `restore_for_drag`, raised with its
+  dialogs above it by `keep_transients_above`, which ends in `keep_on_top`), and one attached
+  before its first commit is placed under the pointer by `place_new_window` (`toplevel_drag_place`, no open animation). Each pointer motion moves it
   after the grab's (`toplevel_drag_motion`, `move_window`: in place in the stack), its title bar
   kept reachable as a move keeps it (`reachable_location`, shared with the move grab), and
   `end_dnd` leaves it where it is (`toplevel_drag_ended`), with no snapping. Always under the

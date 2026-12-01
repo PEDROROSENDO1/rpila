@@ -96,6 +96,36 @@ fn a_window_attached_to_a_drag_follows_the_pointer_and_stays_where_dropped() {
     );
 }
 
+/// A window picked up by a drag of its only tab is raised with its dialogs
+/// still above it, as a click or a move keeps them.
+#[test]
+fn a_window_picked_up_by_a_drag_keeps_its_dialogs_above_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("app").size(400, 300).create();
+    let state = pila.wait_focus("app");
+    let (x, y, ..) = rect(&window_in(&state, "app").unwrap()["geometry"]);
+    let parent = client.toplevel(window);
+    client
+        .window("dialog")
+        .size(100, 80)
+        .before_commit(|t| t.set_parent(Some(&parent)))
+        .create();
+    pila.wait_focus("dialog");
+    pila.settle();
+    client.roundtrip();
+    // The tab, in the window's corner, away from the dialog.
+    let drag = press_and_prepare(&mut pila, &client, x as f64 + 10.0, y as f64 + 10.0);
+    assert_eq!(stacking(&pila.state()), ["app", "dialog"]);
+    drag.drag.attach(&client.toplevel(window), 10, 10);
+    start(&client, &drag, window);
+    pila.move_to(x as f64 + 110.0, y as f64 + 60.0);
+    wait_at(&mut pila, "app", x + 100, y + 50);
+    assert_eq!(stacking(&pila.state()), ["app", "dialog"]);
+    pila.release("left");
+    client.wait_logged("drag", "Cancelled");
+}
+
 /// IPC events keep a carried window where it was, as for a move, and say
 /// where it went once, at the drop (docs/IPC.md).
 #[test]

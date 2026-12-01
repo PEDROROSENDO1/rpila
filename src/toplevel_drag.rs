@@ -154,7 +154,7 @@ impl Pila {
     }
 
     /// A mapped window is picked up by a drag: out of a fill state or a
-    /// snap, raised, under the pointer.
+    /// snap, raised with its dialogs above it, under the pointer.
     fn pick_up(&mut self, window: &Window) {
         if self.is_locked() || self.space.element_location(window).is_none() {
             return;
@@ -162,7 +162,8 @@ impl Pila {
         let pointer = self.pointer_location();
         self.restore_for_drag(window, pointer, pointer);
         self.raise_window(window);
-        self.keep_on_top();
+        // Ends in `keep_on_top`.
+        self.keep_transients_above(window);
         self.toplevel_drag_motion(pointer);
     }
 

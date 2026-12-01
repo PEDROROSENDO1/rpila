@@ -7,6 +7,7 @@
   (0.10.0 picked the GPU, which drives no screen, leaving every monitor off). Cards are also
   weighed in the order of their numbers.
 - **Changed:** The Spanish translation says "Mouse" rather than "Ratón".
+- **Fixed:** A window dragged by its only tab (`xdg-toplevel-drag`) keeps its dialogs above it.
 
 ## 0.10.0 (2026-11-30)
 
