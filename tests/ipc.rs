@@ -119,7 +119,7 @@ fn windows_are_listed_wherever_they_are() {
     let (x, y, w, h) = rect(&real["geometry"]);
 
     let answer = query(&pila, &["windows"]);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     assert_eq!(answer["windows"].as_array().unwrap().len(), 3);
     let shown = named(&answer, "shown");
     assert_eq!(shown["title"], "A title");
@@ -194,7 +194,7 @@ fn focused_says_which_window_or_none() {
 fn version_says_pilas() {
     let pila = TestPila::start();
     let answer = query(&pila, &["version"]);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     assert!(answer["version"]
         .as_str()
         .unwrap()
@@ -759,7 +759,7 @@ fn a_subscriber_gets_the_state_then_each_change() {
     let pila = TestPila::start();
     let (mut events, answer) = Subscription::new(&pila, None);
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     // First, each kind as it is.
     let first: Vec<Value> = (0..3).map(|_| events.line().unwrap()).collect();
     let kinds: Vec<&str> = first.iter().map(|e| e["event"].as_str().unwrap()).collect();

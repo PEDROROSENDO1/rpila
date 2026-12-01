@@ -35,11 +35,6 @@ Requests:
                       get again without asking
   forget-screen-share <id>|all
                       Forget one, by its id in `screen-shares`, or all
-  capture-permissions Programs allowed in the prompt to capture the screen
-                      directly (wlr-screencopy, ext-image-copy-capture),
-                      until you log out
-  forget-capture-permission <id>|all
-                      Forget one, by its id in `capture-permissions`, or all
   idle-inhibitors     The apps keeping the screen on now: over D-Bus
                       (org.freedesktop.ScreenSaver), or a visible window's
                       or layer surface's Wayland idle inhibitor
@@ -83,22 +78,12 @@ fn request(args: &[String]) -> Result<Value, String> {
         _ => Err(format!("{name} takes one window id")),
     };
     match name.as_str() {
-        "windows"
-        | "outputs"
-        | "workspaces"
-        | "keyboard"
-        | "colors"
-        | "switch"
-        | "focused"
-        | "version"
-        | "screen-shares"
-        | "capture-permissions"
-        | "idle-inhibitors"
-        | "captures" => match rest {
+        "windows" | "outputs" | "workspaces" | "keyboard" | "colors" | "switch" | "focused"
+        | "version" | "screen-shares" | "idle-inhibitors" | "captures" => match rest {
             [] => Ok(json!({ "request": name })),
             _ => Err(format!("{name} takes no arguments")),
         },
-        "forget-screen-share" | "forget-capture-permission" => match rest {
+        "forget-screen-share" => match rest {
             [all] if all == "all" => Ok(json!({ "request": name, "all": true })),
             [id] => Ok(json!({ "request": name, "id": id })),
             _ => Err(format!("{name} takes one id, or all")),
@@ -391,7 +376,7 @@ fn text_of(name: &str, answer: &Value) -> Vec<String> {
             shares if shares.is_empty() => vec!["no screen share remembered".to_string()],
             shares => shares.iter().map(screen_share_line).collect(),
         },
-        "forget-screen-share" | "forget-capture-permission" if answer["forgotten"].is_u64() => {
+        "forget-screen-share" if answer["forgotten"].is_u64() => {
             vec![format!("forgot {}", answer["forgotten"])]
         }
         "captures" => {
@@ -428,13 +413,6 @@ fn text_of(name: &str, answer: &Value) -> Vec<String> {
                     }
                     _ => format!("{}  {}", plain(&i["source"]), plain(&i["app"])),
                 })
-                .collect(),
-        },
-        "capture-permissions" => match list("capture_permissions") {
-            grants if grants.is_empty() => vec!["no capture permission allowed".to_string()],
-            grants => grants
-                .iter()
-                .map(|g| format!("{}  {}", plain(&g["id"]), plain(&g["executable"])))
                 .collect(),
         },
         _ => Vec::new(),

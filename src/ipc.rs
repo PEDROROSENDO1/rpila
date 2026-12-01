@@ -51,7 +51,7 @@ use crate::{
 };
 
 /// Raised when a field is removed or changes meaning; adding one doesn't.
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 /// The longest request. Longer means a client that's wrong.
 const MAX_REQUEST: usize = 64 * 1024;
 /// How much a client may leave unread before it's disconnected.
@@ -334,10 +334,6 @@ pub enum Request {
     ScreenShares,
     /// Forget one, by its id, or all of them (`None`).
     ForgetScreenShare(Option<String>),
-    /// The direct Wayland screen capture permissions (`permissions.rs`).
-    CapturePermissions,
-    /// Forget one capture permission, by its id, or all of them (`None`).
-    ForgetCapturePermission(Option<String>),
     /// What keeps the screen on now (`idle.rs`).
     IdleInhibitors,
     /// What's capturing the screen now (`capture_indicator.rs`).
@@ -384,13 +380,8 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
             Some(Value::Bool(true)) => None,
             _ => Some(string_field(&request, "id")?.to_string()),
         }),
-        "capture-permissions" => Request::CapturePermissions,
         "idle-inhibitors" => Request::IdleInhibitors,
         "captures" => Request::Captures,
-        "forget-capture-permission" => Request::ForgetCapturePermission(match request.get("all") {
-            Some(Value::Bool(true)) => None,
-            _ => Some(string_field(&request, "id")?.to_string()),
-        }),
         other => return Err(format!("unknown request {other:?}")),
     })
 }
@@ -463,18 +454,6 @@ fn handle(
         },
         Request::ForgetScreenShare(None) => {
             Ok(json!({ "forgotten": state.forget_screen_grants() }))
-        }
-        Request::CapturePermissions => Ok(json!({
-            "protocol": PROTOCOL,
-            "capture_permissions": state.ipc_capture_permissions(),
-        })),
-        // Forgetting takes access away: allowed while locked too.
-        Request::ForgetCapturePermission(Some(id)) => match state.forget_capture_permission(&id) {
-            true => Ok(json!({})),
-            false => Err(format!("no capture permission allowed as {id:?}")),
-        },
-        Request::ForgetCapturePermission(None) => {
-            Ok(json!({ "forgotten": state.forget_capture_permissions() }))
         }
         Request::IdleInhibitors => Ok(json!({
             "protocol": PROTOCOL,

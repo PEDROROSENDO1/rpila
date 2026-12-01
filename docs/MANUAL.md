@@ -801,10 +801,10 @@ access = "allow"
   - Keys from virtual keyboards (`wtype`, on-screen keyboards) are ignored by all Pila prompts so a
     program cannot approve its own capture; answer using a physical keyboard or pointer.
   - While the screen is locked, programs that would prompt are automatically denied.
-- **Managing active grants:** List prompt-granted permissions with `pila msg capture-permissions`,
-  and revoke one with `pila msg forget-capture-permission <id>` (or `all`), which also stops any
-  active captures from that program. Enabling `enforce = true` while captures are already running
-  immediately stops any capture that isn't permitted by a rule or grant. Portal screen sharing and
+- **Changing your mind:** An Allow lasts until you log out. To take it back sooner, or to refuse a
+  program every time, add a `"deny"` rule for it: a saved config takes effect at once, stopping its
+  captures. Enabling `enforce = true` while captures are already running immediately stops any
+  capture that isn't permitted by a rule or grant. Portal screen sharing and
   screenshots are unaffected and always use Pila's picker.
 
 *Security note:* Because Pila checks the client's executable path (`/proc/<pid>/exe`), this feature
@@ -1080,8 +1080,6 @@ pila msg minimize <id>                    # minimize a window (focus restores it
 pila msg switch                           # inspect active Mod+Tab switcher state
 pila msg screen-shares                    # list remembered app screen shares
 pila msg forget-screen-share <id>         # revoke one remembered share (or `all`)
-pila msg capture-permissions              # list direct screen-capture permissions
-pila msg forget-capture-permission <id>   # revoke one capture permission (or `all`)
 pila msg captures                         # list active screen captures and the most recent one
 pila msg idle-inhibitors                  # list apps currently keeping the screen awake
 pila msg --json subscribe                 # stream every change: windows, workspaces, outputs, ...

@@ -11,8 +11,7 @@
 //!    wildcards (`rules::wildcard_match`), last match winning (`allow`, `ask`,
 //!    `deny`). The config is the only place a permission outlives Pila.
 //! 2. Grants given in the prompt, in memory until Pila exits (the user logs
-//!    out), listed by `pila msg capture-permissions` and revoked by
-//!    `pila msg forget-capture-permission`.
+//!    out).
 //! 3. Otherwise, a modal confirmation panel (`panel.rs`) showing the program
 //!    name and full executable path, with Allow (`Enter`) and Deny (`Esc`).
 //!
@@ -51,7 +50,7 @@ use crate::{
     render::PilaRenderElement,
     rules::wildcard_match,
     state::ClientState,
-    state_file, Pila,
+    Pila,
 };
 
 /// Panel geometry (logical pixels): wide enough for the question whole with a
@@ -122,7 +121,6 @@ impl PromptKey {
 /// A capture permission given in the prompt, until Pila exits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
-    pub id: String,
     pub executable: String,
 }
 
@@ -675,8 +673,7 @@ impl Pila {
         if grants.iter().any(|g| g.executable == executable) {
             return;
         }
-        let id = state_file::random_id().unwrap_or_else(|| format!("grant-{}", grants.len() + 1));
-        grants.push(Grant { id, executable });
+        grants.push(Grant { executable });
     }
 
     /// Re-evaluate open/queued prompts and active captures when `[permissions]`
@@ -837,56 +834,14 @@ impl Pila {
         });
     }
 
-    // --- IPC (`ipc.rs`) -----------------------------------------------------
-
-    /// The prompt's grants for `pila msg capture-permissions` (`persistent`,
-    /// always `false` since only the config keeps one, stays for scripts).
-    pub(crate) fn ipc_capture_permissions(&self) -> Vec<Value> {
+    /// The prompt's grants, for the state dump (`capture_permission_json`).
+    fn grants_json(&self) -> Vec<Value> {
         let mut grants = self.capture_permissions.grants.clone();
-        grants.sort_by(|a, b| a.executable.cmp(&b.executable).then(a.id.cmp(&b.id)));
+        grants.sort_by(|a, b| a.executable.cmp(&b.executable));
         grants
             .into_iter()
-            .map(|g| {
-                json!({
-                    "id": g.id,
-                    "executable": g.executable,
-                    "persistent": false,
-                })
-            })
+            .map(|g| json!({ "executable": g.executable }))
             .collect()
-    }
-
-    /// Forget one capture permission by `id`. Returns
-    /// `true` if one was found and removed.
-    pub(crate) fn forget_capture_permission(&mut self, id: &str) -> bool {
-        let Some(pos) = self
-            .capture_permissions
-            .grants
-            .iter()
-            .position(|g| g.id == id)
-        else {
-            return false;
-        };
-        let removed = self.capture_permissions.grants.remove(pos);
-        info!(
-            id = removed.id,
-            executable = removed.executable,
-            "forgot capture permission"
-        );
-        self.stop_denied_captures();
-        true
-    }
-
-    /// Forget all capture permissions. Returns how many were removed.
-    pub(crate) fn forget_capture_permissions(&mut self) -> usize {
-        // What `capture-permissions` lists (grants to clients of no known
-        // executable go too, unlisted).
-        let count = self.capture_permissions.grants.len();
-        self.capture_permissions.grants.clear();
-        self.capture_permissions.client_grants.clear();
-        info!(count, "forgot all capture permissions");
-        self.stop_denied_captures();
-        count
     }
 
     // --- Input (`input.rs`) -------------------------------------------------
@@ -997,7 +952,7 @@ impl Pila {
             "enforce": self.config.permissions.enforce,
             "shown": shown,
             "waiting": self.capture_permissions.waiting.len(),
-            "grants": self.ipc_capture_permissions(),
+            "grants": self.grants_json(),
         })
     }
 }
@@ -1065,9 +1020,8 @@ mod tests {
         }
     }
 
-    fn grant(id: &str, executable: &str) -> Grant {
+    fn grant(executable: &str) -> Grant {
         Grant {
-            id: id.to_string(),
             executable: executable.to_string(),
         }
     }
@@ -1079,10 +1033,7 @@ mod tests {
             rule("/usr/bin/grim", PermissionAccess::Allow),
             rule("/usr/bin/wf-*", PermissionAccess::Ask),
         ];
-        let grants = [
-            grant("1", "/usr/bin/wf-recorder"),
-            grant("2", "/usr/bin/secret"),
-        ];
+        let grants = [grant("/usr/bin/wf-recorder"), grant("/usr/bin/secret")];
         // Explicitly allowed by rule.
         assert_eq!(
             evaluate(&rules, &grants, Some("/usr/bin/grim")),

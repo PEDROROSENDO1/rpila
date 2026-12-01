@@ -62,16 +62,6 @@ fn start_screencopy(
     (frame, file)
 }
 
-fn msg_json(pila: &TestPila, args: &[&str]) -> Value {
-    let mut full = vec!["--json"];
-    full.extend_from_slice(args);
-    let out = pila.msg(&full);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{args:?}: {stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("bad JSON {stdout:?}: {e}"))
-}
-
 /// Wait for the prompt to be shown and take answers: Allow does nothing
 /// for a moment after it appears (`permissions::ALLOW_DELAY`).
 fn wait_armed(pila: &mut TestPila) -> Value {
@@ -215,27 +205,18 @@ fn prompt_allows_and_denies_capture_and_blocks_app_input() {
     client.wait_logged("session_granted", "Done");
     assert!(pila.state()["capture_permission"]["shown"].is_null());
 
-    // Listed by IPC as a non-persistent session grant, with every field
-    // (they're only added to: CONTRIBUTING.md, "Compatibility").
-    let listed = msg_json(&pila, &["capture-permissions"]);
-    let grants = listed["capture_permissions"].as_array().unwrap();
-    assert_eq!(grants.len(), 1);
-    for field in ["id", "executable", "persistent"] {
-        assert!(
-            grants[0].get(field).is_some(),
-            "lost {field:?}: {}",
-            grants[0]
-        );
-    }
+    // Granted to the program for the session.
+    let state = pila.state();
+    let grants = state["capture_permission"]["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
     assert_eq!(grants[0]["executable"], current_exe());
-    assert_eq!(grants[0]["persistent"], false);
 }
 
 /// Allow lasts until Pila exits (the user logs out), for the program
-/// whatever connection it captures from; forgetting it asks again, and
+/// whatever connection it captures from, unless a deny rule takes it back;
 /// nothing is written to keep it.
 #[test]
-fn a_permission_lasts_until_pila_restarts_and_can_be_forgotten() {
+fn a_permission_lasts_until_pila_restarts() {
     let state_dir = std::env::temp_dir().join(format!(
         "pila-perm-state-{}-{}",
         std::process::id(),
@@ -272,19 +253,13 @@ fn a_permission_lasts_until_pila_restarts_and_can_be_forgotten() {
         again.wait_logged("again", "Done");
         assert!(pila.state()["capture_permission"]["shown"].is_null());
 
-        // Forgetting it stops its captures and asks next time.
-        let listed = msg_json(&pila, &["capture-permissions"]);
-        let id = listed["capture_permissions"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let forgot = msg_json(&pila, &["forget-capture-permission", &id]);
-        assert_eq!(forgot["ok"], true);
+        // A deny rule takes it back at once, stopping its captures.
+        pila.write_config(&format!(
+            "[permissions]\nenforce = true\n\
+             [[permission]]\nexecutable = {:?}\naccess = \"deny\"\n",
+            current_exe()
+        ));
         again.wait_logged("again", "Stopped");
-        let _after = start_ext_session(&again, "HEADLESS-1", "after_forget");
-        wait_armed(&mut pila);
-        pila.key("Return");
-        again.wait_logged("after_forget", "Done");
     }
 
     // A Pila started again asks again: nothing was kept.
@@ -346,12 +321,7 @@ fn a_saved_permissions_file_grants_nothing() {
     });
     assert_eq!(state["capture_permission"]["shown"]["executable"], exe);
     assert!(!client.has_logged("asked", "Done"));
-    assert!(
-        msg_json(&pila, &["capture-permissions"])["capture_permissions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(state["capture_permission"]["grants"], serde_json::json!([]));
 
     let _ = std::fs::remove_dir_all(&state_dir);
 }
@@ -442,7 +412,18 @@ fn allow_waits_a_moment_after_the_prompt_shows() {
     let client = pila.client();
     pila.settle();
 
-    let _session = start_ext_session(&client, "HEADLESS-1", "early");
+    // Deny needs no wait.
+    let _session = start_ext_session(&client, "HEADLESS-1", "denied");
+    let state = pila.wait("prompt shown, not armed yet", |s| {
+        s["capture_permission"]["shown"]["text"] == true
+    });
+    assert_eq!(state["capture_permission"]["shown"]["armed"], false);
+    pila.key("Escape");
+    client.wait_logged("denied", "Stopped");
+
+    // Allow does (a denial is the connection's: another asks again).
+    let other = pila.client();
+    let _session = start_ext_session(&other, "HEADLESS-1", "early");
     let state = pila.wait("prompt shown, not armed yet", |s| {
         s["capture_permission"]["shown"]["text"] == true
     });
@@ -451,23 +432,13 @@ fn allow_waits_a_moment_after_the_prompt_shows() {
     pila.key("Return");
     click_at(&mut pila, ax, ay);
     pila.settle();
-    client.roundtrip();
-    assert!(!client.has_logged("early", "Done"));
+    other.roundtrip();
+    assert!(!other.has_logged("early", "Done"));
     assert!(!pila.state()["capture_permission"]["shown"].is_null());
 
     wait_armed(&mut pila);
     pila.key("Return");
-    client.wait_logged("early", "Done");
-
-    // Deny needs no wait (the grant forgotten, so it asks again).
-    msg_json(&pila, &["forget-capture-permission", "all"]);
-    let other = pila.client();
-    let _session = start_ext_session(&other, "HEADLESS-1", "denied");
-    pila.wait("second prompt shown", |s| {
-        s["capture_permission"]["shown"]["text"] == true
-    });
-    pila.key("Escape");
-    other.wait_logged("denied", "Stopped");
+    other.wait_logged("early", "Done");
 }
 
 /// A program capturing every output (grim) asks once: its requests share one
@@ -532,27 +503,6 @@ fn a_request_given_up_takes_its_prompt_away() {
     pila.wait("prompt gone with its client", |s| {
         s["capture_permission"]["shown"].is_null()
     });
-}
-
-/// `forget-capture-permission all` counts what `capture-permissions` lists.
-#[test]
-fn forgetting_all_counts_what_was_listed() {
-    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
-    let client = pila.client();
-    assert_eq!(
-        msg_json(&pila, &["forget-capture-permission", "all"])["forgotten"],
-        0
-    );
-    let _session = start_ext_session(&client, "HEADLESS-1", "s");
-    wait_armed(&mut pila);
-    pila.key("Return");
-    client.wait_logged("s", "Done");
-    let listed = msg_json(&pila, &["capture-permissions"]);
-    let count = listed["capture_permissions"].as_array().unwrap().len();
-    assert_eq!(
-        msg_json(&pila, &["forget-capture-permission", "all"])["forgotten"],
-        count
-    );
 }
 
 /// On an output narrower than the prompt, the prompt and its buttons stay

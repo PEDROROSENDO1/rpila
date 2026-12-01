@@ -245,7 +245,8 @@ impl Ipc {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("bad line: {line:?}"))
     }
 
-    /// The answer to `request`, which must succeed with `protocol` 1.
+    /// The answer to `request`, which must succeed with `protocol` 2 (2
+    /// since `capture-permissions` and `forget-capture-permission` went).
     #[track_caller]
     fn ask(&mut self, request: Value) -> Value {
         let mut text = request.to_string();
@@ -253,7 +254,7 @@ impl Ipc {
         self.writer.write_all(text.as_bytes()).unwrap();
         let answer = self.line();
         assert_eq!(answer["ok"], true, "{request}: {answer}");
-        assert_eq!(answer["protocol"], 1, "{request}: {answer}");
+        assert_eq!(answer["protocol"], 2, "{request}: {answer}");
         answer
     }
 }
@@ -296,7 +297,6 @@ fn ipc_answers_and_events_keep_their_fields() {
     assert!(ask(&mut ipc, "screen-shares")["screen_shares"].is_array());
     // Its objects' fields need a prompt answered:
     // `permissions::prompt_allows_and_denies_capture_and_blocks_app_input`.
-    assert!(ask(&mut ipc, "capture-permissions")["capture_permissions"].is_array());
     // Its objects' fields: `input_protocols::pila_msg_lists_what_keeps_the_screen_on`.
     assert!(ask(&mut ipc, "idle-inhibitors")["idle_inhibitors"].is_array());
     // Its objects' fields need a capture:

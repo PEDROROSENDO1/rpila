@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Removed (breaking):** `pila msg capture-permissions` and `pila msg forget-capture-permission`,
+  and with them the `capture_permissions` answer; the IPC `protocol` is now `2`. An Allow in the
+  capture prompt still lasts until you log out. **Migration:** to take one back sooner, or to
+  refuse a program every time, add a rule; a saved config applies it at once and stops the
+  program's captures:
+
+  ```toml
+  [[permission]]
+  executable = "/usr/bin/wf-recorder"
+  access = "deny"
+  ```
+
+  Scripts that check `protocol == 1` for the other requests can accept `2`: nothing else changed.
+- **Added:** Pila's own text (its panels, the window menu, its notifications and its tray icon)
+  follows your language, from `LANG`, `LC_MESSAGES` or `LANGUAGE` (an `[environment]` one counts,
+  and a reload applies it). Spanish is the first translation; translations are gettext catalogs
+  in `po/`, embedded in the binary (CONTRIBUTING.md, *Translations*).
+- **Changed:** Pila's panels grow to fit longer text in another language: the dialogs, the share
+  picker, the window menu, the banners and each column of the shortcuts cheatsheet. In English
+  they're as before.
 - **Changed:** `pila-check` ends with the link to a test report and the command that gathers
   the system details for it, whether the checks passed or not.
 - **Added:** `render-gpu` chooses the GPU Pila renders on (`"auto"` by default, or a device such

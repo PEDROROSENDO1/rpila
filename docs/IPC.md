@@ -22,8 +22,6 @@ pila msg close <id>                          Ask a window to close
 pila msg minimize <id>                       Minimize a window (use focus to restore it)
 pila msg [--json] screen-shares              List remembered app screen shares
 pila msg forget-screen-share <id>|all        Forget one remembered screen share, or all of them
-pila msg [--json] capture-permissions        List direct screen-capture permissions
-pila msg forget-capture-permission <id>|all  Forget one capture permission, or all of them
 pila msg [--json] idle-inhibitors            List apps currently keeping the screen awake
 pila msg [--json] captures                   List active screen captures and the most recent one
 pila msg --waybar captures                   Stream active captures as a Waybar custom module
@@ -68,9 +66,10 @@ that leave more than 1 MiB of unread responses buffered are disconnected.
 
 ## Stability guarantees
 
-Query responses include a `protocol` integer (currently `1`). New requests and fields may be added
-at any time, so clients should ignore unknown fields. Removing a field or changing its meaning will
-increment `protocol`. Available actions match those documented in `config.example.toml`.
+Query responses include a `protocol` integer (currently `2`). New requests and fields may be added
+at any time, so clients should ignore unknown fields. Removing a request or a field, or changing its
+meaning, will increment `protocol`; before Pila 1.0 that may happen (each in `CHANGELOG.md`, with
+how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-permission`. Available actions match those documented in `config.example.toml`.
 
 ## Requests
 
@@ -91,14 +90,11 @@ increment `protocol`. Available actions match those documented in `config.exampl
 | `minimize` | `id` | — (succeeds even if already minimized; `focus` restores it) |
 | `screen-shares` | — | `protocol`, `screen_shares` |
 | `forget-screen-share` | `id`, or `all`: `true` | With `all`, `forgotten` (count). Fails for an unknown `id`, or if called before Pila has finished loading saved shares at portal startup |
-| `capture-permissions` | — | `protocol`, `capture_permissions` |
-| `forget-capture-permission` | `id`, or `all`: `true` | With `all`, `forgotten` (count). Fails for an unknown `id` |
 | `idle-inhibitors` | — | `protocol`, `idle_inhibitors` |
 | `captures` | — | `protocol`, `captures`, `last` |
 
 While the session is locked, `action`, `focus`, `close`, and `minimize` are refused (including
-`quit`). Read-only queries continue to work, as do `forget-screen-share` and
-`forget-capture-permission` (since they only revoke access). The only actions allowed while locked
+`quit`). Read-only queries continue to work, as does `forget-screen-share` (since it only revokes access). The only actions allowed while locked
 are `power-off-monitors`, `power-on-monitors`, and `switch-layout`, so idle daemons can turn off
 monitors after locking and lock screens can switch keyboard layouts. Note that `spawn` actions run
 commands as your user, which any process running under your account can already do.
@@ -178,15 +174,6 @@ screen sharing* in [MANUAL.md](MANUAL.md)), sorted by app name:
     monitor's top-left corner)
   - `"window"`, with `app_id` and `title`
 - `persistent`: `true` if saved to disk until revoked, or `false` if kept only while the app runs
-
-**Capture permission (`capture-permissions`):**
-A direct Wayland capture permission granted via the confirmation prompt for the current session
-(see *Direct screen capture permissions* in [MANUAL.md](MANUAL.md); static `[[permission]]` config
-rules are not listed), sorted by executable path:
-- `id`: grant identifier passed to `forget-capture-permission`
-- `executable`: client executable path (resolved from `/proc/<pid>/exe`)
-- `persistent`: always `false` (permissions persist across restarts only via `config.toml`; in
-  versions up to 0.9.8, this was `true` for entries saved in `capture-permissions.json`)
 
 **Idle inhibitor (`idle-inhibitors`):**
 An app or surface currently preventing idle timeouts (`swayidle` will neither lock nor power off
