@@ -43,9 +43,10 @@ pub struct Layout {
     pub quit: Rectangle<i32, Logical>,
 }
 
-/// The panel centered in `area`, narrower than `WIDTH` on an output that is.
-pub fn layout(area: Rectangle<i32, Logical>) -> Layout {
-    let width = WIDTH.min(area.size.w - 2 * panel::PADDING);
+/// The panel centered in `area`, `grow` wider than `WIDTH` (its text in a
+/// longer language, `panel::fit`), narrower on an output that is.
+pub fn layout(area: Rectangle<i32, Logical>, grow: i32) -> Layout {
+    let width = (WIDTH + grow).min(area.size.w - 2 * panel::PADDING);
     let height = NOTE_AT + NOTE_HEIGHT + panel::FOOTER_GAP + panel::BUTTON_HEIGHT + panel::PADDING;
     let panel = panel::centered(area, Size::from((width, height)));
     let (quit, cancel) = panel::footer_buttons(panel);
@@ -151,7 +152,11 @@ impl Pila {
         let (output, area) = self.output_named_or_first(Some(shown))?;
         Some(SceneQuit {
             output: output.name(),
-            layout: layout(area),
+            layout: panel::fit(
+                |grow| layout(area, grow),
+                |l| l.panel,
+                |l| items(l, &self.config.colors),
+            ),
             rounding: panel::rounding(&self.config),
             buffers: self.quit_dialog.buffers.clone(),
         })
@@ -245,7 +250,7 @@ mod tests {
 
     /// Inside `area`, its buttons inside it, apart and under the note.
     fn assert_fits(area: Rectangle<i32, Logical>) -> Layout {
-        let l = layout(area);
+        let l = layout(area, 0);
         assert!(area.contains_rect(l.panel), "{l:?} in {area:?}");
         for button in [l.cancel, l.quit] {
             assert!(l.panel.contains_rect(button), "{button:?} in {l:?}");

@@ -233,6 +233,23 @@ pub fn banner_rect(area: Rectangle<i32, Logical>, width: i32) -> Rectangle<i32, 
     )
 }
 
+/// How wide keycaps `caps` with labels `size` px are drawn (`draw_text`),
+/// measured in the language in use (`text::width`); `None` if one wasn't.
+pub fn caps_width(caps: &[String], size: u8) -> Option<i32> {
+    let mut width = CAP_GAP * (caps.len() as i32 - 1).max(0);
+    for cap in caps {
+        let label = crate::text::width(cap, size, false)?;
+        width += (label + 2 * CAP_PADDING).max(CAP_HEIGHT);
+    }
+    Some(width)
+}
+
+/// A banner's width for its line `text`: `min`, or as wide as `text` needs
+/// in the language in use (`text::width`).
+pub fn banner_width(text: &str, min: i32) -> i32 {
+    crate::text::width(text, BODY.size, BODY.bold).map_or(min, |w| min.max(w + 2 * BANNER_INSET))
+}
+
 /// A banner's line, `text`, on one `width` wide.
 pub fn banner(text: String, width: i32, colors: &Colors) -> Item {
     Item::Text {
@@ -688,7 +705,122 @@ impl NoText {
     }
 }
 
+/// How much wider than its box the widest line across a panel
+/// `panel_width` wide is in the language in use: a `Text` that starts in
+/// the panel's left half and ends `inset` from its right edge, so that it
+/// grows with the panel (a title, a note; not a button's label). 0 when
+/// they all fit, or weren't measured (`text::width`: English, which the
+/// panels are made for; no fonts yet; a text with an app's name in it).
+pub fn overflow(items: &[Item], panel_width: i32, inset: i32) -> i32 {
+    overflow_by(items, panel_width, inset, crate::text::width)
+}
+
+/// `overflow`, with the texts' widths from `width`.
+fn overflow_by(
+    items: &[Item],
+    panel_width: i32,
+    inset: i32,
+    width: impl Fn(&str, u8, bool) -> Option<i32>,
+) -> i32 {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text {
+                text, at, w, font, ..
+            } if at.0 < panel_width / 2 && at.0 + w >= panel_width - inset => {
+                Some(width(text, font.size, font.bold)? - w)
+            }
+            _ => None,
+        })
+        .fold(0, i32::max)
+}
+
+/// A layout that fits its lines in the language in use: `layout` for a
+/// panel that much wider (logical pixels), first for none, then by as much
+/// as the `items` it shows overflow (`overflow`, inset `PADDING`); the
+/// panel is `panel`'s, and the layout keeps it within its output.
+pub fn fit<L>(
+    layout: impl Fn(i32) -> L,
+    panel: impl Fn(&L) -> Rectangle<i32, Logical>,
+    items: impl Fn(&L) -> Vec<Item>,
+) -> L {
+    let base = layout(0);
+    let grow = overflow(&items(&base), panel(&base).size.w, PADDING);
+    if grow > 0 {
+        layout(grow)
+    } else {
+        base
+    }
+}
+
+/// The texts of Pila's panels to measure for the language in use: every
+/// translation (one with a placeholder is filled in when shown, so not)
+/// in each of the type scale's fonts, in capitals for `SECTION`'s.
+fn texts_to_measure() -> Vec<(String, u8, bool)> {
+    let mut texts = Vec::new();
+    for text in crate::i18n::translations() {
+        if text.contains('{') {
+            continue;
+        }
+        for font in [TITLE, WELCOME_TITLE, BODY, NOTE] {
+            texts.push((text.to_string(), font.size, font.bold));
+        }
+        texts.push((text.to_uppercase(), SECTION.size, SECTION.bold));
+    }
+    texts
+}
+
 impl crate::Pila {
+    /// Measure the panels' texts in the language in use, on a thread
+    /// (`text::measure`), for their layouts to fit them (`overflow`): when
+    /// the fonts come, and on a reload (a language of `[environment]`'s).
+    /// When they're in, every output redraws and every panel shown draws its
+    /// text again, at its new size. English has nothing to measure.
+    pub fn measure_panel_texts(&mut self) {
+        let measure = crate::text::next_measure();
+        let texts = texts_to_measure();
+        if texts.is_empty() || !crate::text::loaded() {
+            if crate::text::set_widths(measure, crate::text::Widths::new()) {
+                self.queue_redraw();
+                self.draw_panels_text();
+            }
+            return;
+        }
+        self.off_loop(
+            "pila-measure",
+            move || crate::text::measure(&texts),
+            move |state, widths| {
+                let texts: usize = widths.values().map(HashMap::len).sum();
+                if crate::text::set_widths(measure, widths) {
+                    tracing::debug!(texts, "measured the panels' texts");
+                    state.queue_redraw();
+                    state.draw_panels_text();
+                }
+            },
+        );
+    }
+
+    /// Measure the texts the panels' layouts asked for that weren't (an
+    /// app's name in a title; `text::take_missing`), on a thread; once
+    /// they're in, as `measure_panel_texts`.
+    pub(crate) fn measure_missing_texts(&mut self) {
+        let texts = crate::text::take_missing();
+        if texts.is_empty() {
+            return;
+        }
+        let measure = crate::text::current_measure();
+        self.off_loop(
+            "pila-measure",
+            move || crate::text::measure(&texts),
+            move |state, widths| {
+                if crate::text::add_widths(measure, widths) {
+                    state.queue_redraw();
+                    state.draw_panels_text();
+                }
+            },
+        );
+    }
+
     /// The fonts are in: the panels shown that drew no text without them
     /// draw it now (each skips one drawn or on its way).
     pub fn draw_panels_text(&mut self) {
@@ -726,6 +858,9 @@ impl crate::Pila {
         again: fn(&mut Self),
         shown: fn(&mut Self, ContentImage),
     ) {
+        // Texts its layout didn't find measured: once they are, it's laid
+        // out and drawn again.
+        self.measure_missing_texts();
         if drawn || pending(self).as_ref() == Some(&key) {
             return;
         }
@@ -894,6 +1029,36 @@ impl ContentImage {
 
 #[cfg(test)]
 mod tests {
+    /// The lines across a panel grow it, by the widest's overflow; a
+    /// button's label (in the right half) and a text not measured don't.
+    #[test]
+    fn lines_across_a_panel_set_how_much_it_grows() {
+        let text = |text: &str, at: i32, w: i32| Item::Text {
+            text: text.into(),
+            at: (at, 20),
+            w,
+            h: 20,
+            font: BODY,
+            align: Align::Left,
+            color: [1.0; 3],
+        };
+        let widths = |text: &str, _: u8, _: bool| match text {
+            "title" => Some(500),
+            "note" => Some(470),
+            "button" => Some(300),
+            _ => None,
+        };
+        let items = [
+            text("title", PADDING, 400),
+            text("note", PADDING, 400),
+            text("unmeasured", PADDING, 400),
+            text("button", 300, 120),
+        ];
+        assert_eq!(overflow_by(&items, 456, PADDING, widths), 100);
+        assert_eq!(overflow_by(&items[1..], 456, PADDING, widths), 70);
+        assert_eq!(overflow_by(&items[2..], 456, PADDING, widths), 0);
+    }
+
     use super::*;
 
     /// A keycap is drawn over what's under it, its label over the cap.

@@ -284,6 +284,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::debug!("fonts in place: redrawing every output");
             state.queue_redraw();
             state.draw_panels_text();
+            // Then again at their sizes for the language's texts, if it isn't English.
+            state.measure_panel_texts();
         })?;
     text::init(move || fonts_ready.ping());
 

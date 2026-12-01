@@ -51,6 +51,8 @@ const SECTION_HEADING: i32 = 22;
 const SECTION_ROW: i32 = 32;
 const SECTION_GAP: i32 = 14;
 const SECTION_WHAT_AT: i32 = 200;
+/// A column's width: its keys, then what they do.
+const COLUMN_WIDTH: i32 = 380;
 const SHORTCUTS_BOTTOM: i32 = panel::PADDING - (SECTION_ROW - panel::CAP_HEIGHT);
 
 /// What the panel is shown as.
@@ -122,12 +124,20 @@ pub struct Section {
 
 /// The welcome's items: the title, a line under it, its rows centered, and
 /// the footer with `notes`, for a panel `height` high.
-fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -> Vec<Item> {
+fn welcome_items(
+    rows: &[Row],
+    notes: &[String],
+    height: i32,
+    extra: Extra,
+    colors: &Colors,
+) -> Vec<Item> {
     let (text, dim, _) = panel::text_colors(colors);
+    let width = WELCOME_WIDTH + extra.column[0];
+    let what_at = WELCOME_WHAT_AT + extra.keys[0];
     let center = |text: String, y, h, font, color| Item::Text {
         text,
         at: (0, y),
-        w: WELCOME_WIDTH,
+        w: width,
         h,
         font,
         align: Align::Center,
@@ -154,13 +164,13 @@ fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -
         items.push(Item::Keys {
             caps: row.keys.clone(),
             at: (WELCOME_KEYS_AT, y),
-            w: WELCOME_WHAT_AT - WELCOME_KEYS_AT - 10,
+            w: what_at - WELCOME_KEYS_AT - 10,
             size: panel::KEY,
         });
         items.push(Item::Text {
             text: tr(row.what).into(),
-            at: (WELCOME_WHAT_AT, y),
-            w: WELCOME_WIDTH - WELCOME_WHAT_AT - 20,
+            at: (what_at, y),
+            w: width - what_at - 20,
             h: panel::CAP_HEIGHT,
             font: panel::BODY,
             align: Align::Left,
@@ -169,32 +179,30 @@ fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -
     }
     if !notes.is_empty() {
         let y = height - panel::PADDING - panel::FOOTER_HEIGHT;
-        items.push(panel::footer(
-            &notes.join("  ·  "),
-            y,
-            WELCOME_WIDTH,
-            colors,
-        ));
+        items.push(panel::footer(&notes.join("  ·  "), y, width, colors));
     }
     items
 }
 
 /// The full cheatsheet's items: the title and its sections in two
 /// columns.
-fn shortcuts_items(columns: &[Vec<Section>; 2], colors: &Colors) -> Vec<Item> {
+fn shortcuts_items(columns: &[Vec<Section>; 2], extra: Extra, colors: &Colors) -> Vec<Item> {
     let (text, _, accent) = panel::text_colors(colors);
     let mut items = vec![panel::title(
         tr(Heading::Shortcuts.text()),
-        SHORTCUTS_WIDTH,
+        SHORTCUTS_WIDTH + extra.column[0] + extra.column[1],
         colors,
     )];
-    for (column, sections) in COLUMNS_AT.iter().zip(columns) {
+    let columns_at = [COLUMNS_AT[0], COLUMNS_AT[1] + extra.column[0]];
+    for (i, (column, sections)) in columns_at.iter().zip(columns).enumerate() {
+        let column_width = COLUMN_WIDTH + extra.column[i];
+        let what_at = SECTION_WHAT_AT + extra.keys[i];
         let mut y = SECTIONS_AT;
         for section in sections {
             items.push(Item::Text {
                 text: tr(section.title).to_uppercase(),
                 at: (*column, y),
-                w: 380,
+                w: column_width,
                 h: 16,
                 font: panel::SECTION,
                 align: Align::Left,
@@ -205,13 +213,13 @@ fn shortcuts_items(columns: &[Vec<Section>; 2], colors: &Colors) -> Vec<Item> {
                 items.push(Item::Keys {
                     caps: row.keys.clone(),
                     at: (*column, y),
-                    w: SECTION_WHAT_AT - 10,
+                    w: what_at - 10,
                     size: panel::KEY,
                 });
                 items.push(Item::Text {
                     text: tr(row.what).into(),
-                    at: (column + SECTION_WHAT_AT, y),
-                    w: 380 - SECTION_WHAT_AT,
+                    at: (column + what_at, y),
+                    w: column_width - what_at,
                     h: panel::CAP_HEIGHT,
                     font: panel::BODY,
                     align: Align::Left,
@@ -241,6 +249,8 @@ pub struct SceneShortcuts {
     /// Its size as laid out (`panel_size`), which its content is drawn at:
     /// `rect` is that, shrunk to fit its monitor (`fit`).
     pub layout_size: Size<i32, Logical>,
+    /// How much wider than its design it's laid out (`extra`).
+    pub extra: Extra,
     pub heading: Heading,
     /// Its sections: the welcome's one, untitled; the full cheatsheet's in
     /// two columns, the first section the first column.
@@ -537,21 +547,93 @@ fn fit(size: Size<i32, Logical>, area: Size<i32, Logical>) -> f64 {
         .clamp(0.1, 1.0)
 }
 
-/// The panel's size as `heading` with `sections`.
-fn panel_size(heading: Heading, sections: &[Section]) -> Size<i32, Logical> {
+/// The panel's size as `heading` with `sections`, `extra` wider.
+fn panel_size(heading: Heading, sections: &[Section], extra: Extra) -> Size<i32, Logical> {
     match heading {
         Heading::Welcome => {
             let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
             let height = WELCOME_ROWS_AT + rows as i32 * WELCOME_ROW + WELCOME_BOTTOM;
-            (WELCOME_WIDTH, height).into()
+            (WELCOME_WIDTH + extra.column[0], height).into()
         }
         Heading::Shortcuts => {
             let [left, right] = columns(sections);
             let height =
                 SECTIONS_AT + column_height(&left).max(column_height(&right)) + SHORTCUTS_BOTTOM;
-            (SHORTCUTS_WIDTH, height).into()
+            (SHORTCUTS_WIDTH + extra.column[0] + extra.column[1], height).into()
         }
     }
+}
+
+/// How much wider than its design the cheatsheet is laid out for its texts
+/// in a longer language (measured: `text::width`; none in English), each
+/// column on its own (the welcome has one): its keys' room, and the whole
+/// column (keys, what they do, a section's heading; the welcome's title and
+/// the line under it too).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extra {
+    keys: [i32; 2],
+    column: [i32; 2],
+}
+
+fn extra(heading: Heading, sections: &[Section]) -> Extra {
+    match heading {
+        Heading::Welcome => {
+            let (keys, column) = column_extra(heading, sections);
+            Extra {
+                keys: [keys, 0],
+                column: [column, 0],
+            }
+        }
+        Heading::Shortcuts => {
+            let [left, right] = columns(sections);
+            let (left, right) = (column_extra(heading, &left), column_extra(heading, &right));
+            Extra {
+                keys: [left.0, right.0],
+                column: [left.1, right.1],
+            }
+        }
+    }
+}
+
+/// A column's `Extra`: its keys', and its own.
+fn column_extra(heading: Heading, sections: &[Section]) -> (i32, i32) {
+    let over = |width: Option<i32>, room: i32| width.map_or(0, |w| (w - room).max(0));
+    let measured = |text: &str, font: panel::Font| crate::text::width(text, font.size, font.bold);
+    let (keys_room, what_room, column) = match heading {
+        Heading::Welcome => (
+            WELCOME_WHAT_AT - WELCOME_KEYS_AT - 10,
+            WELCOME_WIDTH - WELCOME_WHAT_AT - 20,
+            WELCOME_WIDTH,
+        ),
+        Heading::Shortcuts => (
+            SECTION_WHAT_AT - 10,
+            COLUMN_WIDTH - SECTION_WHAT_AT,
+            COLUMN_WIDTH,
+        ),
+    };
+    let rows = || sections.iter().flat_map(|s| &s.rows);
+    let keys = rows()
+        .map(|row| over(panel::caps_width(&row.keys, panel::KEY), keys_room))
+        .fold(0, i32::max);
+    let what = rows()
+        .map(|row| over(measured(tr(row.what), panel::BODY), what_room))
+        .fold(0, i32::max);
+    let headings = match heading {
+        Heading::Welcome => vec![
+            over(measured(tr(heading.text()), panel::WELCOME_TITLE), column),
+            over(measured(tr("A few keys to get going"), panel::NOTE), column),
+        ],
+        Heading::Shortcuts => sections
+            .iter()
+            .map(|s| {
+                over(
+                    measured(&tr(s.title).to_uppercase(), panel::SECTION),
+                    column,
+                )
+            })
+            .collect(),
+    };
+    (keys, headings.into_iter().fold(keys + what, i32::max))
 }
 
 impl Pila {
@@ -594,9 +676,9 @@ impl Pila {
         let items = match view.heading {
             Heading::Welcome => {
                 let rows: Vec<Row> = view.rows().cloned().collect();
-                welcome_items(&rows, &view.notes, view.layout_size.h, colors)
+                welcome_items(&rows, &view.notes, view.layout_size.h, view.extra, colors)
             }
-            Heading::Shortcuts => shortcuts_items(&columns(&view.sections), colors),
+            Heading::Shortcuts => shortcuts_items(&columns(&view.sections), view.extra, colors),
         };
         let key = TextKey {
             items,
@@ -676,6 +758,7 @@ impl Pila {
     ) -> Option<(
         Rectangle<i32, Logical>,
         Size<i32, Logical>,
+        Extra,
         Vec<Section>,
         Vec<String>,
         String,
@@ -698,7 +781,8 @@ impl Pila {
                 ));
             }
         }
-        let layout_size = panel_size(shown.heading, &sections);
+        let extra = extra(shown.heading, &sections);
+        let layout_size = panel_size(shown.heading, &sections, extra);
         let scale = fit(layout_size, area.size);
         let size = Size::from((
             (f64::from(layout_size.w) * scale).round() as i32,
@@ -708,6 +792,7 @@ impl Pila {
         Some((
             Rectangle::new(loc, size),
             layout_size,
+            extra,
             sections,
             notes,
             output.name(),
@@ -717,13 +802,14 @@ impl Pila {
     /// The cheatsheet for `Pila::scene`, while it's shown.
     pub(crate) fn scene_shortcuts(&self) -> Option<SceneShortcuts> {
         let heading = self.shortcuts_view.shown.as_ref()?.heading;
-        let (rect, layout_size, sections, notes, output) = self.shortcuts_layout()?;
+        let (rect, layout_size, extra, sections, notes, output) = self.shortcuts_layout()?;
         // Its corners shrink with it.
         let shrunk = f64::from(rect.size.w) / f64::from(layout_size.w.max(1));
         Some(SceneShortcuts {
             output,
             rect,
             layout_size,
+            extra,
             heading,
             sections,
             notes,
@@ -939,7 +1025,13 @@ mod tests {
         let config = config("", ModKey::Super);
         let notes = vec!["Settings: ~/.config/pila/config.toml".to_string()];
         let height = 400;
-        let welcome = welcome_items(&welcome_rows(&config), &notes, height, &config.colors);
+        let welcome = welcome_items(
+            &welcome_rows(&config),
+            &notes,
+            height,
+            Extra::default(),
+            &config.colors,
+        );
         let footer = welcome.iter().find_map(|item| match item {
             Item::Text {
                 text, at, align, ..
@@ -955,7 +1047,13 @@ mod tests {
             "{welcome:?}"
         );
         // Without a settings file to name, nothing there.
-        let bare = welcome_items(&welcome_rows(&config), &[], height, &config.colors);
+        let bare = welcome_items(
+            &welcome_rows(&config),
+            &[],
+            height,
+            Extra::default(),
+            &config.colors,
+        );
         assert_eq!(bare.len(), welcome.len() - 1);
     }
 
@@ -970,7 +1068,7 @@ mod tests {
             rows: vec![row("a"), row("b")],
         }];
         assert_eq!(
-            panel_size(Heading::Welcome, &welcome),
+            panel_size(Heading::Welcome, &welcome, Extra::default()),
             (
                 WELCOME_WIDTH,
                 WELCOME_ROWS_AT + 2 * WELCOME_ROW + WELCOME_BOTTOM
@@ -987,7 +1085,7 @@ mod tests {
         let left = SECTION_HEADING + 3 * SECTION_ROW;
         let right = 2 * SECTION_HEADING + SECTION_GAP + 2 * SECTION_ROW;
         assert_eq!(
-            panel_size(Heading::Shortcuts, &sheet).h,
+            panel_size(Heading::Shortcuts, &sheet, Extra::default()).h,
             SECTIONS_AT + left.max(right) + SHORTCUTS_BOTTOM
         );
     }

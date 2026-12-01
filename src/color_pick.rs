@@ -64,12 +64,18 @@ pub struct ScenePick {
 }
 
 /// The panel's line.
-fn items(colors: &Colors) -> Vec<Item> {
-    vec![panel::banner(
-        tr("Click to pick a color").into(),
-        WIDTH,
-        colors,
-    )]
+fn line() -> &'static str {
+    tr("Click to pick a color")
+}
+
+/// The panel's width: `WIDTH`, or what its line needs.
+fn width() -> i32 {
+    panel::banner_width(line(), WIDTH)
+}
+
+/// The panel's line, on one `width` wide.
+fn items(colors: &Colors, width: i32) -> Vec<Item> {
+    vec![panel::banner(line().into(), width, colors)]
 }
 
 impl Pila {
@@ -202,7 +208,7 @@ impl Pila {
         self.color_pick.reply.as_ref()?;
         let output = self.output_at(self.pointer_location())?;
         let area = self.space.output_geometry(&output)?;
-        let rect = panel::banner_rect(area, WIDTH);
+        let rect = panel::banner_rect(area, width());
         Some(ScenePick {
             output: output.name(),
             rect,
@@ -248,9 +254,9 @@ impl Pila {
         };
         let scale = self.panel_text_scale(&view.output);
         let key = TextKey {
-            items: items(&self.config.colors),
+            items: items(&self.config.colors, view.rect.size.w),
             caps: panel::key_caps(&self.config.colors),
-            size: (WIDTH, panel::BANNER_HEIGHT),
+            size: (view.rect.size.w, panel::BANNER_HEIGHT),
             scale,
         };
         let drawn = view.buffers.borrow().text.as_ref().map(|t| &t.key) == Some(&key);

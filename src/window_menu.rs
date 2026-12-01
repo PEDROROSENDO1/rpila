@@ -45,7 +45,8 @@ use tracing::debug;
 
 use crate::{config::Colors, render::PilaRenderElement, state::fill_state, Pila};
 
-/// A row's height and the menu's width, in logical pixels.
+/// A row's height and the menu's width (wider for labels in a longer
+/// language: `width`), in logical pixels.
 pub const ITEM_HEIGHT: i32 = 28;
 pub const WIDTH: i32 = 220;
 /// Space around the rows, at least: more with rounder corners
@@ -75,9 +76,14 @@ const ITEMS: [Item; 5] = [
 
 impl Item {
     fn label(self, window: &Window) -> &'static str {
+        self.label_when(fill_state(window).0)
+    }
+
+    /// Its label for a window `maximized` or not.
+    fn label_when(self, maximized: bool) -> &'static str {
         match self {
             Item::Minimize => tr("Minimize"),
-            Item::Maximize if fill_state(window).0 => tr("Restore"),
+            Item::Maximize if maximized => tr("Restore"),
             Item::Maximize => tr("Maximize"),
             Item::AlwaysOnTop => tr("Always on top"),
             Item::AllWorkspaces => tr("On all workspaces"),
@@ -202,6 +208,19 @@ fn row_rect(menu: Rectangle<i32, Logical>, padding: i32, index: usize) -> Rectan
     )
 }
 
+/// The menu's width: `WIDTH`, or as wide as its widest label in the
+/// language in use needs (`text::width`, as the labels are drawn: the
+/// title bars' font), with its insets and the mark's room.
+fn width() -> i32 {
+    let font = crate::panel::BODY;
+    ITEMS
+        .iter()
+        .flat_map(|item| [item.label_when(false), item.label_when(true)])
+        .filter_map(|label| crate::text::width(label, font.size, font.bold))
+        .map(|label| label + TEXT_INSET * 2 + MARK_SIZE)
+        .fold(WIDTH, i32::max)
+}
+
 impl Pila {
     /// Open the menu of `window` with its top-left at `at` (moved to stay on
     /// the output), taking the pointer from `start_data`'s press.
@@ -221,7 +240,7 @@ impl Pila {
         self.dismiss_popup_grab();
         let rounding = crate::panel::rounding(&self.config);
         let padding = padding(rounding);
-        let size = Size::from((WIDTH, padding * 2 + ITEMS.len() as i32 * ITEM_HEIGHT));
+        let size = Size::from((width(), padding * 2 + ITEMS.len() as i32 * ITEM_HEIGHT));
         let mut rect = Rectangle::new(at, size);
         if let Some(output) = self.output_geometry_at(at.to_f64()) {
             let max = output.loc + output.size.to_point() - size.to_point();
@@ -587,7 +606,7 @@ pub fn elements(
             (*label, buffer_scale, lit),
             label,
             color,
-            (WIDTH - TEXT_INSET * 2 - MARK_SIZE, ITEM_HEIGHT),
+            (menu.rect.size.w - TEXT_INSET * 2 - MARK_SIZE, ITEM_HEIGHT),
             Point::from((left, row.loc.y)),
             origin,
             scale,

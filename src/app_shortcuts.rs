@@ -231,19 +231,21 @@ pub struct Layout {
 }
 
 /// The panel for `rows` shortcuts, `selected` in view, in the middle of
-/// `area`.
-pub fn layout(area: Rectangle<i32, Logical>, rows: usize, selected: usize) -> Layout {
+/// `area`, `grow` wider than `WIDTH` (its text in a longer language,
+/// `panel::fit`) as far as `area` has room.
+pub fn layout(area: Rectangle<i32, Logical>, rows: usize, selected: usize, grow: i32) -> Layout {
+    let width = WIDTH + grow.min(area.size.w - 2 * panel::PADDING - WIDTH).max(0);
     let shown = rows.clamp(1, ROWS_SHOWN);
     let first = crate::switcher_view::first_shown(rows, ROWS_SHOWN, Some(selected));
     let height = ROWS_AT + shown as i32 * ROW + panel::FOOTER_GAP - (ROW - panel::CAP_HEIGHT)
         + panel::BUTTON_HEIGHT
         + panel::PADDING;
-    let panel = panel::centered(area, Size::from((WIDTH, height)));
+    let panel = panel::centered(area, Size::from((width, height)));
     let rows = (0..rows.saturating_sub(first).min(ROWS_SHOWN))
         .map(|i| {
             Rectangle::new(
                 panel.loc + Point::from((panel::PADDING - 10, ROWS_AT + i as i32 * ROW - 7)),
-                Size::from((WIDTH - 2 * panel::PADDING + 20, ROW)),
+                Size::from((width - 2 * panel::PADDING + 20, ROW)),
             )
         })
         .collect();
@@ -716,7 +718,11 @@ impl Pila {
         let (output, area) = self.output_named_or_first(Some(&panel.output))?;
         Some(ScenePanel {
             output: output.name(),
-            layout: layout(area, panel.rows.len(), panel.selected),
+            layout: crate::panel::fit(
+                |grow| layout(area, panel.rows.len(), panel.selected, grow),
+                |l| l.panel,
+                |l| items(panel, l, &self.config.colors),
+            ),
             selected: panel.selected,
             rounding: panel::rounding(&self.config),
             buffers: self.app_shortcuts.buffers.clone(),
@@ -926,10 +932,10 @@ mod tests {
     #[test]
     fn many_rows_scroll_to_the_selected_one() {
         let area = Rectangle::new((0, 0).into(), (1280, 800).into());
-        let few = layout(area, 3, 0);
+        let few = layout(area, 3, 0, 0);
         assert_eq!(few.rows.len(), 3);
         assert!(area.contains_rect(few.panel));
-        let many = layout(area, 20, 15);
+        let many = layout(area, 20, 15, 0);
         assert_eq!(many.rows.len(), ROWS_SHOWN);
         assert!(many.first <= 15 && 15 < many.first + ROWS_SHOWN);
         for row in &many.rows {

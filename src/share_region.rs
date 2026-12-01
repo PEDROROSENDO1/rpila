@@ -131,9 +131,21 @@ fn clamp(point: Point<f64, Logical>, geo: Rectangle<i32, Logical>) -> Point<f64,
     ))
 }
 
-/// The guide's line: what to do, then the rectangle's size in the stream's
-/// pixels (`size`) once there is one.
-fn items(colors: &Colors, screenshot: bool, size: Option<(i32, i32)>) -> Vec<Item> {
+/// The guide's width: `GUIDE_WIDTH`, or what its first line needs in the
+/// language in use (the one with the size is shorter, and changes as the
+/// rectangle does: not measured).
+fn guide_width(screenshot: bool) -> i32 {
+    let first = if screenshot {
+        tr("Drag over what to take")
+    } else {
+        tr("Drag over what to share")
+    };
+    panel::banner_width(first, GUIDE_WIDTH)
+}
+
+/// The guide's line, on one `width` wide: what to do, then the rectangle's
+/// size in the stream's pixels (`size`) once there is one.
+fn items(colors: &Colors, screenshot: bool, size: Option<(i32, i32)>, width: i32) -> Vec<Item> {
     let line = match (size, screenshot) {
         (Some((w, h)), true) => tr_with(
             "{size}: let go to take it",
@@ -146,7 +158,7 @@ fn items(colors: &Colors, screenshot: bool, size: Option<(i32, i32)>) -> Vec<Ite
         (None, true) => tr("Drag over what to take").to_string(),
         (None, false) => tr("Drag over what to share").to_string(),
     };
-    vec![panel::banner(line, GUIDE_WIDTH, colors)]
+    vec![panel::banner(line, width, colors)]
 }
 
 impl Pila {
@@ -314,7 +326,7 @@ impl Pila {
         }
         .or_else(|| self.space.outputs().next().cloned())?;
         let area = self.space.output_geometry(&output)?;
-        let guide = panel::banner_rect(area, GUIDE_WIDTH);
+        let guide = panel::banner_rect(area, guide_width(self.share_picker_screenshot()));
         Some(SceneRegion {
             guide_output: output.name(),
             guide,
@@ -368,9 +380,14 @@ impl Pila {
         let screenshot = self.share_picker_screenshot();
         let scale = self.panel_text_scale(&view.guide_output);
         let key = TextKey {
-            items: items(&self.config.colors, screenshot, self.region_size()),
+            items: items(
+                &self.config.colors,
+                screenshot,
+                self.region_size(),
+                view.guide.size.w,
+            ),
             caps: panel::key_caps(&self.config.colors),
-            size: (GUIDE_WIDTH, panel::BANNER_HEIGHT),
+            size: (view.guide.size.w, panel::BANNER_HEIGHT),
             scale,
         };
         let Some(selecting) = self.share_picker.region.as_mut() else {

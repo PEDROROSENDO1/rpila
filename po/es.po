@@ -202,7 +202,7 @@ msgstr "Sin asignar"
 
 #: src/window_menu.rs
 msgid "On all workspaces"
-msgstr "En todos los espacios"
+msgstr "En todos los espacios de trabajo"
 
 #: src/shortcuts_view.rs
 msgid "Open a terminal"
@@ -349,7 +349,7 @@ msgstr "región de {output} {geometry}"
 
 #: src/shortcuts_view.rs
 msgid "right drag"
-msgstr "arrastrar (der.)"
+msgstr "arrastrar con el botón derecho"
 
 #: src/capture_indicator.rs
 msgid "screen {output}"

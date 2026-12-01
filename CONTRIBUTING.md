@@ -48,6 +48,9 @@ marks (`i18n::tr`, `i18n::tr_with`, `i18n::tr_later` on a literal), written agai
   (Poedit or any `.po` editor), and add it to `CATALOGS` in `src/i18n.rs`.
 - **After the template changes:** `msgmerge -U po/<language>.po po/pila.pot`. Texts the code no
   longer has become obsolete (`#~`); a test fails on any left as live entries.
+- **Length:** panels grow to fit a translation (English's sizes are their least), so translate
+  naturally rather than to a length; buttons and the share picker's tabs keep their size, so keep
+  their labels short.
 - **Placeholders:** keep each `{name}` as it is, in the order the language needs (a test checks a
   translation has the same ones).
 - **Review:** a machine translation is a fine first draft, but a language ships only after someone

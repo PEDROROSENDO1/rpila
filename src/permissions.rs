@@ -158,10 +158,10 @@ pub struct Layout {
     pub deny: Rectangle<i32, Logical>,
 }
 
-/// Lay out the prompt centered in `area`, narrower than `WIDTH` on an output
-/// that is.
-pub fn layout(area: Rectangle<i32, Logical>) -> Layout {
-    let width = WIDTH.min(area.size.w - 2 * panel::PADDING);
+/// Lay out the prompt centered in `area`, `grow` wider than `WIDTH` (its
+/// text in a longer language, `panel::fit`), narrower on an output that is.
+pub fn layout(area: Rectangle<i32, Logical>, grow: i32) -> Layout {
+    let width = (WIDTH + grow).min(area.size.w - 2 * panel::PADDING);
     let body_bottom = LASTS_AT + NOTE_HEIGHT;
     let height = body_bottom + panel::FOOTER_GAP + panel::BUTTON_HEIGHT + panel::PADDING;
     let panel = panel::centered(area, Size::from((width, height)));
@@ -929,7 +929,11 @@ impl Pila {
         let (output, area) = self.output_named_or_first(Some(&shown.output))?;
         Some(ScenePrompt {
             output: output.name(),
-            layout: layout(area),
+            layout: panel::fit(
+                |grow| layout(area, grow),
+                |l| l.panel,
+                |l| items(shown, l, &self.config.colors),
+            ),
             rounding: panel::rounding(&self.config),
             buffers: self.capture_permissions.buffers.clone(),
         })
@@ -1107,11 +1111,11 @@ mod tests {
     #[test]
     fn prompt_layout_fits_inside_panel_without_overlapping_buttons() {
         let narrow = Rectangle::new((0, 0).into(), (480, 800).into());
-        let l = layout(narrow);
+        let l = layout(narrow, 0);
         assert!(narrow.contains_rect(l.panel));
         assert!(l.panel.contains_rect(l.deny) && !l.allow.overlaps(l.deny));
         let area = Rectangle::new((0, 0).into(), (1280, 800).into());
-        let l = layout(area);
+        let l = layout(area, 0);
         assert!(area.contains_rect(l.panel));
         assert!(l.panel.contains_rect(l.allow));
         assert!(l.panel.contains_rect(l.deny));

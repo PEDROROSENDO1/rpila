@@ -83,6 +83,17 @@ pub fn tr(english: &'static str) -> &'static str {
     }
 }
 
+/// Every translation of the language in use (none in English): for the
+/// panels to measure (`text::measure`).
+pub fn translations() -> Vec<&'static str> {
+    match ACTIVE.load(Ordering::Relaxed).checked_sub(1) {
+        Some(index) => parsed().get(index).map_or_else(Vec::new, |c| {
+            c.messages.values().map(String::as_str).collect()
+        }),
+        None => Vec::new(),
+    }
+}
+
 /// `english` in the language in use, its `{name}` placeholders filled from
 /// `args`. A translation keeps the placeholders, in the order its language
 /// needs.

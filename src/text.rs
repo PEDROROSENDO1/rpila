@@ -5,7 +5,11 @@
 //! background thread. Until it's done `render_title` returns `None` and title
 //! bars are drawn without text; then `init`'s callback asks for a redraw.
 
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::sync::Locked;
 
 use cosmic_text::{
     Attrs, Buffer, Color, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
@@ -22,6 +26,33 @@ struct Fonts {
 }
 
 static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
+
+/// The widths the texts of Pila's panels take in the language in use, by
+/// font (size, bold) and text, in logical pixels: measured off the loop
+/// (`measure`), read by the panels' layouts (`width`) so that they fit them.
+pub type Widths = HashMap<(u8, bool), HashMap<String, i32>>;
+
+static WIDTHS: Mutex<Option<Arc<Widths>>> = Mutex::new(None);
+
+/// The latest measurement asked for (`next_measure`): an older one coming
+/// back after it is dropped (`set_widths`, `add_widths`).
+static MEASURE: AtomicU64 = AtomicU64::new(0);
+
+/// Texts a layout asked for (`width`) that weren't measured, and those on
+/// their way (`take_missing`): a text filled in when shown, such as an
+/// app's name in a title. Only while there are widths (not in English).
+static MISSING: Mutex<Missing> = Mutex::new(Missing {
+    asked: Vec::new(),
+    on_their_way: Vec::new(),
+});
+
+struct Missing {
+    asked: Vec<(String, u8, bool)>,
+    on_their_way: Vec<(String, u8, bool)>,
+}
+
+/// At most this many texts wait to be measured: a panel shows a few.
+const MISSING_LIMIT: usize = 64;
 
 /// Set once loading the fonts found none (or couldn't start): no text will
 /// ever be drawn, so what's only text (the shortcuts panel) isn't shown.
@@ -303,18 +334,7 @@ fn render_with(
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    buffer.set_text(
-        &title,
-        &Attrs::new()
-            .family(Family::SansSerif)
-            .weight(if style.bold {
-                cosmic_text::Weight::BOLD
-            } else {
-                cosmic_text::Weight::NORMAL
-            }),
-        Shaping::Advanced,
-        None,
-    );
+    buffer.set_text(&title, &attrs(style), Shaping::Advanced, None);
     let line_width = |buffer: &mut cosmic_text::BorrowedWithFontSystem<'_, Buffer>| {
         buffer
             .layout_runs()
@@ -360,6 +380,138 @@ fn render_with(
         width: cropped,
         whole,
     })
+}
+
+/// `text`'s width in `size` (logical pixels) and `bold`, as `measure` found
+/// it; `None` if it wasn't measured (English, which the panels are made
+/// for, no fonts yet, or a text filled in when shown, such as an app's name).
+/// One that wasn't, while other texts were (a language other than English),
+/// is asked for (`take_missing`).
+pub fn width(text: &str, size: u8, bold: bool) -> Option<i32> {
+    let widths = WIDTHS.locked().clone()?;
+    if widths.is_empty() {
+        return None;
+    }
+    let found = widths.get(&(size, bold)).and_then(|w| w.get(text)).copied();
+    if found.is_none() {
+        let mut missing = MISSING.locked();
+        let missing = &mut *missing;
+        let key = (text.to_string(), size, bold);
+        if missing.asked.len() < MISSING_LIMIT
+            && !missing.asked.contains(&key)
+            && !missing.on_their_way.contains(&key)
+        {
+            missing.asked.push(key);
+        }
+    }
+    found
+}
+
+/// The texts `width` didn't find since the last call, now on their way:
+/// to measure (`measure`) and add (`add_widths`).
+pub fn take_missing() -> Vec<(String, u8, bool)> {
+    let mut missing = MISSING.locked();
+    let asked = std::mem::take(&mut missing.asked);
+    missing.on_their_way.extend(asked.iter().cloned());
+    asked
+}
+
+/// A number for a new measurement: `set_widths` keeps only the latest's.
+pub fn next_measure() -> u64 {
+    MEASURE.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The measurement in use (for `add_widths`).
+pub fn current_measure() -> u64 {
+    MEASURE.load(Ordering::Relaxed)
+}
+
+/// Use `widths`, measured for `measure` (`next_measure`), unless a newer
+/// measurement was asked for since. Whether they're in use.
+pub fn set_widths(measure: u64, widths: Widths) -> bool {
+    if MEASURE.load(Ordering::Relaxed) != measure {
+        return false;
+    }
+    *WIDTHS.locked() = Some(Arc::new(widths));
+    let mut missing = MISSING.locked();
+    missing.asked.clear();
+    missing.on_their_way.clear();
+    true
+}
+
+/// Add `widths` of texts `take_missing` gave, measured while `measure` was
+/// in use, unless another is now. Whether they're in use.
+pub fn add_widths(measure: u64, widths: Widths) -> bool {
+    if MEASURE.load(Ordering::Relaxed) != measure {
+        return false;
+    }
+    let mut current = WIDTHS.locked();
+    let mut all: Widths = current.as_deref().cloned().unwrap_or_default();
+    let mut missing = MISSING.locked();
+    for (font, texts) in widths {
+        for (text, width) in texts {
+            let key = (text.clone(), font.0, font.1);
+            missing.on_their_way.retain(|k| *k != key);
+            all.entry(font).or_default().insert(text, width);
+        }
+    }
+    *current = Some(Arc::new(all));
+    true
+}
+
+/// The widths of `texts` in their sizes and weights, on one line, in
+/// logical pixels as `render_text` crops them; off the loop, as shaping
+/// may load a fallback font from disk (CJK). The fonts are locked for one
+/// text at a time: a title bar drawn on the loop meanwhile waits for one at
+/// most. Empty without fonts.
+pub fn measure(texts: &[(String, u8, bool)]) -> Widths {
+    let mut widths = Widths::new();
+    let Some(fonts) = FONTS.get() else {
+        return widths;
+    };
+    for (text, size, bold) in texts {
+        let Ok(mut fonts) = fonts.lock() else {
+            break;
+        };
+        let style = Style {
+            size: f32::from(*size),
+            bold: *bold,
+        };
+        let width = shaped_width(&mut fonts.system, text, style);
+        widths
+            .entry((*size, *bold))
+            .or_default()
+            .insert(text.clone(), width.ceil() as i32 + 1);
+    }
+    widths
+}
+
+/// How wide `text` is on one line in `style`, at scale 1, as
+/// `render_with` shapes it.
+fn shaped_width(system: &mut FontSystem, text: &str, style: Style) -> f32 {
+    let mut buffer = Buffer::new(system, Metrics::new(style.size, style.size * 2.0));
+    let mut buffer = buffer.borrow_with(system);
+    buffer.set_wrap(Wrap::None);
+    buffer.set_size(None, None);
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    buffer.set_text(&text, &attrs(style), Shaping::Advanced, None);
+    buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0, f32::max)
+}
+
+fn attrs(style: Style) -> Attrs<'static> {
+    Attrs::new()
+        .family(Family::SansSerif)
+        .weight(if style.bold {
+            cosmic_text::Weight::BOLD
+        } else {
+            cosmic_text::Weight::NORMAL
+        })
 }
 
 /// Whether `text` in `style` fits on one line `max_width` logical pixels

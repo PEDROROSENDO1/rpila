@@ -827,7 +827,24 @@ Key flows and invariants:
   has `PADDING` around its content, its title in the same place (`panel::title`) and a footer at
   its bottom (`panel::footer`: a note at the right), `FOOTER` under its content, and its
   dimmed lines under the title are `panel::note`s. No panel shows
-  key hints: their keys are in the manual. The switcher and
+  key hints: their keys are in the manual. Sizes are designed for English
+  and grow for a longer language: `Pila::measure_panel_texts` measures every
+  translation in the type scale's fonts on a thread (`text::measure`, the fonts
+  locked one text at a time) when the fonts come and when the language changes,
+  into a table `text::width` reads (empty in English: nothing measured, nothing
+  grows); a text a layout asks for that isn't there (an app's or program's name
+  in a title) is asked for by `text::width` and measured from the next
+  `Pila::draw_panel_text` (`measure_missing_texts`); each result redraws and
+  draws the panels' text again. Layouts stay pure functions of what they're
+  given: the dialogs and the share picker take a `grow` that `panel::fit`
+  finds from their items (`panel::overflow`: the widest line across the panel,
+  starting in its left half and ending at its padding, so not a button's
+  label), within their output; the window menu's width is its widest label's
+  (`window_menu::width`), a banner's its line's (`panel::banner_width`; the
+  region guide's its first line's, as the one with the size changes while
+  dragging), and the cheatsheet widens each column for its keys
+  (`panel::caps_width`) and what they do (`shortcuts_view::Extra`). Buttons
+  and tabs keep their size. The switcher and
   the window menu have no title, and tighter room of their own. Texts and keycaps are `Item`s
   drawn by `draw_text` on a thread into one image the size of the panel (`TextKey` says what it
   shows, the keycaps in `key_caps`), shown as one texture by `ContentImage`. Every panel asks
@@ -971,6 +988,7 @@ Key flows and invariants:
   again by a reload that changes `[environment]` (first in `apply_config`, so the tray's texts
   have it; a change redraws every output). The active catalog is a global (an atomic index), as
   the tray's D-Bus thread reads it too; `tr` returns a `&'static str` from the parsed catalogs.
+  Panels grow for a language's longer texts (*Panels*).
   The log, `pila msg`, the command line and a config error's details stay in English. Tests:
   `po/pila.pot` is exactly the texts the code marks (extracted from `src/`), each catalog has
   only those (an obsolete one fails until merged) with the same placeholders; the test harness

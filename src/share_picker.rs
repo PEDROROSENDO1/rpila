@@ -292,7 +292,9 @@ pub struct Layout {
 /// `first_row` shown), in the middle of `area`. With both kinds, they're on
 /// tabs, `tab` shown, the panel the same on either. The outputs' rows are
 /// centered, three to a row; the windows' rows a grid in the middle. With
-/// `remember`, the Remember row under them.
+/// `remember`, the Remember row under them. `grow` wider than its tiles
+/// need for its text in a longer language (`panel::fit`), as far as
+/// `area` has room.
 pub fn layout(
     area: Rectangle<i32, Logical>,
     outputs: usize,
@@ -300,6 +302,7 @@ pub fn layout(
     tab: Tab,
     first_row: usize,
     remember: bool,
+    grow: i32,
 ) -> Layout {
     let tabbed = outputs > 0 && windows > 0;
     let outputs_shown = if outputs == 0 && windows == 0 {
@@ -338,6 +341,7 @@ pub fn layout(
         .flatten()
         .fold((0, 0), |(w, h), (cw, ch)| (w.max(cw), h.max(ch)));
     let width = (2 * PADDING + content.0).max(MIN_WIDTH);
+    let width = width + grow.min(area.size.w - 2 * PADDING - width).max(0);
     let top = if tabbed {
         TILES_AT + BUTTON_HEIGHT + TABS_GAP
     } else {
@@ -925,13 +929,29 @@ impl Pila {
         let shown = self.share_picker.shown.as_ref()?;
         let (output, area) = self.output_named_or_first(Some(&shown.output))?;
         let (outputs, windows) = shown.counts();
-        let layout = layout(
-            area,
-            outputs,
-            windows,
-            shown.tab,
-            shown.first_window_row(),
-            shown.remember.is_some(),
+        let layout = crate::panel::fit(
+            |grow| {
+                layout(
+                    area,
+                    outputs,
+                    windows,
+                    shown.tab,
+                    shown.first_window_row(),
+                    shown.remember.is_some(),
+                    grow,
+                )
+            },
+            |l| l.panel,
+            |l| {
+                items(
+                    l,
+                    shown.app.as_deref(),
+                    shown.ask.sources(),
+                    matches!(shown.ask, Ask::Screenshot(_)),
+                    &[],
+                    &self.config.colors,
+                )
+            },
         );
         let mut previews = Vec::new();
         let mut shown_windows = Vec::new();
@@ -1473,7 +1493,7 @@ mod tests {
             windows: false,
         };
         let picker = items(
-            &layout(area(), 1, 0, Tab::Screens, 0, false),
+            &layout(area(), 1, 0, Tab::Screens, 0, false, 0),
             Some("App"),
             monitors,
             false,
@@ -1520,7 +1540,7 @@ mod tests {
     #[test]
     fn the_panel_is_centered_with_its_tiles_and_buttons_inside() {
         for count in 1..=5 {
-            let layout = layout(area(), count, 0, Tab::Screens, 0, false);
+            let layout = layout(area(), count, 0, Tab::Screens, 0, false, 0);
             assert_eq!(layout.tiles.len(), count);
             assert!(layout.tabs.is_empty(), "no tabs with one kind");
             let panel = layout.panel;
@@ -1528,7 +1548,7 @@ mod tests {
             assert_inside(&layout, &format!("{count} outputs"));
         }
         // Three to a row, then another row.
-        let four = layout(area(), 4, 0, Tab::Screens, 0, false);
+        let four = layout(area(), 4, 0, Tab::Screens, 0, false, 0);
         assert_eq!(
             four.tiles[3].loc.y,
             four.tiles[0].loc.y + TILE.1 + LABEL_GAP + LABEL_HEIGHT + ROW_GAP
@@ -1540,8 +1560,8 @@ mod tests {
     #[test]
     fn the_remember_row_is_between_the_tiles_and_the_footer() {
         for (outputs, windows, tab) in [(1, 0, Tab::Screens), (2, 7, Tab::Windows)] {
-            let without = layout(area(), outputs, windows, tab, 0, false);
-            let with = layout(area(), outputs, windows, tab, 0, true);
+            let without = layout(area(), outputs, windows, tab, 0, false, 0);
+            let with = layout(area(), outputs, windows, tab, 0, true, 0);
             assert_eq!(without.remember, None);
             let row = with.remember.expect("the row");
             assert_inside(&with, "with Remember");
@@ -1563,8 +1583,8 @@ mod tests {
     fn outputs_and_windows_are_on_tabs() {
         let small = Rectangle::new((0, 0).into(), (1280, 800).into());
         for outputs in [2, 4] {
-            let screens = layout(small, outputs, 12, Tab::Screens, 0, false);
-            let windows = layout(small, outputs, 12, Tab::Windows, 0, false);
+            let screens = layout(small, outputs, 12, Tab::Screens, 0, false, 0);
+            let windows = layout(small, outputs, 12, Tab::Windows, 0, false, 0);
             for (layout, tab) in [(&screens, Tab::Screens), (&windows, Tab::Windows)] {
                 assert_eq!(
                     layout.tabs.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
@@ -1583,12 +1603,12 @@ mod tests {
             assert_eq!(windows.shown, (outputs..outputs + 10).collect::<Vec<_>>());
         }
         // Scrolled: the second and third rows of windows.
-        let scrolled = layout(small, 2, 12, Tab::Windows, 1, false);
+        let scrolled = layout(small, 2, 12, Tab::Windows, 1, false, 0);
         assert_eq!(scrolled.shown, [7, 8, 9, 10, 11, 12, 13]);
         assert_eq!(scrolled.shown.len(), scrolled.tiles.len());
         // Past the end: the last two rows.
         assert_eq!(
-            layout(small, 2, 12, Tab::Windows, 5, false).shown,
+            layout(small, 2, 12, Tab::Windows, 5, false, 0).shown,
             scrolled.shown
         );
     }
@@ -1596,7 +1616,7 @@ mod tests {
     /// Windows alone: no tabs, their rows a grid in the middle.
     #[test]
     fn windows_alone_have_no_tabs() {
-        let layout = layout(area(), 0, 3, Tab::Windows, 0, false);
+        let layout = layout(area(), 0, 3, Tab::Windows, 0, false, 0);
         assert!(layout.tabs.is_empty());
         assert_eq!(layout.tab, None);
         assert_eq!(layout.shown, [0, 1, 2]);
@@ -1606,7 +1626,7 @@ mod tests {
         let right = panel.loc.x + panel.size.w - (layout.tiles[2].loc.x + WINDOW_TILE.0);
         assert!((left - right).abs() <= 1, "centered: {left} and {right}");
         // A second row starts under the first's first tile.
-        let seven = super::layout(area(), 0, 7, Tab::Windows, 0, false);
+        let seven = super::layout(area(), 0, 7, Tab::Windows, 0, false, 0);
         assert_eq!(seven.tiles[5].loc.x, seven.tiles[0].loc.x);
     }
 

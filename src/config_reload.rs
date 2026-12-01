@@ -145,11 +145,13 @@ impl Pila {
     fn apply_config(&mut self, config: Config) {
         let old = std::mem::replace(&mut self.config, config);
         // A locale variable `[environment]` sets is Pila's language too:
-        // first, so that what follows (the tray's texts) has it.
+        // first, so that what follows (the tray's texts) has it; the panels
+        // are measured for it again.
         if old.environment != self.config.environment
             && crate::i18n::use_language(|name| self.config.variable(name))
         {
             self.queue_redraw();
+            self.measure_panel_texts();
         }
         if old.keyboard != self.config.keyboard {
             self.apply_keyboard_config();
