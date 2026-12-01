@@ -600,7 +600,8 @@ Key flows and invariants:
   one) inside the usable area of the output the pointer is on (`output_area`), so a top bar's
   exclusive zone never hides the bar the window is grabbed by; past it the pointer goes on alone,
   and onto another output the window follows. Escape during a move or resize (the keyboard filter, while
-  `grabbed_window` is one) sets `InputState::cancel_drag` and sends a motion where the pointer is
+  `pointer_grab_window` is one: an app's drag leaves Escape to the app) sets
+  `InputState::cancel_drag` and sends a motion where the pointer is
   (`Pila::cancel_drag`: a grab only hears the pointer); the grab then puts the window back
   (`MoveSurfaceGrab::origin`: its place, filled or snapped again with what it goes back to,
   on the output it filled, `MoveOrigin::output`, unless that's gone; a

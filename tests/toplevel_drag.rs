@@ -5,6 +5,9 @@ mod common;
 
 use common::client::{Ev, Window};
 use common::*;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 use wayland_client::protocol::{
     wl_data_device::WlDataDevice,
     wl_data_device_manager::{DndAction, WlDataDeviceManager},
@@ -88,9 +91,70 @@ fn a_window_attached_to_a_drag_follows_the_pointer_and_stays_where_dropped() {
     pila.move_by(100.0, 100.0);
     pila.stays(
         "the window where it was dropped",
-        std::time::Duration::from_millis(100),
+        Duration::from_millis(100),
         |s| rect(&window_in(s, "app").unwrap()["geometry"]).0 == x + 150,
     );
+}
+
+/// IPC events keep a carried window where it was, as for a move, and say
+/// where it went once, at the drop (docs/IPC.md).
+#[test]
+fn ipc_events_hold_a_carried_window_until_the_drop() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("app").size(300, 200).create();
+    let state = pila.wait_focus("app");
+    let (x, y, ..) = rect(&window_in(&state, "app").unwrap()["geometry"]);
+    let (mut writer, mut reader) = pila.ipc_connect();
+    writeln!(
+        writer,
+        "{}",
+        json!({ "request": "subscribe", "events": ["windows"] })
+    )
+    .unwrap();
+    assert_eq!(next_line(&mut reader).unwrap()["ok"], true);
+    let before = ipc_place(&next_line(&mut reader).unwrap());
+
+    let drag = press_and_prepare(&mut pila, &client, x as f64 + 40.0, y as f64 + 30.0);
+    drag.drag.attach(&client.toplevel(window), 40, 30);
+    start(&client, &drag, window);
+    pila.move_to(x as f64 + 240.0, y as f64 + 130.0);
+    wait_at(&mut pila, "app", x + 200, y + 100);
+    pila.move_by(-50.0, 20.0);
+    wait_at(&mut pila, "app", x + 150, y + 120);
+    let carried = lines_during(&mut reader, Duration::from_millis(300));
+    assert!(carried.is_empty(), "{carried:?}");
+
+    pila.release("left");
+    client.wait_logged("drag", "Cancelled");
+    let dropped = lines_during(&mut reader, Duration::from_millis(500));
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(ipc_place(&dropped[0]), (before.0 + 150, before.1 + 120));
+    let out = pila.msg(&["--json", "windows"]);
+    let now: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ipc_place(&now), ipc_place(&dropped[0]));
+}
+
+/// The next line of an IPC connection, or `None` if none comes in time.
+fn next_line(reader: &mut BufReader<UnixStream>) -> Option<Value> {
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(n) if n > 0 => Some(serde_json::from_str(&line).unwrap()),
+        _ => None,
+    }
+}
+
+/// The lines that come within `time`.
+fn lines_during(reader: &mut BufReader<UnixStream>, time: Duration) -> Vec<Value> {
+    reader.get_ref().set_read_timeout(Some(time)).unwrap();
+    std::iter::from_fn(|| next_line(reader)).collect()
+}
+
+/// Where a `windows` event or answer puts the window "app".
+fn ipc_place(answer: &Value) -> (i64, i64) {
+    let windows = answer["windows"].as_array().unwrap();
+    let app = windows.iter().find(|w| w["app_id"] == "app").unwrap();
+    (app["x"].as_i64().unwrap(), app["y"].as_i64().unwrap())
 }
 
 /// A tab dragged out: a new window attached before it maps opens under the

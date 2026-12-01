@@ -230,10 +230,11 @@ Timing details:
 - `colors` events fire when a reloaded configuration changes colors.
 - `captures` events fire as soon as a capture starts or a program's name is read, and a second
   after a capture ends.
-- While a window is being dragged or resized with the pointer (by its title bar, with `Mod`, or
-  carried by an app's drag, such as a tab dragged out of a browser), events keep its pre-drag `x`,
-  `y`, `width`, and `height` and emit a single update when the drag ends (avoiding per-frame
-  chatter).
+- While a window is being dragged or resized with the pointer (for example by its title bar, by
+  an edge, with `Mod`, or carried by an app's drag, such as a browser window dragged by its tab),
+  events keep its pre-drag `x`, `y`, `width`, and `height` and emit a single update when the drag
+  ends (avoiding per-frame chatter). A window that opens during the drag, such as a tab dragged
+  out of a browser, is held where it first appeared.
   Querying `windows` directly still returns the live coordinates.
 - Most events are sent once changes settle on screen (matching when taskbars are notified);
   `keyboard` events fire immediately, and monitor power events fire even when all monitors are off.
