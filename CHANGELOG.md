@@ -17,8 +17,8 @@
   Scripts that check `protocol == 1` for the other requests can accept `2`: nothing else changed.
 - **Added:** Pila's own text (its panels, the window menu, its notifications and its tray icon)
   follows your language, from `LANG`, `LC_MESSAGES` or `LANGUAGE` (an `[environment]` one counts,
-  and a reload applies it). Spanish is the first translation; translations are gettext catalogs
-  in `po/`, embedded in the binary (CONTRIBUTING.md, *Translations*).
+  and a reload applies it). Spanish and Simplified Chinese are the first translations; they're
+  gettext catalogs in `po/`, embedded in the binary (CONTRIBUTING.md, *Translations*).
 - **Changed:** Pila's panels grow to fit longer text in another language: the dialogs, the share
   picker, the window menu, the banners and each column of the shortcuts cheatsheet. In English
   they're as before.

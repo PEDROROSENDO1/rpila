@@ -489,8 +489,9 @@ LANGUAGE = "es"
 ```
 
 `LANGUAGE` is ignored while the locale is `C` or unset (as gettext does): set `LANG` there instead,
-such as `LANG = "es_ES.UTF-8"`. Pila is translated into Spanish (`es`); text without a translation shows in English. The log,
-`pila msg` and the command line stay in English. Translations are welcome: see
+such as `LANG = "es_ES.UTF-8"`. Pila is translated into Spanish (`es`) and Simplified Chinese
+(`zh_CN`); text without a translation shows in English. The log, `pila msg` and the command line
+stay in English. Translations are welcome: see
 [Translations](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md#translations).
 
 ## The configuration file

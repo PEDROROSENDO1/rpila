@@ -22,7 +22,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 /// The embedded catalogs, by the language name locales use (`es`, `pt_BR`).
-const CATALOGS: &[(&str, &str)] = &[("es", include_str!("../po/es.po"))];
+const CATALOGS: &[(&str, &str)] = &[
+    ("es", include_str!("../po/es.po")),
+    ("zh_CN", include_str!("../po/zh_CN.po")),
+];
 
 /// The catalogs parsed, in `CATALOGS`' order; parsed once, when a language
 /// other than English is first chosen (`use_language`, at startup).
