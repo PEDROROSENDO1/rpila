@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 (2026-12-01)
 
 - **Fixed:** With `render-gpu = "auto"` on a system with no boot GPU, such as a system on a chip
   whose display controller and GPU are separate cards, Pila picks the card with connectors again
