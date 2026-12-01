@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-11-30)
 
 - **Added:** Tabs dragged out of a window become windows of their own that follow the pointer
   until the drop, and a window dragged by its tab moves with it, in apps that use the
