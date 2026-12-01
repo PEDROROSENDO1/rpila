@@ -2506,6 +2506,15 @@ impl Config {
         })
     }
 
+    /// A variable as the programs Pila starts get it: `[environment]`'s
+    /// first, else Pila's own; `None` if unset or removed there.
+    pub fn variable(&self, name: &str) -> Option<String> {
+        match self.environment.iter().find(|(n, _)| n == name) {
+            Some((_, value)) => value.clone(),
+            None => std::env::var(name).ok(),
+        }
+    }
+
     /// The terminal to run: the configured one, else the first of
     /// `TERMINALS` that is installed (`None` if none is).
     pub fn terminal_command(&self) -> Option<String> {

@@ -505,6 +505,8 @@ impl Pila {
         display: Display<Self>,
         config: Config,
     ) -> Self {
+        // Before anything that shows text (a notification below).
+        crate::i18n::use_language(|name| config.variable(name));
         let clock = Clock::new();
         let dh = display.handle();
 
@@ -574,8 +576,11 @@ impl Pila {
             let what = crate::config::keymap_description(kb);
             notify_after_startup(
                 &loop_handle,
-                "Keyboard layout not found",
-                format!("{what}: using the default keymap. Check [keyboard] in the config."),
+                crate::i18n::tr("Keyboard layout not found"),
+                crate::i18n::tr_with(
+                    "{keymap}: using the default keymap. Check [keyboard] in the config.",
+                    &[("keymap", &what)],
+                ),
             );
         }
         if kb.numlock {

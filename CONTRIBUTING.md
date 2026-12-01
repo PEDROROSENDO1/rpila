@@ -36,6 +36,25 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
   (verified by a test). Keep `config.example.toml`, `docs/MANUAL.md`, `docs/pila.1`, and `USAGE` in
   `src/main.rs` in sync when adding settings, bindings, or flags (tests check bindings and flags).
 
+## Translations
+
+Pila's own text (panels, window menu, notifications, tray icon) is translated with gettext
+catalogs, `po/<language>.po`, named as locales name the language (`es`, `pt_BR`). They are embedded
+in the binary, so nothing is installed for them. `po/pila.pot` is the template: the texts the code
+marks (`i18n::tr`, `i18n::tr_with`, `i18n::tr_later` on a literal), written again with
+`PILA_UPDATE_POT=1 cargo test --lib i18n` after changing one (a test fails until it is).
+
+- **A new language:** `msginit -i po/pila.pot -l <language> -o po/<language>.po`, translate it
+  (Poedit or any `.po` editor), and add it to `CATALOGS` in `src/i18n.rs`.
+- **After the template changes:** `msgmerge -U po/<language>.po po/pila.pot`. Texts the code no
+  longer has become obsolete (`#~`); a test fails on any left as live entries.
+- **Placeholders:** keep each `{name}` as it is, in the order the language needs (a test checks a
+  translation has the same ones).
+- **Review:** a machine translation is a fine first draft, but a language ships only after someone
+  who speaks it has checked it in context, on the real panels (`LANG=<language>.UTF-8 cargo run`
+  nested): short labels go wrong easily out of context.
+  Reviewers are credited in [`docs/TESTERS.md`](docs/TESTERS.md).
+
 ## Compatibility
 
 Existing user configs and `pila msg` scripts must continue to work across upgrades:

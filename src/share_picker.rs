@@ -32,6 +32,7 @@
 //! is the switcher's (`switcher_view::preview`): drawn as the panel is, the
 //! window drawing for the panel's output while it's shown.
 
+use crate::i18n::{tr, tr_with};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -98,8 +99,8 @@ pub enum Tab {
 impl Tab {
     pub fn name(self) -> &'static str {
         match self {
-            Tab::Screens => "Screens",
-            Tab::Windows => "Windows",
+            Tab::Screens => tr("Screens"),
+            Tab::Windows => tr("Windows"),
         }
     }
 
@@ -1089,7 +1090,7 @@ impl Pila {
                         .unwrap_or_default();
                     format!("{name}{size}")
                 }
-                Some(Source::Region) => "Region".to_string(),
+                Some(Source::Region) => tr("Region").to_string(),
                 Some(Source::Window(window)) => crate::switcher_view::caption(
                     &crate::foreign_toplevel::title(window),
                     &crate::foreign_toplevel::app_id(window),
@@ -1188,26 +1189,23 @@ fn items(
     let panel = layout.panel;
     let local = |r: Rectangle<i32, Logical>| (r.loc.x - panel.loc.x, r.loc.y - panel.loc.y);
     let (text, _, _) = crate::panel::text_colors(colors);
-    let what = match (sources.monitors, sources.windows) {
-        (true, false) => "a screen",
-        (false, true) => "a window",
-        _ => "a screen or a window",
-    };
-    let title = match app {
-        _ if screenshot => match app {
-            Some(app) => format!("Take a screenshot for {app}"),
-            None => "An app asks for a screenshot".to_string(),
-        },
-        Some(app) if sources.monitors && sources.windows => format!("Share with {app}"),
-        Some(app) => format!("Share {what} with {app}"),
-        None => format!("An app asks to share {what}"),
+    // Whole sentences, for translations.
+    let title = match (screenshot, sources.monitors, sources.windows, app) {
+        (true, .., Some(app)) => tr_with("Take a screenshot for {app}", &[("app", app)]),
+        (true, .., None) => tr("An app asks for a screenshot").to_string(),
+        (false, true, false, Some(app)) => tr_with("Share a screen with {app}", &[("app", app)]),
+        (false, false, true, Some(app)) => tr_with("Share a window with {app}", &[("app", app)]),
+        (false, _, _, Some(app)) => tr_with("Share with {app}", &[("app", app)]),
+        (false, true, false, None) => tr("An app asks to share a screen").to_string(),
+        (false, false, true, None) => tr("An app asks to share a window").to_string(),
+        (false, _, _, None) => tr("An app asks to share a screen or a window").to_string(),
     };
     let note = if screenshot {
-        "It will get a picture of what you pick, without the pointer."
+        tr("It will get a picture of what you pick, without the pointer.")
     } else if sources.windows {
-        "It will see everything in what you pick until it stops sharing."
+        tr("It will see everything in what you pick until it stops sharing.")
     } else {
-        "It will see everything the screen shows until it stops sharing."
+        tr("It will see everything the screen shows until it stops sharing.")
     };
     let mut items = vec![
         crate::panel::title(&title, panel.size.w, colors),
@@ -1228,7 +1226,7 @@ fn items(
     // Share's label on the accent, as the switcher's selected title, and
     // the tab shown's.
     let on_accent = colors.hover_icon;
-    let act = if screenshot { "Take" } else { "Share" };
+    let act = if screenshot { tr("Take") } else { tr("Share") };
     let tabs = layout.tabs.iter().map(|(tab, rect)| {
         let color = if Some(*tab) == layout.tab {
             on_accent
@@ -1240,7 +1238,7 @@ fn items(
     items.extend(crate::panel::button_labels(
         panel,
         (layout.share, act),
-        (layout.cancel, "Cancel"),
+        (layout.cancel, tr("Cancel")),
         colors,
     ));
     items.extend(
@@ -1249,8 +1247,11 @@ fn items(
     if let Some(row) = layout.remember {
         let (x, y) = local(row);
         let label = match app {
-            Some(app) => format!("Remember: share this with {app} again without asking"),
-            None => "Remember: share this with the app again without asking".to_string(),
+            Some(app) => tr_with(
+                "Remember: share this with {app} again without asking",
+                &[("app", app)],
+            ),
+            None => tr("Remember: share this with the app again without asking").to_string(),
         };
         items.push(Item::Text {
             text: label,

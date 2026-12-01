@@ -23,6 +23,7 @@
 //! Portal screen sharing and portal screenshots always use Pila's own picker
 //! (`share_picker.rs`) and grants (`screen_grants.rs`) and are unaffected.
 
+use crate::i18n::{tr, tr_with};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
@@ -259,8 +260,11 @@ pub fn evaluate(rules: &[PermissionRule], grants: &[Grant], executable: Option<&
 /// window), whatever it asked for first: the note under it says so.
 fn title(executable: Option<&str>) -> String {
     match executable {
-        Some(exe) => format!("Allow {} to capture your screen?", program_name(exe)),
-        None => "Allow an unknown program to capture your screen?".to_string(),
+        Some(exe) => tr_with(
+            "Allow {program} to capture your screen?",
+            &[("program", program_name(exe))],
+        ),
+        None => tr("Allow an unknown program to capture your screen?").to_string(),
     }
 }
 
@@ -1000,12 +1004,12 @@ fn items(shown: &Shown, layout: &Layout, colors: &Colors) -> Vec<Item> {
     let path_line = shown
         .key
         .executable()
-        .unwrap_or("Executable path unavailable")
+        .unwrap_or(tr("Executable path unavailable"))
         .to_string();
     // A program allowed may capture anything, whatever it asked for first.
-    let detail = "It will be able to see everything on your screen, and any window.";
+    let detail = tr("It will be able to see everything on your screen, and any window.");
     // Only the config keeps a permission past the session.
-    let lasts = "Allowed until you log out. To always allow it, add a [[permission]] rule.";
+    let lasts = tr("Allowed until you log out. To always allow it, add a [[permission]] rule.");
     let mut items = vec![
         panel::title(&title, width, colors),
         panel::note(&path_line, PATH_AT, width, colors),
@@ -1014,8 +1018,8 @@ fn items(shown: &Shown, layout: &Layout, colors: &Colors) -> Vec<Item> {
     ];
     items.extend(panel::button_labels(
         layout.panel,
-        (layout.allow, "Allow"),
-        (layout.deny, "Deny"),
+        (layout.allow, tr("Allow")),
+        (layout.deny, tr("Deny")),
         colors,
     ));
     items

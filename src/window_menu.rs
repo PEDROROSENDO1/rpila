@@ -18,6 +18,7 @@
 //! between frames (`MenuBuffers`), so an open menu costs a few elements and no
 //! damage unless the hover moves.
 
+use crate::i18n::tr;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -75,12 +76,12 @@ const ITEMS: [Item; 5] = [
 impl Item {
     fn label(self, window: &Window) -> &'static str {
         match self {
-            Item::Minimize => "Minimize",
-            Item::Maximize if fill_state(window).0 => "Restore",
-            Item::Maximize => "Maximize",
-            Item::AlwaysOnTop => "Always on top",
-            Item::AllWorkspaces => "On all workspaces",
-            Item::Close => "Close",
+            Item::Minimize => tr("Minimize"),
+            Item::Maximize if fill_state(window).0 => tr("Restore"),
+            Item::Maximize => tr("Maximize"),
+            Item::AlwaysOnTop => tr("Always on top"),
+            Item::AllWorkspaces => tr("On all workspaces"),
+            Item::Close => tr("Close"),
         }
     }
 

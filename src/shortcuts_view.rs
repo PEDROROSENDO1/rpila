@@ -11,6 +11,7 @@
 //! (`Pila::draw_shortcuts_text`), a single texture, and the panel shows once
 //! it's there; all of it goes when it's hidden.
 
+use crate::i18n::{tr, tr_later, tr_with};
 use std::{cell::RefCell, rc::Rc};
 
 use smithay::{
@@ -65,8 +66,8 @@ pub enum Heading {
 impl Heading {
     fn text(self) -> &'static str {
         match self {
-            Heading::Welcome => "Welcome to Pila",
-            Heading::Shortcuts => "Shortcuts",
+            Heading::Welcome => tr_later("Welcome to Pila"),
+            Heading::Shortcuts => tr_later("Shortcuts"),
         }
     }
 }
@@ -134,13 +135,19 @@ fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -
     };
     let mut items = vec![
         center(
-            Heading::Welcome.text().into(),
+            tr(Heading::Welcome.text()).into(),
             34,
             40,
             panel::WELCOME_TITLE,
             text,
         ),
-        center("A few keys to get going".into(), 74, 20, panel::NOTE, dim),
+        center(
+            tr("A few keys to get going").into(),
+            74,
+            20,
+            panel::NOTE,
+            dim,
+        ),
     ];
     for (i, row) in rows.iter().enumerate() {
         let y = WELCOME_ROWS_AT + i as i32 * WELCOME_ROW;
@@ -151,7 +158,7 @@ fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -
             size: panel::KEY,
         });
         items.push(Item::Text {
-            text: row.what.into(),
+            text: tr(row.what).into(),
             at: (WELCOME_WHAT_AT, y),
             w: WELCOME_WIDTH - WELCOME_WHAT_AT - 20,
             h: panel::CAP_HEIGHT,
@@ -177,7 +184,7 @@ fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -
 fn shortcuts_items(columns: &[Vec<Section>; 2], colors: &Colors) -> Vec<Item> {
     let (text, _, accent) = panel::text_colors(colors);
     let mut items = vec![panel::title(
-        Heading::Shortcuts.text(),
+        tr(Heading::Shortcuts.text()),
         SHORTCUTS_WIDTH,
         colors,
     )];
@@ -185,7 +192,7 @@ fn shortcuts_items(columns: &[Vec<Section>; 2], colors: &Colors) -> Vec<Item> {
         let mut y = SECTIONS_AT;
         for section in sections {
             items.push(Item::Text {
-                text: section.title.to_uppercase(),
+                text: tr(section.title).to_uppercase(),
                 at: (*column, y),
                 w: 380,
                 h: 16,
@@ -202,7 +209,7 @@ fn shortcuts_items(columns: &[Vec<Section>; 2], colors: &Colors) -> Vec<Item> {
                     size: panel::KEY,
                 });
                 items.push(Item::Text {
-                    text: row.what.into(),
+                    text: tr(row.what).into(),
                     at: (column + SECTION_WHAT_AT, y),
                     w: 380 - SECTION_WHAT_AT,
                     h: panel::CAP_HEIGHT,
@@ -260,54 +267,58 @@ type Matches = fn(&Action) -> bool;
 /// The welcome's rows: what they do, and the bindings that count as it. A
 /// row whose action has no binding is left out.
 const WELCOME: &[(&str, Matches)] = &[
-    ("Open a terminal", |a| *a == Action::Terminal),
-    ("Open the launcher", |a| *a == Action::Launcher),
-    ("Switch windows", |a| *a == Action::CycleFocus),
-    ("Close a window", |a| *a == Action::CloseFocused),
-    ("Quit Pila", Action::quits),
-    ("All the shortcuts", |a| *a == Action::ShowShortcuts),
+    (tr_later("Open a terminal"), |a| *a == Action::Terminal),
+    (tr_later("Open the launcher"), |a| *a == Action::Launcher),
+    (tr_later("Switch windows"), |a| *a == Action::CycleFocus),
+    (tr_later("Close a window"), |a| *a == Action::CloseFocused),
+    (tr_later("Quit Pila"), Action::quits),
+    (tr_later("All the shortcuts"), |a| {
+        *a == Action::ShowShortcuts
+    }),
 ];
 
 /// The full cheatsheet's sections, the first in the left column, the others
 /// in the right one. "Mouse" has Mod's drags, which aren't bindings.
 const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
     (
-        "Windows",
+        tr_later("Windows"),
         &[
-            ("Terminal", |a| *a == Action::Terminal),
-            ("Launcher", |a| *a == Action::Launcher),
-            ("Switch windows", |a| *a == Action::CycleFocus),
-            ("Overview", |a| {
+            (tr_later("Terminal"), |a| *a == Action::Terminal),
+            (tr_later("Launcher"), |a| *a == Action::Launcher),
+            (tr_later("Switch windows"), |a| *a == Action::CycleFocus),
+            (tr_later("Overview"), |a| {
                 *a == Action::Overview(crate::config::OverviewAction::Toggle)
             }),
-            ("Close", |a| *a == Action::CloseFocused),
-            ("Maximize", |a| *a == Action::ToggleMaximize),
-            ("Fullscreen", |a| *a == Action::ToggleFullscreen),
-            ("Minimize", |a| *a == Action::Minimize),
-            ("Snap to halves", |a| matches!(a, Action::SnapToward(_))),
+            (tr_later("Close"), |a| *a == Action::CloseFocused),
+            (tr_later("Maximize"), |a| *a == Action::ToggleMaximize),
+            (tr_later("Fullscreen"), |a| *a == Action::ToggleFullscreen),
+            (tr_later("Minimize"), |a| *a == Action::Minimize),
+            (tr_later("Snap to halves"), |a| {
+                matches!(a, Action::SnapToward(_))
+            }),
         ],
     ),
     (
-        "Workspaces",
+        tr_later("Workspaces"),
         &[
-            ("Go to one", |a| {
+            (tr_later("Go to one"), |a| {
                 matches!(a, Action::Workspace(WorkspaceTarget::Index(_)))
             }),
-            ("Move the window there", |a| {
+            (tr_later("Move the window there"), |a| {
                 matches!(a, Action::MoveToWorkspace(WorkspaceTarget::Index(_)))
             }),
         ],
     ),
-    ("Mouse", &[]),
+    (tr_later("Mouse"), &[]),
     (
         "Pila",
         &[
-            ("Show the desktop", |a| *a == Action::ShowDesktop),
-            ("Lock the screen", |a| {
+            (tr_later("Show the desktop"), |a| *a == Action::ShowDesktop),
+            (tr_later("Lock the screen"), |a| {
                 matches!(a, Action::Spawn(command)
                     if command.split_whitespace().next() == Some("swaylock"))
             }),
-            ("Quit", Action::quits),
+            (tr_later("Quit"), Action::quits),
         ],
     ),
 ];
@@ -352,7 +363,7 @@ pub fn combo_caps(combo: &KeyCombo) -> Vec<Cap> {
             } else {
                 "Ctrl"
             };
-            return vec![format!("{name} (tap)")];
+            return vec![tr_with("{key} (tap)", &[("key", name)])];
         }
     }
     let mut caps: Vec<Cap> = [
@@ -370,10 +381,10 @@ pub fn combo_caps(combo: &KeyCombo) -> Vec<Cap> {
         Trigger::Wheel(direction) => {
             use crate::config::WheelDirection;
             match direction {
-                WheelDirection::Up => "wheel ↑",
-                WheelDirection::Down => "wheel ↓",
-                WheelDirection::Left => "wheel ←",
-                WheelDirection::Right => "wheel →",
+                WheelDirection::Up => tr("wheel ↑"),
+                WheelDirection::Down => tr("wheel ↓"),
+                WheelDirection::Left => tr("wheel ←"),
+                WheelDirection::Right => tr("wheel →"),
             }
             .into()
         }
@@ -485,12 +496,12 @@ pub fn sections(config: &Config) -> Vec<Section> {
             if *title == "Mouse" {
                 rows = vec![
                     Row {
-                        keys: vec![mod_name.into(), "drag".into()],
-                        what: "Move a window",
+                        keys: vec![mod_name.into(), tr("drag").into()],
+                        what: tr_later("Move a window"),
                     },
                     Row {
-                        keys: vec![mod_name.into(), "right drag".into()],
-                        what: "Resize it",
+                        keys: vec![mod_name.into(), tr("right drag").into()],
+                        what: tr_later("Resize it"),
                     },
                 ];
             }
@@ -681,7 +692,10 @@ impl Pila {
         let mut notes = Vec::new();
         if shown.heading == Heading::Welcome {
             if let Some(path) = &self.config_path {
-                notes.push(format!("Settings: {}", home_relative(path)));
+                notes.push(tr_with(
+                    "Settings: {path}",
+                    &[("path", &home_relative(path))],
+                ));
             }
         }
         let layout_size = panel_size(shown.heading, &sections);
@@ -734,11 +748,12 @@ impl Pila {
                 serde_json::json!({
                     "shown": true,
                     "text": self.shortcuts_view.buffers.borrow().text.is_some(),
-                    "heading": view.heading.text(),
+                    // As drawn, in the language in use.
+                    "heading": tr(view.heading.text()),
                     "output": view.output,
                     "rect": crate::introspect::rect(view.rect),
-                    "rows": view.rows().map(|row| serde_json::json!([row.keys.join("+"), row.what])).collect::<Vec<_>>(),
-                    "sections": view.sections.iter().map(|s| s.title).collect::<Vec<_>>(),
+                    "rows": view.rows().map(|row| serde_json::json!([row.keys.join("+"), tr(row.what)])).collect::<Vec<_>>(),
+                    "sections": view.sections.iter().map(|s| tr(s.title)).collect::<Vec<_>>(),
                     "notes": view.notes,
                 })
             }

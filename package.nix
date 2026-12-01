@@ -49,6 +49,7 @@ rustPlatform.buildRustPackage {
       ./docs/IPC.md
       ./docs/MANUAL.md
       ./docs/pila.1
+      ./po
       ./resources
       ./scripts/capture-stream
       ./scripts/check

@@ -11,6 +11,7 @@
 //! `when_copied`): one pixel's worth of copying. Its panel is drawn as
 //! Pila's other panels (`panel.rs`), its text on a thread.
 
+use crate::i18n::tr;
 use std::{cell::RefCell, rc::Rc};
 
 use smithay::{
@@ -64,7 +65,11 @@ pub struct ScenePick {
 
 /// The panel's line.
 fn items(colors: &Colors) -> Vec<Item> {
-    vec![panel::banner("Click to pick a color".into(), WIDTH, colors)]
+    vec![panel::banner(
+        tr("Click to pick a color").into(),
+        WIDTH,
+        colors,
+    )]
 }
 
 impl Pila {

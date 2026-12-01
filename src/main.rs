@@ -365,13 +365,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(err) = config_error {
         state::notify_after_startup(
             &state.loop_handle,
-            "Invalid config, using the defaults",
+            pila::i18n::tr("Invalid config, using the defaults"),
             err,
         );
     } else if !state.config.warnings.is_empty() {
         let warnings = state.config.warnings.join("\n");
         tracing::warn!(%warnings, "config warning");
-        state::notify_after_startup(&state.loop_handle, "Config warning", warnings);
+        state::notify_after_startup(
+            &state.loop_handle,
+            pila::i18n::tr("Config warning"),
+            warnings,
+        );
     }
     // Nested, a pila on the side mustn't touch the login session's file.
     if backend != BackendKind::Winit {

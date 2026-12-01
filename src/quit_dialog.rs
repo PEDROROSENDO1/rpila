@@ -3,6 +3,7 @@
 //! `confirm-quit` binding pressed again quit; Escape or Cancel close it.
 //! `quit` itself never asks (`pila msg action quit`, a logout menu's).
 
+use crate::i18n::tr;
 use std::{cell::RefCell, rc::Rc};
 
 use serde_json::{json, Value};
@@ -24,9 +25,6 @@ use crate::{
 const WIDTH: i32 = 520;
 const NOTE_AT: i32 = 62;
 const NOTE_HEIGHT: i32 = 20;
-
-const TITLE: &str = "Quit Pila?";
-const NOTE: &str = "Every window will close.";
 
 /// The dialog's state (`Pila::quit_dialog`).
 #[derive(Default)]
@@ -204,13 +202,13 @@ impl Pila {
 fn items(layout: &Layout, colors: &Colors) -> Vec<Item> {
     let width = layout.panel.size.w;
     let mut items = vec![
-        panel::title(TITLE, width, colors),
-        panel::note(NOTE, NOTE_AT, width, colors),
+        panel::title(tr("Quit Pila?"), width, colors),
+        panel::note(tr("Every window will close."), NOTE_AT, width, colors),
     ];
     items.extend(panel::button_labels(
         layout.panel,
-        (layout.quit, "Quit"),
-        (layout.cancel, "Cancel"),
+        (layout.quit, tr("Quit")),
+        (layout.cancel, tr("Cancel")),
         colors,
     ));
     items

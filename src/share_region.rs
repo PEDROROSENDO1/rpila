@@ -13,6 +13,7 @@
 //! the outputs alone (`outline_elements`, by the backends beside the
 //! pointer), never in a capture.
 
+use crate::i18n::{tr, tr_with};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -133,10 +134,17 @@ fn clamp(point: Point<f64, Logical>, geo: Rectangle<i32, Logical>) -> Point<f64,
 /// The guide's line: what to do, then the rectangle's size in the stream's
 /// pixels (`size`) once there is one.
 fn items(colors: &Colors, screenshot: bool, size: Option<(i32, i32)>) -> Vec<Item> {
-    let act = if screenshot { "take" } else { "share" };
-    let line = match size {
-        Some((w, h)) => format!("{w} × {h}: let go to {act} it"),
-        None => format!("Drag over what to {act}"),
+    let line = match (size, screenshot) {
+        (Some((w, h)), true) => tr_with(
+            "{size}: let go to take it",
+            &[("size", &format!("{w} × {h}"))],
+        ),
+        (Some((w, h)), false) => tr_with(
+            "{size}: let go to share it",
+            &[("size", &format!("{w} × {h}"))],
+        ),
+        (None, true) => tr("Drag over what to take").to_string(),
+        (None, false) => tr("Drag over what to share").to_string(),
     };
     vec![panel::banner(line, GUIDE_WIDTH, colors)]
 }

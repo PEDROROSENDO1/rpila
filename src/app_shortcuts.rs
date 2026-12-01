@@ -21,6 +21,7 @@
 //! modal. The panel is modal while it's shown: every key and press is its,
 //! and every output is dimmed under it.
 
+use crate::i18n::{tr, tr_with};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -448,7 +449,7 @@ impl Pila {
             .find(|s| s.shortcuts.iter().any(|b| b.keys == Some(*keys)))
             .map(|s| {
                 if s.app.is_empty() {
-                    "another app".to_string()
+                    tr("another app").to_string()
                 } else {
                     s.app.clone()
                 }
@@ -600,7 +601,10 @@ impl Pila {
                 match taken {
                     Some(who) => {
                         let label = crate::shortcuts_view::combo_label(&keys);
-                        panel.refused = Some(format!("{label} is {who}'s"));
+                        panel.refused = Some(tr_with(
+                            "{keys} is {owner}'s",
+                            &[("keys", &label), ("owner", &who)],
+                        ));
                     }
                     None => {
                         // A row that had them gives them up.
@@ -790,11 +794,11 @@ fn items(panel: &Panel, layout: &Layout, colors: &Colors) -> Vec<Item> {
     let (text, dimmed, _) = panel::text_colors(colors);
     let width = layout.panel.size.w;
     let title = match &panel.app {
-        Some(app) => format!("Shortcuts for {app}"),
-        None => "An app asks for shortcuts".to_string(),
+        Some(app) => tr_with("Shortcuts for {app}", &[("app", app)]),
+        None => tr("An app asks for shortcuts").to_string(),
     };
     let note = panel.refused.clone().unwrap_or_else(|| {
-        "They work whichever window has the keyboard. Pick one and press its keys.".into()
+        tr("They work whichever window has the keyboard. Pick one and press its keys.").into()
     });
     let mut items = vec![
         panel::title(&title, width, colors),
@@ -825,7 +829,7 @@ fn items(panel: &Panel, layout: &Layout, colors: &Colors) -> Vec<Item> {
                 size: panel::KEY,
             }),
             None => items.push(Item::Text {
-                text: "Not set".into(),
+                text: tr("Not set").into(),
                 at: (KEYS_AT, y),
                 w: width - KEYS_AT - panel::PADDING,
                 h: panel::CAP_HEIGHT,
@@ -837,8 +841,8 @@ fn items(panel: &Panel, layout: &Layout, colors: &Colors) -> Vec<Item> {
     }
     items.extend(panel::button_labels(
         layout.panel,
-        (layout.save, "Save"),
-        (layout.cancel, "Cancel"),
+        (layout.save, tr("Save")),
+        (layout.cancel, tr("Cancel")),
         colors,
     ));
     items

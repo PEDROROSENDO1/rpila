@@ -957,6 +957,24 @@ Key flows and invariants:
   text one image from a thread, the panel shown only once it's there), in front of Pila's
   other panels but the color picker and the window menu. Locking cancels it. The state dump
   has it (`quit_dialog_json`).
+- **Translations** (`i18n.rs`, `po/`): Pila's own text (the panels, the window menu, its
+  notifications, the tray icon) goes through `i18n::tr` (as it is) or `i18n::tr_with` (with
+  `{name}` placeholders, so a translation can reorder them); a constant table marks its texts
+  with `i18n::tr_later` and its users translate them where they're shown, which keeps state and
+  comparisons on the English text. The English is the key (gettext's msgid): English has no
+  catalog, and what a catalog lacks shows in English. Sentences are whole texts, never put
+  together from pieces. The catalogs, `po/<language>.po`, are embedded (`CATALOGS`) and parsed
+  once with `polib` when a language other than English is chosen. The language is gettext's
+  choice (`LC_ALL`, `LC_MESSAGES`, `LANG`, then `LANGUAGE`'s list before it unless the locale is
+  C; `en` ends the search, as English is built in) over the variables as Pila's programs get them
+  (`Config::variable`: `[environment]` first), made in `Pila::new` before anything shows text and
+  again by a reload that changes `[environment]` (first in `apply_config`, so the tray's texts
+  have it; a change redraws every output). The active catalog is a global (an atomic index), as
+  the tray's D-Bus thread reads it too; `tr` returns a `&'static str` from the parsed catalogs.
+  The log, `pila msg`, the command line and a config error's details stay in English. Tests:
+  `po/pila.pot` is exactly the texts the code marks (extracted from `src/`), each catalog has
+  only those (an obsolete one fails until merged) with the same placeholders; the test harness
+  runs Pila with `LANG=C.UTF-8` and no `LANGUAGE`/`LC_*`, so English.
 - **Simple protocols** (viewporter, fractional-scale, data-control, xdg-foreign, …) live in
   `handlers/protocols.rs`: globals are created in `init_globals`, and only state a handler
   must return is kept (`Pila::globals`). Every Smithay protocol dispatches through its

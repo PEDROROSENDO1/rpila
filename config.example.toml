@@ -135,7 +135,8 @@ default-bindings = true
 # XAUTHORITY, XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE, PILA_SOCKET, PILA_OUTPUT,
 # plus XCURSOR_THEME/XCURSOR_SIZE when set in [cursor]) cannot be overridden.
 # Defaults below prefer Wayland with Xwayland fallback; override or set false
-# to drop any entry.
+# to drop any entry. Locale variables set here (LANG, LANGUAGE, LC_ALL,
+# LC_MESSAGES) are also the language of Pila's own text, at once.
 [environment]
 # SDL_VIDEODRIVER = "wayland,x11"  # e.g.: SDL 2 (may break games with older bundled SDL)
 # GDK_BACKEND = "wayland,x11"      # e.g.: GTK already defaults to Wayland

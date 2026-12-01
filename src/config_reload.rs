@@ -14,6 +14,7 @@
 //! `[[output]]` (mode, scale and position on a TTY; the nested output's
 //! scale). `autostart` only runs at startup.
 
+use crate::i18n::{tr, tr_with};
 use std::{
     ffi::OsString,
     mem::MaybeUninit,
@@ -128,21 +129,28 @@ impl Pila {
                 self.apply_config(config);
                 info!("config reloaded");
                 if warnings.is_empty() {
-                    self.notify("Config reloaded", "");
+                    self.notify(tr("Config reloaded"), "");
                 } else {
                     warn!(%warnings, "config warning");
-                    self.notify_error("Config reloaded with a warning", &warnings);
+                    self.notify_error(tr("Config reloaded with a warning"), &warnings);
                 }
             }
             Err(err) => {
                 warn!(%err, "config not reloaded; keeping the running one");
-                self.notify_error("Config not reloaded", &err);
+                self.notify_error(tr("Config not reloaded"), &err);
             }
         }
     }
 
     fn apply_config(&mut self, config: Config) {
         let old = std::mem::replace(&mut self.config, config);
+        // A locale variable `[environment]` sets is Pila's language too:
+        // first, so that what follows (the tray's texts) has it.
+        if old.environment != self.config.environment
+            && crate::i18n::use_language(|name| self.config.variable(name))
+        {
+            self.queue_redraw();
+        }
         if old.keyboard != self.config.keyboard {
             self.apply_keyboard_config();
         }
@@ -268,10 +276,10 @@ impl Pila {
                 "invalid keyboard config; keeping the current keymap"
             );
             self.notify_error(
-                "Keyboard config not applied",
-                &format!(
-                    "{}: xkbcommon doesn't know it; keeping the current keymap.",
-                    crate::config::keymap_description(&kb)
+                tr("Keyboard config not applied"),
+                &tr_with(
+                    "{keymap}: xkbcommon doesn't know it; keeping the current keymap.",
+                    &[("keymap", &crate::config::keymap_description(&kb))],
                 ),
             );
         }
@@ -318,16 +326,7 @@ impl Pila {
     /// and tray are: an `[environment]` one first, else Pila's own; `None`
     /// without one.
     pub(crate) fn session_bus_address(&self) -> Option<String> {
-        const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
-        match self
-            .config
-            .environment
-            .iter()
-            .find(|(name, _)| *name == BUS)
-        {
-            Some((_, value)) => value.clone(),
-            None => std::env::var(BUS).ok(),
-        }
+        self.config.variable("DBUS_SESSION_BUS_ADDRESS")
     }
 }
 

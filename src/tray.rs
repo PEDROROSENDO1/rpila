@@ -16,6 +16,7 @@
 //! from zbus's thread; a Stop chosen comes back to the event loop, which ends
 //! that capture (`Pila::stop_capture`).
 
+use crate::i18n::{tr, tr_with};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc, Mutex},
@@ -100,7 +101,10 @@ impl Pila {
             captures: stops.iter().map(|(_, c)| c.describe()).collect(),
             stops: stops
                 .iter()
-                .map(|(id, c)| (*id, format!("Stop {}", c.describe())))
+                .map(|(id, c)| {
+                    let capture = c.describe();
+                    (*id, tr_with("Stop {capture}", &[("capture", &capture)]))
+                })
                 .collect(),
             icon: icon(crate::panel::accent(&self.config.colors)),
         };
@@ -398,7 +402,7 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn title(&self) -> &str {
-        "Screen capture"
+        tr("Screen capture")
     }
 
     #[zbus(property)]
@@ -432,7 +436,7 @@ impl StatusNotifierItem {
         (
             String::new(),
             Vec::new(),
-            "Capturing the screen".to_string(),
+            tr("Capturing the screen").to_string(),
             captures,
         )
     }

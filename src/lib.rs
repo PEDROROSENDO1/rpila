@@ -43,6 +43,7 @@ pub mod grabs;
 pub mod handlers;
 pub mod headless;
 pub mod hot_corner;
+pub mod i18n;
 pub mod idle;
 pub mod input;
 pub mod input_method;

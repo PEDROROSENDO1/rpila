@@ -110,15 +110,32 @@ impl Capturer {
 
     /// For people, as `pila msg captures` writes it: the app, what, how.
     pub fn describe(&self) -> String {
+        use crate::i18n::tr_with;
         let what = match &self.target {
-            Captured::Output(output) => format!("screen {output}"),
-            Captured::Region(output, rect) => format!(
-                "region of {output} {}x{}+{}+{}",
-                rect.size.w, rect.size.h, rect.loc.x, rect.loc.y
+            Captured::Output(output) => tr_with("screen {output}", &[("output", output)]),
+            Captured::Region(output, rect) => tr_with(
+                "region of {output} {geometry}",
+                &[
+                    ("output", output),
+                    (
+                        "geometry",
+                        &format!(
+                            "{}x{}+{}+{}",
+                            rect.size.w, rect.size.h, rect.loc.x, rect.loc.y
+                        ),
+                    ),
+                ],
             ),
-            Captured::Window { app_id, .. } => format!("window {app_id}"),
+            Captured::Window { app_id, .. } => tr_with("window {app_id}", &[("app_id", app_id)]),
         };
-        format!("{} ({what}, {})", self.app, self.protocol.name())
+        tr_with(
+            "{app} ({what}, {protocol})",
+            &[
+                ("app", &self.app),
+                ("what", &what),
+                ("protocol", self.protocol.name()),
+            ],
+        )
     }
 
     pub fn json(&self) -> Value {

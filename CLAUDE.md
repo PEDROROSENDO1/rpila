@@ -298,6 +298,8 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   `let`-`else`, logging what means something went wrong. Clippy enforces it (`unwrap_used`,
   `expect_used`; tests are free to): such an `expect` carries `#[expect(clippy::expect_used,
   reason = "...")]`.
+- **Text:** what Pila shows goes through `i18n::tr`/`tr_with`, as whole sentences; then
+  `PILA_UPDATE_POT=1 cargo test --lib i18n` writes `po/pila.pot` (`i18n.rs`).
 - **Settings:** a new one is read when used or re-applied in `apply_config`. Its default is
   written in `config.example.toml` alone, as an active line (examples stay commented out, and
   come before it: `the_examples_come_before_the_value_they_would_replace`): the

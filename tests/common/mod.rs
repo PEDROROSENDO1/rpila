@@ -204,6 +204,10 @@ impl TestPila {
             // Crashes are logged with their backtrace without it.
             "RUST_BACKTRACE",
             "RUST_LIB_BACKTRACE",
+            // Pila's own text in English (`i18n.rs`); a test sets LANG.
+            "LANGUAGE",
+            "LC_ALL",
+            "LC_MESSAGES",
         ] {
             cmd.env_remove(var);
         }
@@ -212,6 +216,7 @@ impl TestPila {
         cmd.env("PILA_HEADLESS_CHECK_REDRAWS", "1")
             .env("PILA_HEADLESS_CHECK_INVARIANTS", "1")
             .env("XDG_RUNTIME_DIR", &dir)
+            .env("LANG", "C.UTF-8")
             .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
             .env("XDG_STATE_HOME", dir.join("state"))
             // No cursor theme: named cursors are the built-in arrow.

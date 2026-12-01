@@ -28,6 +28,7 @@ installation instructions, see
 - [Monitors](#monitors)
 - [Keyboard, mouse, and touchpad](#keyboard-mouse-and-touchpad)
 - [Input methods (Chinese, Japanese, Korean, ...)](#input-methods-chinese-japanese-korean-)
+- [Language](#language)
 - [The configuration file](#the-configuration-file)
 - [Building your desktop](#building-your-desktop)
 - [Screenshots and screen sharing](#screenshots-and-screen-sharing)
@@ -473,6 +474,24 @@ toolkits to bypass Pila and talk directly to `fcitx5` over D-Bus.
 Pila's keybindings always take priority over the input method. Candidate popups position themselves
 below the text cursor (or above if space is tight), staying clear of panels. Input methods are
 automatically disabled on the lock screen so passwords never pass through them.
+
+## Language
+
+Pila's own text (its panels, such as the share picker and the shortcuts cheatsheet, the window
+menu, its notifications and its tray icon) follows your locale, as other programs do: the first of
+`LC_ALL`, `LC_MESSAGES` and `LANG` that is set, with `LANGUAGE`'s list of fallbacks before it
+(unless the locale is `C`). A variable set under `[environment]` counts too, and a reload that
+changes it applies at once, so one line sets the language of Pila and of the apps it starts:
+
+```toml
+[environment]
+LANGUAGE = "es"
+```
+
+`LANGUAGE` is ignored while the locale is `C` or unset (as gettext does): set `LANG` there instead,
+such as `LANG = "es_ES.UTF-8"`. Pila is translated into Spanish (`es`); text without a translation shows in English. The log,
+`pila msg` and the command line stay in English. Translations are welcome: see
+[Translations](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md#translations).
 
 ## The configuration file
 
