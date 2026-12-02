@@ -1331,6 +1331,13 @@ fn the_noctalia_preset_puts_noctalia_in_the_default_tools_place() {
         crate::permissions::evaluate(&config.permission_rules, &[], Some("/usr/bin/noctalia")),
         crate::permissions::Decision::Allow
     );
+    // Noctalia's colors, where its template writes them (the file's own
+    // comment, and `the_noctalia_colors_template_sets_every_color`).
+    let preset: ConfigFile = toml::from_str(include_str!("../../resources/noctalia.toml")).unwrap();
+    assert_eq!(
+        preset.include,
+        Some(vec!["noctalia-colors.toml".to_string()])
+    );
 }
 
 #[test]
@@ -1825,6 +1832,44 @@ fn the_watch_follows_include_as_far_as_it_reads() {
     assert_eq!(Config::include_paths(&path), [dir.0.join("a.toml")]);
     std::fs::write(&path, "include = 5\n").unwrap();
     assert!(Config::include_paths(&path).is_empty());
+}
+
+/// Noctalia's template for Pila's colors (`resources/noctalia-template.toml`),
+/// rendered with one color for every token, is a config that sets every
+/// `[colors]` key: a new key without its line fails here.
+#[test]
+fn the_noctalia_colors_template_sets_every_color() {
+    let template = include_str!("../../resources/noctalia-template.toml");
+    let mut rendered = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rendered.push_str(&rest[..start]);
+        let end = start + rest[start..].find("}}").expect("a closed {{");
+        let token = &rest[start + 2..end];
+        rendered.push_str(if token.trim().ends_with(".hex_stripped") {
+            "102030"
+        } else {
+            assert!(token.trim().ends_with(".hex"), "{token}: as #rrggbb");
+            "#102030"
+        });
+        rest = &rest[end + 2..];
+    }
+    rendered.push_str(rest);
+    let config = Config::from_toml(&rendered, &no_env)
+        .unwrap_or_else(|err| panic!("resources/noctalia-template.toml: {err}\n{rendered}"));
+    let table: toml::Table = toml::from_str(&rendered).unwrap();
+    let written: Vec<&str> = table["colors"]
+        .as_table()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for (key, _) in config.colors.named() {
+        assert!(
+            written.contains(&key),
+            "resources/noctalia-template.toml lacks colors.{key}"
+        );
+    }
 }
 
 /// The `config.toml` Pila writes on first start (the example) sets every

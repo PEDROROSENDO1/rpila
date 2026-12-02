@@ -19,6 +19,10 @@
   quietly (no "Config reloaded" notification, only problems are shown). A warning says when the
   config file sets everything an included file sets in a table or key (as the generated
   `config.toml`, which sets every default, does for `[colors]`).
+- **Added:** Pila's title bars, switcher and panels can follow Noctalia's palette: a Noctalia
+  template, installed as `/usr/share/pila/noctalia-template.toml`, writes Pila's `[colors]` each
+  time its palette changes, and the Noctalia preset includes it. The manual also shows how to make
+  Noctalia's keyboard-layout widget switch the layout on Pila.
 - **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
   that asked is still connected, even if it gives up its request: a shell that times out a
   screenshot after a second took the prompt away before it could be answered. The answer counts

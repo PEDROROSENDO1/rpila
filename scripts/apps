@@ -60,6 +60,10 @@ installed), on two outputs, with resources/noctalia.toml and
     Super+s opens its control center;
   - Super+comma opens its settings window with Pila's title bar (the preset's
     window rule), whose maximize button maximizes it;
+  - its template (resources/noctalia-template.toml, enabled in its config as
+    the preset says) writes Pila's [colors], which the preset's `include`
+    takes in: Pila's colors become its palette's, and follow its dark/light
+    toggle;
   - a notification shows (notify-send, if installed); its clipboard-copy
     reaches the clipboard; its workspace-switch moves Pila's workspace;
   - Super+Ctrl+s saves a screenshot, and Super+l locks the session, neither
@@ -90,6 +94,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 # name: (command, how it decorates itself: "pila" draws the title bar, "app"
 # draws its own)
@@ -564,6 +569,26 @@ class Workload:
     def noctalia_window(self, state):
         return next((w for w in state["windows"] if w["app_id"] == NOCTALIA_SETTINGS and w["mapped"]), None)
 
+    def colors(self):
+        """Pila's [colors], as `pila msg colors` gives them."""
+        try:
+            done = subprocess.run([os.environ["PILA_APPS_BIN"], "msg", "--json", "colors"],
+                                  capture_output=True, text=True, timeout=5)
+            return json.loads(done.stdout)["colors"]
+        except (subprocess.TimeoutExpired, ValueError, KeyError):
+            return None
+
+    def colors_become(self, differ_from, seconds):
+        """Pila's colors once their bar and background aren't `differ_from`'s
+        (the others may round on the way), within `seconds`."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            now = self.colors()
+            if now is not None and any(now[k] != differ_from[k] for k in ("bar", "background")):
+                return now
+            time.sleep(0.2)
+        return None
+
     def no_prompt(self, label):
         """No capture prompt comes up within 2 s: the preset's allow rule."""
         prompt = self.wait(lambda s: s["capture_permission"]["shown"] is not None, 2)
@@ -588,6 +613,23 @@ class Workload:
             state = self.wait(lambda s: {layer["output"] for layer in self.layers(s, prefix)} == outputs, 10)
             self.check(f"{what} is on every output", state is not None,
                        f"on {sorted({layer['output'] for layer in self.layers(self.state(), prefix)})}")
+        # Its template writes Pila's colors (the preset's `include`): applied
+        # at its start, or when asked to.
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "config.example.toml"), "rb") as f:
+            example = tomllib.load(f)["colors"]
+        default = {key.replace("-", "_"): value for key, value in example.items()}
+        themed = self.colors_become(default, 5)
+        if themed is None:
+            self.noctalia("templates-apply")
+            themed = self.colors_become(default, 5)
+        if self.check("its template gives Pila its palette's colors (include)", themed is not None,
+                      f"still {default}; see noctalia.log"):
+            self.noctalia("theme-mode-toggle")
+            toggled = self.colors_become(themed, 10)
+            self.check("they follow its dark/light toggle", toggled is not None, f"still {themed}")
+            self.noctalia("theme-mode-toggle")
+            self.colors_become(toggled, 10)
         time.sleep(1.0)
         self.shot("start")
 
@@ -896,6 +938,13 @@ def main(argv):
                 # first; grim, taking the screenshots to look at, let through.
                 f.write(open(os.path.join(repo, "resources/noctalia.toml")).read())
                 f.write("\n[permissions]\nenforce = true\n")
+                # Its template for Pila's colors, enabled as the preset says,
+                # written where the preset's `include` looks: next to the config.
+                os.makedirs(os.path.join(home, ".config/noctalia"))
+                with open(os.path.join(home, ".config/noctalia/config.toml"), "w") as n:
+                    n.write("[theme.templates.user.pila]\n"
+                            f'input_path = "{os.path.join(repo, "resources/noctalia-template.toml")}"\n'
+                            f'output_path = "{os.path.join(sealed, "noctalia-colors.toml")}"\n')
                 if shutil.which("grim"):
                     f.write(f'\n[[permission]]\nexecutable = "{os.path.realpath(shutil.which("grim"))}"\n'
                             'access = "allow"\n')
@@ -909,7 +958,7 @@ def main(argv):
                    XDG_STATE_HOME=os.path.join(home, ".local/state"),
                    XDG_CACHE_HOME=os.path.join(home, ".cache"),
                    XDG_DATA_HOME=os.path.join(home, ".local/share"),
-                   PILA_HEADLESS_CHECK_INVARIANTS="1",
+                   PILA_HEADLESS_CHECK_INVARIANTS="1", PILA_APPS_BIN=pila,
                    RUST_LOG=env.get("PILA_APPS_RUST_LOG", "info,pila=debug,pila::frames=info"))
         workload = f"python3 -I {os.path.abspath(__file__)} --workload {app} {out}"
         with open(os.path.join(out, "pila.log"), "w") as log:

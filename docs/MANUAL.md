@@ -737,7 +737,31 @@ comes from Pila's defaults, and your own settings go below it. It:
   true`, for its resize edges and maximize button (it draws a header of its own without them);
 - lets `/usr/bin/noctalia` capture without asking when `[permissions] enforce = true`: its lock
   screen takes a picture of the desktop each time the session locks, and a prompt would come up
-  just then.
+  just then;
+- includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors.
+
+Pila's title bars, window switcher and panels take Noctalia's palette once you enable its template
+for Pila, installed in `/usr/share/pila`, in Noctalia's own config (`~/.config/noctalia/config.toml`):
+
+```toml
+[theme.templates.user.pila]
+input_path = "/usr/share/pila/noctalia-template.toml"
+output_path = "$XDG_CONFIG_HOME/pila/noctalia-colors.toml"
+```
+
+Noctalia then writes Pila's `[colors]` each time its palette changes (a new wallpaper, another
+scheme, dark or light), and Pila applies them as they're written. A key you set under `[colors]` in
+your own config wins over Noctalia's: if you started from the `config.toml` Pila writes on first
+start rather than the preset, add the `include` line and delete or comment out its `[colors]`
+values, which are all set.
+
+Its keyboard-layout widget shows the layout, but a click can't switch it by itself on Pila; make
+the click run Pila's action, in Noctalia's config:
+
+```toml
+[widget.keyboard_layout.actions]
+left = "exec pila msg action switch-layout next"
+```
 
 Noctalia's idle lock and screen-off are off until you turn them on in its settings. Its own
 `screen_off` action runs `wlr-randr --off` with no monitor name, which fails; use a command behavior
@@ -754,9 +778,8 @@ resume_command = "pila msg action power-on-monitors"
 
 Noctalia's session menu logs out with `loginctl terminate-session`, which ends Pila's session
 under systemd or elogind. What Noctalia doesn't do on Pila yet, since it treats Pila as a generic
-compositor: its keyboard-layout widget shows the layout but can't switch it (bind Pila's
-`switch-layout next` instead), its workspace widget doesn't mark occupied workspaces, and it has no
-overview of its own (Pila's is `Mod+W`).
+compositor: its workspace widget doesn't mark occupied workspaces, and it has no overview of its
+own (Pila's is `Mod+W`).
 
 **Minimal separate-tools example:**
 

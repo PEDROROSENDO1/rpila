@@ -110,6 +110,7 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/lib/systemd/user/pila.service \
       --replace-fail '@BINDIR@' "$out/bin"
     install -Dm644 resources/icons/pila.svg $out/share/icons/hicolor/scalable/apps/pila.svg
+    install -Dm644 resources/noctalia-template.toml $out/share/pila/noctalia-template.toml
     install -Dm644 resources/portals/pila.portal -t $out/share/xdg-desktop-portal/portals
     install -Dm644 resources/xdg/xdg-desktop-portal/pila-portals.conf \
       -t $out/share/xdg-desktop-portal

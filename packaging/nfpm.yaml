@@ -19,6 +19,8 @@ contents:
       mode: 0755
   - src: stage/usr/share/pila/check/*
     dst: /usr/share/pila/check/
+  - src: stage/usr/share/pila/noctalia-template.toml
+    dst: /usr/share/pila/noctalia-template.toml
   - src: stage/usr/share/wayland-sessions/*
     dst: /usr/share/wayland-sessions/
   - src: stage/usr/lib/systemd/user/*

@@ -73,7 +73,9 @@ Key flows and invariants:
     directory or `~/` (`config::resolve_include`); a missing one is skipped but kept in
     `Config::includes`; an included file with `include` is an error. A top-level entry of an
     included file the config file sets all of (`config::overridden`: the generated config sets
-    every default) is a `Config::warnings` entry, since it can change nothing.
+    every default) is a `Config::warnings` entry, since it can change nothing. Noctalia's template
+    (`resources/noctalia-template.toml`, installed in `/usr/share/pila`) writes `[colors]` for
+    the Noctalia preset's `include`.
   - *Live reload and notifications:* `config_reload.rs` watches the config directory via `inotify`
     with a 250 ms settle timer before calling `Config::read`; invalid edits keep the active config
     and notify. Symlink targets' parent directories are watched too (`ConfigWatch::follow_target`,

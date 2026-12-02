@@ -10,6 +10,19 @@
 # comes from Pila's defaults, documented in config.example.toml next to it:
 # add your own settings below. "Using Noctalia" in the manual has the rest.
 
+# Title bars, the window switcher and Pila's panels in Noctalia's colors: its
+# template writes them to noctalia-colors.toml next to this file each time its
+# palette changes (wallpaper, scheme, dark or light). Enable the template in
+# ~/.config/noctalia/config.toml:
+#
+#   [theme.templates.user.pila]
+#   input_path = "/usr/share/pila/noctalia-template.toml"
+#   output_path = "$XDG_CONFIG_HOME/pila/noctalia-colors.toml"
+#
+# A [colors] key of your own below wins over Noctalia's (the config.toml Pila
+# writes on first start sets them all: comment them out there).
+include = ["noctalia-colors.toml"]
+
 # Mod+D and tapping Mod alone open Noctalia's launcher.
 launcher = "noctalia msg panel-toggle launcher"
 
