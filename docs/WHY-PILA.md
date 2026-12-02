@@ -142,10 +142,10 @@ Pila doesn't redraw.
   waiting for the next one. Late rendering pauses during animations, for 300 ms after windows or
   layers open or resize, and during tearing or adaptive sync. If the scene becomes busy, a held
   frame is submitted immediately; if a frame still arrives late, late rendering backs off on that
-  output for two seconds. On the development laptop, this cut redraw-to-vblank latency from 25.8 ms
-  to 21.3 ms on the internal panel and from 28.5 ms to 21.7 ms on the external monitor with zero
-  dropped refreshes (both plugged in with two monitors and on battery with one). Disable with
-  `render-late = false`.
+  output for two seconds. On the development laptop, when it came in 0.6.1, it cut redraw-to-vblank
+  latency from 25.8 ms to 21.3 ms on the internal panel and from 28.5 ms to 21.7 ms on the external
+  monitor with zero dropped refreshes (both plugged in with two monitors and on battery with one).
+  Disable with `render-late = false`.
 - **Measured continuously:** `RUST_LOG=pila::frames=debug` logs per-output stats every 5 seconds:
   frame count, mean and worst CPU time, kernel-timestamped GPU time (via native fences without
   blocking), missed refreshes, idle redraws, and direct-scanout counts. On bare metal, missed

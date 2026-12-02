@@ -117,9 +117,9 @@ Latest bare-metal numbers (AMD Renoir laptop):
 - **Laptop screen only** (2026-12-01, 0.10.1 codebase): every check passed; 0 missed or late
   refreshes across 7,603 frames; peak 5-second average CPU time of 1.04 ms/frame (3.15 ms worst
   single frame); GPU time 0.53 ms average and 5.32 ms worst.
-- **With an external monitor, on AC power** (2026-11-17, 0.6.1 codebase): 0 missed or late refreshes across 6,350 frames; peak
-  5-second average CPU time of 1.23 ms/frame (3.6 ms worst single frame); GPU time at most 1.6 ms
-  average and 4.8 ms worst.
+- **With an external monitor, on AC power** (2026-11-17, 0.6.1 codebase): 0 missed or late
+  refreshes across 6,350 frames; peak 5-second average CPU time of 1.23 ms/frame (3.6 ms worst
+  single frame); GPU time at most 1.6 ms average and 4.8 ms worst.
 - **Laptop screen only, on battery** (2026-11-17; everything runs roughly twice as slow): 0 missed
   refreshes across 5,246 frames; peak average CPU time of 2.0 ms/frame (7.6 ms worst single frame).
 - **Exiting direct scanout:** dropped from 11.7 ms (on 2026-11-12) to 0.06 ms (see
