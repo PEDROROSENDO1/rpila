@@ -898,6 +898,40 @@ impl Pila {
         self.wake.ping();
     }
 
+    /// An output gone (already off the `Space`) while the picker's shown:
+    /// the picker moves off it if it was there, and a selection on it (on
+    /// either tab) to the first screen still there, or Enter would share
+    /// nothing.
+    pub(crate) fn share_picker_output_removed(&mut self, output: &smithay::output::Output) {
+        let gone = output.name();
+        let first = self.output_named_or_first(None).map(|(o, _)| o.name());
+        let space = &self.space;
+        let Some(shown) = self.share_picker.shown.as_mut() else {
+            return;
+        };
+        if shown.output == gone {
+            if let Some(first) = first {
+                shown.output = first;
+            }
+        }
+        let there = |source: &Source| match source {
+            Source::Output(name) => space.outputs().any(|o| &o.name() == name),
+            _ => true,
+        };
+        let (screens, _) = shown.counts();
+        let first_there = (0..screens).find(|i| there(&shown.sources[*i]));
+        for selected in [&mut shown.selected, &mut shown.other_selected] {
+            if shown.sources.get(*selected).is_some_and(|s| !there(s)) {
+                if let Some(first_there) = first_there {
+                    *selected = first_there;
+                }
+            }
+        }
+        let output = shown.output.clone();
+        self.queue_redraw_named_output(&output);
+        self.draw_share_picker_text();
+    }
+
     fn select_share(&mut self, index: usize) {
         let Some(shown) = self.share_picker.shown.as_mut() else {
             return;
@@ -1205,6 +1239,10 @@ impl Pila {
                 changed = true;
             }
         }
+        // A gone output's preview isn't kept.
+        let there = |name: &String| self.space.outputs().any(|o| &o.name() == name);
+        buffers.previews.retain(|name, _| there(name));
+        buffers.backgrounds.retain(|name, _| there(name));
         drop(buffers);
         if changed {
             self.queue_redraw_output(&panel_output);

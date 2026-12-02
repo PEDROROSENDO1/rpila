@@ -2558,3 +2558,124 @@ fn the_share_picker_and_a_capture_prompt_wait_for_each_other() {
     pila.key("Escape");
     assert_eq!(answered_with(started), 1);
 }
+
+/// Outputs at different scales show in the picker as they're laid out, at
+/// their logical size: B, twice A's pixels at scale 2, is A's size, and its
+/// preview shows its window where it is.
+#[test]
+fn the_pickers_outputs_are_laid_out_at_their_scale() {
+    let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:2560x1600");
+    pila.write_config("[[output]]\nname = \"B\"\nscale = 2\n");
+    let state = pila.wait("B at scale 2", |s| {
+        s["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["name"] == "B" && o["scale"] == 2.0)
+    });
+    let b = state["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "B")
+        .unwrap()
+        .clone();
+    assert_eq!(rect(&b["geometry"]), (1280, 0, 1280, 800), "B at A's right");
+    let client = pila.client();
+    pila.move_to(1280.0 + 640.0, 400.0);
+    client.window("right").size(200, 150).color(BLUE).create();
+    let (x, y) = window_center(&mut pila, "right");
+    assert!(x >= 1280, "the window on B: {x}");
+    pila.settle();
+    let expected = pila.pixel(x as f64, y as f64);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    let tile = |source: u64| {
+        let slot = picker["tile_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i == source)
+            .expect("its tile shown");
+        rect(&picker["tiles"][slot])
+    };
+    let ((ax, ay, aw, ah), (bx, by, bw, bh)) = (tile(0), tile(1));
+    assert!(
+        ax + aw < bx && ay == by && (aw, ah) == (bw, bh),
+        "A, then B, the same size: {:?} {:?}",
+        (ax, ay, aw, ah),
+        (bx, by, bw, bh)
+    );
+    let fit = bw as f64 / 1280.0;
+    let top = by as f64 + (bh as f64 - 800.0 * fit) / 2.0;
+    pila.wait_pixel(
+        (bx as f64 + (x - 1280) as f64 * fit).round(),
+        (top + y as f64 * fit).round(),
+        expected,
+    );
+    pila.key("Escape");
+    let (response, _) = asked.join().unwrap();
+    assert_ne!(response, 0, "cancelled");
+}
+
+/// An output unplugged while the picker is open leaves it: its preview goes,
+/// and the selection on it moves to what's still there, so Enter shares that
+/// rather than nothing.
+#[test]
+fn an_output_unplugged_under_the_picker_leaves_it() {
+    let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
+    pila.move_to(640.0, 400.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    let (cx, cy) = tile_of(&picker, 1);
+    pila.click_at(cx, cy);
+    pila.wait("B selected", |s| s["share_picker"]["selected"] == 1);
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "B" }));
+    let picker = pila.wait("B's preview gone", |s| {
+        s["share_picker"]["shown"] == true
+            && s["share_picker"]["previews"] == 1
+            && !s["share_picker"]["tile_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i == 1)
+    })["share_picker"]
+        .clone();
+    assert_ne!(picker["selected"], 1, "not on B: {picker}");
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "a screenshot of what's still there");
+    let png = screenshot_png(&uri.expect("its URI"));
+    assert_eq!(png.0, (1280, 800), "A");
+}
+
+/// The output the picker is on unplugged: it moves to one still there, where
+/// it takes clicks.
+#[test]
+fn the_picker_moves_off_an_unplugged_output() {
+    let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
+    pila.move_to(640.0, 400.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    wait_picker(&mut pila);
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "A" }));
+    let picker = pila.wait("A's preview gone", |s| {
+        s["share_picker"]["shown"] == true
+            && !s["share_picker"]["tile_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i == 0)
+    })["share_picker"]
+        .clone();
+    assert_eq!(picker["output"], "B", "on B now");
+    let (bx, by) = tile_of(&picker, 1);
+    pila.click_at(bx, by);
+    pila.wait("B selected", |s| s["share_picker"]["selected"] == 1);
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "B's screenshot");
+    assert_eq!(screenshot_png(&uri.expect("its URI")).0, (1280, 800));
+}

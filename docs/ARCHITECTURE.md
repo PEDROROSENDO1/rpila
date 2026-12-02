@@ -1306,7 +1306,9 @@ Key flows and invariants:
   shown, scrolled to the selected one's (`Shown::first_window_row`, with the switcher's
   `first_shown`; the labels are drawn again as it scrolls). `Layout::tiles` are the places a
   click picks, each with its source (`Layout::shown`, by index, so an output gone meanwhile just
-  isn't there) and its `Place`. Tab, Shift+Tab or a click on a tab shows the other
+  isn't there) and its `Place`; an output gone (`share_picker_output_removed`, from
+  `output_removed`) takes the panel off it and a selection on it, on either tab, to the first
+  screen still there, and its preview's textures go with the next previews' draw. Tab, Shift+Tab or a click on a tab shows the other
   (`show_share_tab`), each keeping what was selected on it (`Shown::other_selected`); the arrows
   go round the tab shown (`Shown::on_tab`), the wheel moves along it, not round
   (`share_picker_scroll`, from `input.rs`'s `on_pointer_axis` through `modal_panel_scroll`: a
