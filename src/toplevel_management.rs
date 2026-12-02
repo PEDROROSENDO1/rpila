@@ -31,8 +31,9 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    fill::fill_state,
     foreign_toplevel::{identifier, title_and_app_id},
-    state::{close_window, fill_state},
+    state::close_window,
     Pila,
 };
 

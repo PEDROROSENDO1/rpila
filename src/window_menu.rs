@@ -43,7 +43,7 @@ use smithay::{
 };
 use tracing::debug;
 
-use crate::{config::Colors, render::PilaRenderElement, state::fill_state, Pila};
+use crate::{config::Colors, fill::fill_state, render::PilaRenderElement, Pila};
 
 /// A row's height and the menu's width (wider for labels in a longer
 /// language: `width`), in logical pixels.

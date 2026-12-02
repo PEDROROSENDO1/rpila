@@ -19,7 +19,7 @@ use smithay::{
     },
 };
 
-use crate::{backend::Backend, decoration, foreign_toplevel, rules, snap, state::fill_state, Pila};
+use crate::{backend::Backend, decoration, fill::fill_state, foreign_toplevel, rules, snap, Pila};
 
 /// A rectangle as the state dump has it.
 pub(crate) fn rect(r: Rectangle<i32, Logical>) -> Value {

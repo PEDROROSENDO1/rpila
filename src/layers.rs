@@ -22,7 +22,8 @@ use smithay::{
 };
 
 use crate::{
-    state::{fill_state, has_buffer, MapChange},
+    fill::fill_state,
+    state::{has_buffer, MapChange},
     workspaces::is_override_redirect,
     Pila,
 };

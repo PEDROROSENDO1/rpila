@@ -1754,8 +1754,8 @@ Key flows and invariants:
   keymap is active, physical `InputState::layout_names` / `saved_layout` remain authoritative).
   `send_colors_event` (`ipc_colors`, `hex`) fires on `apply_config` color changes, and
   `send_switch_events` fires immediately on window-switch changes.
-- **Maximize/fullscreen** state lives in the toplevel's *pending* xdg state (`fill_state`
-  reads it). `set_fill_state` is the single entry point; it stores the pre-fill geometry in
+- **Maximize/fullscreen** (`fill.rs`): the state lives in the toplevel's *pending* xdg state
+  (`fill_state` reads it). `set_fill_state` is the single entry point; it stores the pre-fill geometry in
   the window's user data (`RestoreGeometry`: its place and the size it was last asked for,
   pending, not the one it has drawn, which may still be a filled one) and restores it on exit; a window that
   started filled (no saved geometry) is restored to two thirds of its output, centered.

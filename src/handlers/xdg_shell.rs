@@ -29,10 +29,7 @@ use tracing::{debug, warn};
 
 use smithay::output::Output;
 
-use crate::{
-    state::{fill_state, has_buffer},
-    Pila,
-};
+use crate::{fill::fill_state, state::has_buffer, Pila};
 
 impl XdgShellHandler for Pila {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {

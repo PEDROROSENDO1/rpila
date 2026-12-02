@@ -60,7 +60,7 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{focus::KeyboardFocus, state::fill_state, sync::Locked, Pila};
+use crate::{fill::fill_state, focus::KeyboardFocus, sync::Locked, Pila};
 
 /// Where X servers put their sockets. Usually created at boot (tmpfiles)
 /// or by the first X server; a minimal system or a container may lack it,

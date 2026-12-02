@@ -34,6 +34,7 @@ pub mod cursor;
 pub mod decoration;
 pub mod edid;
 pub mod ext_workspace;
+pub mod fill;
 pub mod focus;
 pub mod foreign_toplevel;
 pub mod frame;

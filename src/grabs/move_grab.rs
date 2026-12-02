@@ -1,8 +1,8 @@
 // Based on Smithay's smallvil example (MIT).
 use crate::{
     decoration,
+    fill::set_restore_geometry,
     snap::{edge_target, Side, SnapTarget},
-    state::set_restore_geometry,
     Pila,
 };
 use smithay::{

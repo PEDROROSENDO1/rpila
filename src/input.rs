@@ -24,9 +24,10 @@ use smithay::{
 use crate::{
     config::{Action, WheelDirection},
     decoration::{Decoration, TitleBarPart},
+    fill::fill_state,
     grabs::resize_grab::ResizeEdge,
     pointer_constraints::Constraint,
-    state::{fill_state, Hit, ModTap, Pila, Under},
+    state::{Hit, ModTap, Pila, Under},
 };
 
 // Linux input event codes (linux/input-event-codes.h).

@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     ffi::OsString,
     sync::Arc,
@@ -52,6 +51,7 @@ use crate::{
     clients::{is_privileged, retire_global, ClientState},
     config::{Action, Config},
     decoration::{self, Decoration, TitleBarPart},
+    fill::{fill_state, is_filled, restore_geometry, set_restore_geometry, RestoreGeometry},
     focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
     handlers::protocols::{self, Globals},
@@ -1271,24 +1271,6 @@ impl Pila {
         self.output_geometry_for_window(window, true)
     }
 
-    /// Drop maximized/fullscreen without restoring the old geometry (the
-    /// caller places the window itself, e.g. snapping it).
-    pub fn clear_fill_state(&mut self, window: &Window) {
-        if let Some(toplevel) = window.toplevel() {
-            toplevel.with_pending_state(|state| {
-                state.states.unset(xdg_toplevel::State::Maximized);
-                state.states.unset(xdg_toplevel::State::Fullscreen);
-            });
-        }
-        if let Some(x11) = window.x11_surface() {
-            let _ = x11.set_maximized(false);
-            let _ = x11.set_fullscreen(false);
-        }
-        if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
-            restore.0.borrow_mut().take();
-        }
-    }
-
     /// Where a window is: its place in the `Space`, or for one off it
     /// (another workspace, minimized) where it comes back to. `None` for an
     /// unmapped window.
@@ -1302,7 +1284,7 @@ impl Pila {
 
     /// Put a window at `loc`: in the `Space` if it's there, else where it
     /// comes back to when shown again. Nothing for an unmapped window.
-    fn place_window(&mut self, window: &Window, loc: Point<i32, Logical>, raise: bool) {
+    pub(crate) fn place_window(&mut self, window: &Window, loc: Point<i32, Logical>, raise: bool) {
         if self.space.element_location(window).is_some() {
             if raise {
                 self.map_window(window.clone(), loc, true);
@@ -1318,7 +1300,7 @@ impl Pila {
     /// Geometry of the output a window is mostly on, else the one under its
     /// middle; for one not placed yet, where it opens: all of it, or only the
     /// `usable` part.
-    fn output_geometry_for_window(
+    pub(crate) fn output_geometry_for_window(
         &self,
         window: &Window,
         usable: bool,
@@ -1666,184 +1648,10 @@ impl Pila {
         }
     }
 
-    /// Fit maximized, fullscreen and snapped windows to the usable area again
-    /// after it changed (a panel appeared, resized or went away, or the
-    /// output was resized).
-    pub fn refit_to_usable_area(&mut self) {
-        let windows: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|w| fill_state(w) != (false, false))
-            .cloned()
-            .collect();
-        for window in windows {
-            let (maximized, fullscreen) = fill_state(&window);
-            // Where it is in the stack stays.
-            self.apply_fill_state(&window, maximized, fullscreen, None, false);
-        }
-        self.refit_snapped();
-    }
-
     pub fn close_focused(&mut self) {
         if let Some(window) = self.focused_window() {
             close_window(&window);
         }
-    }
-
-    /// Set a window's maximized/fullscreen states. Entering either state from
-    /// a normal window remembers its geometry; leaving both restores it.
-    /// `set_fill_state` for a client's or a taskbar's request: asked for the
-    /// state the window is already in, nothing happens (GTK 4 unsets
-    /// fullscreen as a drag on its own title bar starts), since
-    /// `set_fill_state` would place a window that isn't filled. Returns
-    /// whether the state changed.
-    pub fn request_fill_state(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-    ) -> bool {
-        if fill_state(window) == (maximized, fullscreen) {
-            return false;
-        }
-        self.set_fill_state(window, maximized, fullscreen);
-        true
-    }
-
-    pub fn set_fill_state(&mut self, window: &Window, maximized: bool, fullscreen: bool) {
-        self.set_fill_state_on(window, maximized, fullscreen, None);
-    }
-
-    /// `set_fill_state`, filling `output` instead of the output the window
-    /// is on (e.g. a client asked to go fullscreen on a specific monitor).
-    pub fn set_fill_state_on(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-        output: Option<&Output>,
-    ) {
-        self.apply_fill_state(window, maximized, fullscreen, output, true);
-    }
-
-    /// `set_fill_state_on`, raising the window only with `raise` (a refit
-    /// leaves it where it is in the stack).
-    fn apply_fill_state(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-        output: Option<&Output>,
-        raise: bool,
-    ) {
-        let toplevel = window.toplevel();
-        let x11 = window.x11_surface();
-        if toplevel.is_none() && x11.is_none() {
-            return;
-        }
-        // On another workspace or minimized it counts as mapped too, at
-        // the place it comes back to.
-        let mapped_loc = self.window_location(window);
-        let before_rect = self.window_visual_rect(window);
-        let (was_maximized, was_fullscreen) = fill_state(window);
-        // On screen and changing: move to the new rect, not jump (refits
-        // keep the state and don't animate).
-        if (maximized, fullscreen) != (was_maximized, was_fullscreen)
-            && self.space.element_location(window).is_some()
-        {
-            self.animate_geometry(window);
-        }
-        let restore = &window.user_data().get_or_insert(RestoreGeometry::default).0;
-
-        if maximized || fullscreen {
-            let usable = !fullscreen;
-            let output_geo = match output {
-                Some(output) => self.output_area(output, usable),
-                None => self.output_geometry_for_window(window, usable),
-            };
-            let Some(mut output_geo) = output_geo else {
-                debug!("no output to fill");
-                return;
-            };
-            if !fullscreen {
-                output_geo = crate::snap::gapped(output_geo, self.config.gaps);
-            }
-            // A maximized window's title bar stays visible above it; on an
-            // output too short for it, the window keeps a pixel.
-            let bar = decoration::layout_offset(window, fullscreen);
-            output_geo.loc.y += bar;
-            output_geo.size.h = (output_geo.size.h - bar).max(1);
-            if let (Some(loc), false) = (mapped_loc, was_maximized || was_fullscreen) {
-                // The size it was last asked for, which it may not have drawn
-                // yet (a quick unmaximize, then fullscreen): what it has
-                // drawn may still be a filled one.
-                let size = window
-                    .toplevel()
-                    .and_then(|t| t.with_pending_state(|s| s.size))
-                    .filter(|size| size.w > 0 && size.h > 0)
-                    .unwrap_or_else(|| window.geometry().size);
-                *restore.borrow_mut() = Some(Rectangle::new(loc, size));
-            }
-            // A snapped window returns to where it was before snapping.
-            if let Some(before) = self.forget_snap(window) {
-                *restore.borrow_mut() = Some(before);
-            }
-            if let Some(toplevel) = toplevel {
-                toplevel.with_pending_state(|state| {
-                    set_state(&mut state.states, xdg_toplevel::State::Maximized, maximized);
-                    set_state(
-                        &mut state.states,
-                        xdg_toplevel::State::Fullscreen,
-                        fullscreen,
-                    );
-                    state.size = Some(output_geo.size);
-                });
-            }
-            if let Some(x11) = x11 {
-                // X applies the new geometry directly (no configure/ack cycle).
-                let _ = x11.set_maximized(maximized);
-                let _ = x11.set_fullscreen(fullscreen);
-                let _ = x11.configure(output_geo);
-            }
-            self.place_window(window, output_geo.loc, raise);
-        } else {
-            // The saved geometry, or (if the window started out filled, as
-            // a terminal configured to open maximized) two thirds of its
-            // output, centered: left where it was, at a size of its own
-            // choosing, it could end up in a corner straddling two outputs.
-            let saved = restore.borrow_mut().take().or_else(|| {
-                self.output_geometry_for_window(window, true).map(|area| {
-                    let size = (area.size.w * 2 / 3, area.size.h * 2 / 3).into();
-                    let bar = decoration::layout_offset(window, false);
-                    Rectangle::new(centered_location(area, size, bar), size)
-                })
-            });
-            if let Some(toplevel) = toplevel {
-                toplevel.with_pending_state(|state| {
-                    state.states.unset(xdg_toplevel::State::Maximized);
-                    state.states.unset(xdg_toplevel::State::Fullscreen);
-                    state.size = saved.map(|r| r.size);
-                });
-            }
-            if let Some(x11) = x11 {
-                let _ = x11.set_maximized(false);
-                let _ = x11.set_fullscreen(false);
-                if let Some(saved) = saved {
-                    let _ = x11.configure(saved);
-                }
-            }
-            if let Some(saved) = saved {
-                self.place_window(window, saved.loc, raise);
-            }
-        }
-
-        if let Some(toplevel) = toplevel.filter(|t| t.is_initial_configure_sent()) {
-            toplevel.send_pending_configure();
-        }
-        if let Some(rect) = before_rect {
-            self.queue_redraw_rect(rect);
-        }
-        self.queue_redraw_window(window);
     }
 
     pub fn begin_move(
@@ -2233,68 +2041,6 @@ impl Under {
 pub enum Hit {
     Surface(WlSurface, Point<f64, Logical>),
     Decoration(Decoration),
-}
-
-/// Geometry to restore when a window leaves maximized/fullscreen.
-#[derive(Default)]
-struct RestoreGeometry(RefCell<Option<Rectangle<i32, Logical>>>);
-
-/// Set where a window returns to when it leaves maximized/fullscreen.
-pub fn set_restore_geometry(window: &Window, rect: Rectangle<i32, Logical>) {
-    let restore = window.user_data().get_or_insert(RestoreGeometry::default);
-    *restore.0.borrow_mut() = Some(rect);
-}
-
-pub fn restore_geometry(window: &Window) -> Option<Rectangle<i32, Logical>> {
-    window
-        .user_data()
-        .get::<RestoreGeometry>()
-        .and_then(|r| *r.0.borrow())
-}
-
-impl Pila {
-    /// Whether `window` fills its output to the edges (fullscreen, or
-    /// maximized without `gaps`): then it's drawn square and without a
-    /// shadow. Maximized with room around it, it looks like a floating
-    /// window, shadow included.
-    pub fn fills_output(&self, window: &Window) -> bool {
-        let (maximized, fullscreen) = fill_state(window);
-        fullscreen || (maximized && self.config.gaps == 0)
-    }
-}
-
-/// Maximized or fullscreen (`fill_state`): it fills its area, so it isn't
-/// moved, snapped or centered by hand.
-pub fn is_filled(window: &Window) -> bool {
-    let (maximized, fullscreen) = fill_state(window);
-    maximized || fullscreen
-}
-
-/// (maximized, fullscreen) as last requested by the compositor.
-pub fn fill_state(window: &Window) -> (bool, bool) {
-    if let Some(x11) = window.x11_surface() {
-        return (x11.is_maximized(), x11.is_fullscreen());
-    }
-    window.toplevel().map_or((false, false), |toplevel| {
-        toplevel.with_pending_state(|state| {
-            (
-                state.states.contains(xdg_toplevel::State::Maximized),
-                state.states.contains(xdg_toplevel::State::Fullscreen),
-            )
-        })
-    })
-}
-
-fn set_state(
-    states: &mut smithay::wayland::shell::xdg::ToplevelStateSet,
-    state: xdg_toplevel::State,
-    on: bool,
-) {
-    if on {
-        states.set(state);
-    } else {
-        states.unset(state);
-    }
 }
 
 /// Ask a window to close (xdg `close`, or `WM_DELETE_WINDOW` for X11).

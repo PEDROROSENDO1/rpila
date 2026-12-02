@@ -202,6 +202,6 @@ impl Pila {
             .rev()
             .filter(|w| !crate::workspaces::is_override_redirect(w))
             .find(|w| self.window_output(w).as_ref() == Some(output))
-            .is_some_and(|w| crate::state::fill_state(w).1)
+            .is_some_and(|w| crate::fill::fill_state(w).1)
     }
 }

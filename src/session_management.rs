@@ -55,13 +55,13 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    fill::{fill_state, restore_geometry},
     session_protocol::{
         xdg_session_manager_v1::{self, XdgSessionManagerV1},
         xdg_session_v1::{self, XdgSessionV1},
         xdg_toplevel_session_v1::{self, XdgToplevelSessionV1},
     },
     snap::snapped_from,
-    state::{fill_state, restore_geometry},
     Pila,
 };
 

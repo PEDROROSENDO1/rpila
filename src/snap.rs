@@ -23,7 +23,7 @@ use smithay::{
 
 use crate::{
     decoration,
-    state::{fill_state, is_filled},
+    fill::{fill_state, is_filled},
     Pila,
 };
 
@@ -396,9 +396,7 @@ impl Pila {
         let before = match (snap_state(window), fill_state(window)) {
             (Some((_, before)), _) => Some(before),
             (None, (false, false)) => self.window_rect(window),
-            (None, _) => {
-                crate::state::restore_geometry(window).or_else(|| self.window_rect(window))
-            }
+            (None, _) => crate::fill::restore_geometry(window).or_else(|| self.window_rect(window)),
         };
         let Some(before) = before else {
             return;

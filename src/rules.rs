@@ -411,7 +411,7 @@ impl Pila {
     /// Maximize or fullscreen a window opening, if its rules say so (on top
     /// of what the client asked for).
     pub fn apply_open_fill(&mut self, window: &Window, props: &WindowProps) {
-        let (maximized, fullscreen) = crate::state::fill_state(window);
+        let (maximized, fullscreen) = crate::fill::fill_state(window);
         let wanted = (
             maximized || props.open_maximized == Some(true),
             fullscreen || props.open_fullscreen == Some(true),

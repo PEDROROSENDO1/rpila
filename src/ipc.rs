@@ -42,10 +42,11 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::Action,
+    fill::fill_state,
     foreign_toplevel::{identifier, title_and_app_id},
     snap,
     stacking::{is_always_on_top, is_on_all_workspaces},
-    state::{close_window, fill_state},
+    state::close_window,
     workspaces::is_override_redirect,
     Pila,
 };

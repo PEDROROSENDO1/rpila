@@ -23,8 +23,8 @@ use tracing::debug;
 use crate::{
     config::OutputTarget,
     decoration,
+    fill::{fill_state, restore_geometry, set_restore_geometry},
     session_management::fit_in_area,
-    state::{fill_state, restore_geometry, set_restore_geometry},
     workspaces::is_override_redirect,
     Pila,
 };
