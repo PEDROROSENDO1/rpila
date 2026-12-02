@@ -1912,4 +1912,6 @@ Key flows and invariants:
   so a reload redraws them. The bar stays opaque, which `SceneWindow::covers` counts on.
 - **Resize** (`grabs/resize_grab.rs`) uses per-surface `ResizeSurfaceState` in the surface data map;
   `Pila::finish_resize_commit` (called from `CompositorHandler::commit`) repositions the
-  window when resizing from the top/left edges once the client commits the new size.
+  window when resizing from the top/left edges once the client commits the new size, and only
+  while the window is still where the grab left it (`placed_at`): a fill or a move in between
+  placed it on its own, and the adjustment would shift it off that place.

@@ -20,6 +20,9 @@
 - **Changed:** App screenshots through the portal always show Pila's picker, even when the
   portal's permission store would let the app take one without asking: any program on the session
   bus could ask Pila's portal backend directly for the whole screen, past `[[permission]]` deny
+- **Fixed:** A window maximized, snapped or moved by a key right after a resize from its left or top
+  edge, before the app had drawn the resize's last size, no longer ends up shifted sideways (or
+  up) by that resize.
   rules. With more than one monitor, the picker offers **All screens**, the whole layout as it
   was taken without asking before (tools such as Flameshot ask for it).
 - **Fixed:** With `render-gpu = "auto"` on a machine whose firmware framebuffer (`simpledrm`)

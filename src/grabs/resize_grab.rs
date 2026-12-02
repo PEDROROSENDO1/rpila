@@ -376,10 +376,12 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         });
         xdg.send_pending_configure();
 
+        let placed_at = data.space.element_location(&self.window);
         ResizeSurfaceState::with(xdg.wl_surface(), |state| {
             *state = ResizeSurfaceState::WaitingForLastCommit {
                 edges: self.edges,
                 initial_rect: self.initial_rect,
+                placed_at,
             };
         });
     }
@@ -403,6 +405,10 @@ enum ResizeSurfaceState {
         edges: ResizeEdge,
         /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
+        /// Where the window was as the resize ended: placed elsewhere by then
+        /// (maximized, snapped, moved by a key), its last commit is that
+        /// place's, and the move is skipped.
+        placed_at: Option<Point<i32, Logical>>,
     },
 }
 
@@ -418,7 +424,12 @@ impl ResizeSurfaceState {
         })
     }
 
-    fn commit(&mut self) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
+    /// A commit of the window, now at `loc`: the resize's edges and start if
+    /// it's to be moved for them.
+    fn commit(
+        &mut self,
+        loc: Point<i32, Logical>,
+    ) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
         match *self {
             Self::Resizing {
                 edges,
@@ -427,11 +438,12 @@ impl ResizeSurfaceState {
             Self::WaitingForLastCommit {
                 edges,
                 initial_rect,
+                placed_at,
             } => {
                 // The resize is done, let's go back to idle
                 *self = Self::Idle;
 
-                Some((edges, initial_rect))
+                (placed_at == Some(loc)).then_some((edges, initial_rect))
             }
             Self::Idle => None,
         }
@@ -487,7 +499,7 @@ impl Pila {
 
         let new_loc: Point<Option<i32>, Logical> = ResizeSurfaceState::with(surface, |state| {
             state
-                .commit()
+                .commit(window_loc)
                 .and_then(|(edges, initial_rect)| {
                     // If the window is being resized by top or left, its location must be adjusted
                     // accordingly.

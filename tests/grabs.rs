@@ -305,6 +305,35 @@ fn the_invisible_border_resizes() {
     pila.release("left");
 }
 
+/// A window maximized before it acks the end of a resize from its left edge
+/// fills the output: the resize's last move (keeping its right edge where
+/// it was) doesn't apply to the maximized commit.
+#[test]
+fn a_window_maximized_before_its_resize_ends_fills_the_output() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.wait("a resize cursor", |s| s["pointer"]["cursor"] == "w-resize");
+    pila.press("left");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(-50.0, 0.0);
+    client.wait_configure(window, "wider", |c| c.size == (450, 300));
+    pila.wait("resized leftwards", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+    });
+    // A busy app: it acks neither the resize's end nor the maximize yet.
+    client.set_auto_ack(window, false);
+    pila.release("left");
+    client.wait_configure(window, "the resize's end", |c| !c.has(states::RESIZING));
+    pila.combo("Super+m");
+    client.wait_configure(window, "maximized", |c| {
+        c.has(states::MAXIMIZED) && c.size == (1280, 800 - BAR as i32)
+    });
+    client.ack(window);
+    pila.wait("maximized at the output's top left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+    });
+}
+
 #[test]
 fn the_border_reaches_around_the_title_bar() {
     let (mut pila, _client, _, (x, y, _, _)) = one_window(Decorations::Server);
