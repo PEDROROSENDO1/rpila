@@ -765,6 +765,9 @@ the click run Pila's action, in Noctalia's config:
 left = "exec pila msg action switch-layout next"
 ```
 
+There must be layouts to switch between: more than one in `[keyboard]` (`layout = "us,es"`, say;
+`pila msg keyboard` lists them).
+
 Noctalia's idle lock and screen-off are off until you turn them on in its settings. Its own
 `screen_off` action runs `wlr-randr --off` with no monitor name, which fails; use a command behavior
 in Noctalia's config instead (any input wakes the monitors; `power-on-monitors` covers resuming
