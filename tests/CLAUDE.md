@@ -76,4 +76,5 @@ unlisted. Known bugs are checked in as `#[ignore = "bug: ..."]` tests and listed
   renaming. Note that it checks whether the final identifier exists *anywhere* in the codebase, not
   strictly on the named type, so grep when removing a common field name.
 - `scripts/coverage [--html]` reports per-file line coverage (instrumented build in
-  `target/coverage`; requires `llvm-profdata` and `llvm-cov` matching `rustc`'s LLVM major version).
+  `target/coverage`; requires `llvm-profdata` and `llvm-cov`, preferring rustup's `llvm-tools`,
+  which match `rustc`; other LLVM tools of a different major version only get a warning).

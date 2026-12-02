@@ -96,7 +96,7 @@ stdlib Python.
   (`blurred` theme copy). Drives `foot` (writing typed text to a file) or GTK Demo's text field
   (read via clipboard), verifying: `fcitx5` attaches and takes keyboard focus; typing `nihao` shows
   the candidate popup beside the text cursor on screen (including GTK's zero-width cursor rectangle,
-  which Pila's Smithay fork preserves) with a blurred backdrop (`blur.entries`); `Space` commits
+  which Smithay preserves since 54cf9c10) with a blurred backdrop (`blur.entries`); `Space` commits
   `你好`; `Super+m` still maximizes; and in GTK a context menu opens and closes on `Escape` without
   leaving a grab. Container CJK fonts (`wqy-microhei`, `noto-fonts-cjk`) keep `candidates.png`
   readable. Run after changing `input_method.rs`, keyboard input, grabs, popup rendering/blur, or
@@ -145,4 +145,4 @@ else in the container (`--container` forces it; `--no-build` reuses an existing 
 `docs/INSTALL.md`), including `resources/session/` (`pila-session`, `wayland-sessions` entry, and,
 where there's systemd, the user units). `scripts/uninstall` removes those files. Both scripts source
 `scripts/install-paths` (`PREFIX`, `BINDIR`, `DATADIR`, `SYSCONFDIR`, `SYSTEMDUSERUNITDIR`,
-`DESTDIR`).
+`DESTDIR`, and the `install_files` and `removed_files` lists).

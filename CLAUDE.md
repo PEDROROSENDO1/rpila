@@ -10,8 +10,8 @@ cosmic-comp does: 0.7.0, the last release, is from June 2025; for now from Pila'
 `igalmarino/smithay`, branch `pila`: a rev of Smithay's plus the fixes `Cargo.toml` lists).
 
 Two more files go with this one: `tests/CLAUDE.md` (how the integration tests work) and
-`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video); read the one for the
-directory before working in `tests/` or `scripts/`. Releases and packaging are in the
+`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video, `scripts/install`);
+read the one for the directory before working in `tests/` or `scripts/`. Releases and packaging are in the
 `release` skill (`.claude/skills/release`). `AGENTS.md` inlines this file for other agents
 (Antigravity, which cuts a rule file past 24,000 bytes: `docs_names` checks it fits).
 
@@ -59,7 +59,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   swaybg for the wallpaper, which Pila draws as a PNG in `[colors]`: `wallpaper.rs`). Where
   a packaged tool does a job well, Pila uses it rather than growing the feature; what only a
   compositor can do, Pila draws: title bars, the window switcher's live previews and the overview
-  (`switcher_view.rs`).
+  (`switcher_view.rs`, `overview.rs`).
   Programs an older install left are in `scripts/install-paths`' `removed_files`.
 
 - CI (`.github/workflows/ci.yml`, every push to `main` and every PR) runs `cargo fmt --check`,
@@ -82,8 +82,8 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   running in the foreground; use `timeout 10 cargo run` for smoke tests or ask the user.
   `cargo run -- -c '<cmd>'` runs `<cmd>` at startup instead of `autostart` (default: the
   `autostart` list in `config.example.toml`; no terminal starts by itself).
-- Config: `config.example.toml` (copy to `~/.config/pila/config.toml`, or `--config`);
-  `pila --check-config [--config FILE]` validates a file as Pila reads it, plus the
+- Config: `config.example.toml` (written to `~/.config/pila/config.toml` if missing, or
+  `--config`); `pila --check-config [--config FILE]` validates a file as Pila reads it, plus the
   keymap (`config::check_keymap`), and exits 0/1 (`main::run_config_check`).
   Env overrides: `USAGE` in `main.rs`. Alt is the default because GNOME grabs Super while
   nested.
@@ -123,7 +123,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   Taking a change into the session means logging out and back in, which ends this
   Claude session; the user does it.
 - Packages (Arch, Debian/Fedora, Nix, and each one's `pila-desktop` metapackage of the
-  default tools, whose lists change together): a file added to `scripts/install`'s
+  default tools, whose lists change together): a file added to `scripts/install-paths`'
   `install_files`, a newly linked library or a changed default tool also goes in them, so
   read the `release` skill first (it covers packaging as well as releases).
 - TTY runs (the user, on the host): `scripts/tty [config]` runs the release build
@@ -245,8 +245,9 @@ The crate is a library (`src/lib.rs`: every module and `Pila`) plus the `pila` c
 (`fuzz/`, a nightly workspace of its own) call the library, so code they reach stays in it.
 
 One state struct, `Pila` (`src/state.rs`), implements every Smithay handler trait and is
-the calloop event loop's data. Core window management lives in `state.rs`; each feature
-beyond it has its own module, and `render.rs`, `frame.rs` and `post_render` are shared by
+the calloop event loop's data. `state.rs` keeps focus, grabs and actions; window management
+is split by concern (`placement.rs`, `fill.rs`, `scene.rs`, `stacking.rs`, `redraw.rs`), each
+feature has its own module, and `render.rs`, `frame.rs` and `post_render` are shared by
 every backend.
 
 **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes every flow and invariant, a

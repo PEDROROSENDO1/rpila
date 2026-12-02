@@ -1,6 +1,6 @@
 ---
 name: release
-description: How to cut a Pila release and maintain its packages (the Arch PKGBUILD, .SRCINFO and AUR; the .deb and .rpm; the Nix flake). Use when releasing a version, bumping pkgver, changing packaging/, flake.nix or package.nix, adding a file to scripts/install's install_files, or linking a new system library.
+description: How to cut a Pila release and maintain its packages (the Arch PKGBUILD, .SRCINFO and AUR; the .deb and .rpm; the Nix flake). Use when releasing a version, bumping pkgver, changing packaging/, flake.nix or package.nix, adding a file to scripts/install-paths' install_files, or linking a new system library.
 ---
 
 # Releases

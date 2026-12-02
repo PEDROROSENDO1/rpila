@@ -62,8 +62,8 @@ lands quickly, skipping any of it isn't an option.
 
 Every feature gets integration tests. Each test launches a real Pila instance on a headless
 backend, connects real clients (a synthetic Wayland client, plus Xwayland for X11 tests), injects
-input, and verifies state through a control socket. There are over 1,000 integration tests across
-45 files and about 300 unit tests, all run in CI on every push.
+input, and verifies state through a control socket. There are over 1,100 integration tests across
+48 files and over 300 unit tests, all run in CI on every push to `main` and every pull request.
 [tests/FEATURES.md](../tests/FEATURES.md) maps every feature to its tests (or explains why it can't
 be automated, such as bare-metal hardware or visual checks), and a test fails if that inventory ever falls
 out of sync with the suite.
@@ -113,11 +113,14 @@ apps, including one that uploads its frames from shared memory) and fails on any
 budget violation, including a client upload or capture copy over 8 ms. Changes touching rendering,
 input, or the event loop go through it before being committed.
 
-Latest bare-metal numbers (2026-11-17, 0.6.1 codebase, AMD Renoir laptop):
-- **With an external monitor, on AC power:** 0 missed or late refreshes across 6,350 frames; peak
+Latest bare-metal numbers (AMD Renoir laptop):
+- **Laptop screen only** (2026-12-01, 0.10.1 codebase): every check passed; 0 missed or late
+  refreshes across 7,603 frames; peak 5-second average CPU time of 1.04 ms/frame (3.15 ms worst
+  single frame); GPU time 0.53 ms average and 5.32 ms worst.
+- **With an external monitor, on AC power** (2026-11-17, 0.6.1 codebase): 0 missed or late refreshes across 6,350 frames; peak
   5-second average CPU time of 1.23 ms/frame (3.6 ms worst single frame); GPU time at most 1.6 ms
   average and 4.8 ms worst.
-- **Laptop screen only, on battery** (where everything runs roughly twice as slow): 0 missed
+- **Laptop screen only, on battery** (2026-11-17; everything runs roughly twice as slow): 0 missed
   refreshes across 5,246 frames; peak average CPU time of 2.0 ms/frame (7.6 ms worst single frame).
 - **Exiting direct scanout:** dropped from 11.7 ms (on 2026-11-12) to 0.06 ms (see
   *Late frames on real hardware* below).
@@ -137,17 +140,18 @@ non-systemd systems, high refresh rates, 4K displays, and mixed monitor scaling.
 
 ### CI
 
-Every push runs `cargo fmt`, `clippy -D warnings`, a `--locked` release build, the tests (split in
-two halves across two runners), real apps (`foot`, `kitty`, `weston-terminal`, GTK 4, `xterm`,
-`fcitx5`, the window switcher, and the overview) driven with real input by `scripts/apps`, an AUR
-package build (the same way users build it), a staged install, and `shellcheck`. Each release's
-`.deb` and `.rpm` packages are built and installed in clean Ubuntu, Debian, and Fedora containers
+Every push to `main` and every pull request runs `cargo fmt`, `clippy -D warnings`, a `--locked`
+release build, the tests (split in two halves across two runners), real apps (`foot`, `kitty`,
+`weston-terminal`, GTK 4, `xterm`, `fcitx5`, the window switcher, and the overview) driven with
+real input by `scripts/apps`, an AUR package build (the same way users build it), a `.deb` and
+`.rpm` build, a staged install, and `shellcheck`. Each release's `.deb` and `.rpm` packages are
+built and installed in clean Ubuntu, Debian, and Fedora containers
 before they reach the package repositories. Weekly, and whenever dependencies change, CI also
 builds on Debian, Ubuntu, Fedora, and Nix, checks the minimum supported Rust version, and runs
 `cargo audit`. Also weekly, the `cargo-fuzz` targets (the config parser, EDID, gamma ramps, IPC
 requests, saved app shortcuts and sessions, and Wayland protocol streams) run for a few minutes
 each, the DRM/KMS backend runs on the kernel's `vkms` virtual display driver, and thousands of
-random window-management sequences run against the invariants (see below).
+random window-management sequences run against the invariants (see above).
 
 ### Documentation
 

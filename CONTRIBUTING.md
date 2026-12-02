@@ -18,9 +18,10 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
 - **Checks before submitting:** Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and
   `cargo test`. Clippy rejects `unwrap` and `expect` outside tests (since a panic ends the
   session); any `expect` relying on a local invariant must carry
-  `#[expect(clippy::expect_used, reason = "...")]`. On every push, CI runs these checks (splitting
-  the test suite in two with `cargo nextest`), `scripts/apps` (real apps driven with real input),
-  an AUR package build, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets and
+  `#[expect(clippy::expect_used, reason = "...")]`. On every push to `main` and every pull
+  request, CI runs these checks (splitting the test suite in two with `cargo nextest`),
+  `scripts/apps` (real apps driven with real input), an AUR package build, the `.deb` and `.rpm`
+  packages, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets and
   the DRM/KMS backend on `vkms`; distro/Nix/MSRV builds and `cargo audit` run weekly and whenever
   dependencies, Nix files, `scripts/install`, or `resources/` change.
 - **Testing:** Every new feature needs integration tests (`tests/*.rs` on a headless Pila; add new

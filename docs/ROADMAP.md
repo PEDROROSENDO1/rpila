@@ -8,7 +8,7 @@ Last updated for **0.10.1** (2026-12-01). Pila is currently alpha and usable day
 development machine (covering window management, Xwayland, workspaces, snapping, rules, input
 methods, screen capture, browser tabs dragged out into windows, desktop shells and tools like
 waybar, its own text in Spanish and Simplified Chinese, and bare-metal rendering with direct
-scanout), backed by 1,448 tests and real-app checks. What remains is mostly hardware
+scanout), backed by over 1,400 tests and real-app checks. What remains is mostly hardware
 testing and protocols Pila doesn't implement yet.
 
 ## Now: the next release
