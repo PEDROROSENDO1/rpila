@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
+  that asked is still connected, even if it gives up its request: a shell that times out a
+  screenshot after a second and asks again took the prompt away before it could be answered. It
+  closes once that program quits.
+
 ## 0.10.2 (2026-12-02)
 
 - **Changed:** The share and screenshot picker is one size whatever it offers, on either tab

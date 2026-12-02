@@ -1186,6 +1186,9 @@ impl Pila {
         // Its light's redraws held back, as everything this asks for
         // (`defer_redraws`).
         self.defer_redraws(Self::update_capture_indicator);
+        // A capture prompt whose program gave up and left (a disconnect asks
+        // for no capture of its own).
+        self.defer_redraws(Self::close_abandoned_capture_prompt);
         // The cheatsheet's content, once it can be drawn: an output or the
         // fonts can come after it's shown (a reload asks for it itself).
         if self.shortcuts_need_content() {

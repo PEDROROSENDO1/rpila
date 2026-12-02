@@ -481,10 +481,13 @@ fn one_prompt_for_a_programs_captures_of_several_outputs() {
     assert!(pila.state()["capture_permission"]["shown"].is_null());
 }
 
-/// A request given up while its prompt is shown takes the prompt away; the
-/// next program's prompt shows.
+/// A request given up while its prompt is shown leaves the prompt up while a
+/// connection that asked is still there: a client with a timeout (a shell
+/// waits a second for a screenshot's frame) gives up before anyone can
+/// answer, and the answer still counts, for its next request. Once every
+/// connection that asked is gone, the prompt goes.
 #[test]
-fn a_request_given_up_takes_its_prompt_away() {
+fn a_request_given_up_leaves_its_prompt_while_its_program_is_connected() {
     let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
     let first = pila.client();
     let second = pila.client();
@@ -493,32 +496,52 @@ fn a_request_given_up_takes_its_prompt_away() {
     pila.wait("first prompt", |s| {
         !s["capture_permission"]["shown"].is_null()
     });
-    // Same program, but its own connection's prompt waits behind (the key is
-    // the executable: it joins the shown one).
+    // Same program, but its own connection's request: it joins the shown
+    // prompt (the key is the executable).
     let (frame, _file) = start_screencopy(&second, "HEADLESS-1", "second");
     pila.wait("both requests on the prompt", |s| {
         s["capture_permission"]["shown"]["requests"] == 2
     });
     session.destroy();
     first.flush();
-    pila.wait("one request left", |s| {
-        s["capture_permission"]["shown"]["requests"] == 1
-    });
     frame.destroy();
     second.flush();
-    pila.wait("prompt gone", |s| {
+    pila.wait("both given up", |s| {
+        s["capture_permission"]["shown"]["requests"] == 0
+    });
+    pila.stays(
+        "the prompt, its connections there",
+        std::time::Duration::from_millis(300),
+        |s| !s["capture_permission"]["shown"].is_null(),
+    );
+    drop(first);
+    pila.stays(
+        "the prompt, one connection there",
+        std::time::Duration::from_millis(300),
+        |s| !s["capture_permission"]["shown"].is_null(),
+    );
+    drop(second);
+    pila.wait("prompt gone with its connections", |s| {
         s["capture_permission"]["shown"].is_null()
     });
-    // A client gone with its request waiting takes it away too.
+
+    // Allowed once given up: the next request is allowed at once.
     let third = pila.client();
-    let _session = start_ext_session(&third, "HEADLESS-1", "third");
+    let (frame, _file) = start_screencopy(&third, "HEADLESS-1", "given-up");
     pila.wait("third prompt", |s| {
         !s["capture_permission"]["shown"].is_null()
     });
-    drop(third);
-    pila.wait("prompt gone with its client", |s| {
-        s["capture_permission"]["shown"].is_null()
+    frame.destroy();
+    third.flush();
+    pila.wait("given up", |s| {
+        s["capture_permission"]["shown"]["requests"] == 0
     });
+    wait_armed(&mut pila);
+    pila.key("Return");
+    pila.wait("allowed", |s| s["capture_permission"]["shown"].is_null());
+    let (_frame, _file) = start_screencopy(&third, "HEADLESS-1", "again");
+    third.wait_logged("again", "Ready");
+    assert!(pila.state()["capture_permission"]["shown"].is_null());
 }
 
 /// On an output narrower than the prompt, the prompt and its buttons stay

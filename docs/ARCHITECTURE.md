@@ -1779,7 +1779,10 @@ Key flows and invariants:
   `Shown::visible_since` to prevent accidental confirmation; veiled until then,
   `panel::unarmed_veil`, redrawn as it ends by `Pila::redraw_when_armed`) grants for the session and proceeds
   after the panel closes so the prompt isn't captured; Deny (`Esc`) rejects and records
-  `CapturePermissions::client_denials` for that connection. Locking cancels prompts
+  `CapturePermissions::client_denials` for the connections that asked (`Shown::asked_by`) and are
+  still there. A request given up (a client that times out its frame and asks again) leaves the
+  prompt up while one of them is connected: `close_abandoned_capture_prompt`, every iteration in
+  `after_frames` (a disconnect cancels no request of its own), closes it once none is. Locking cancels prompts
   (`cancel_capture_permissions`) and denies pending asks. Live reload
   (`permissions_config_changed`) re-evaluates prompts (the queued ones before the one shown, whose
   closing brings up the next) and stops newly disallowed sessions

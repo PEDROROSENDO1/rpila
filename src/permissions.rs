@@ -136,6 +136,10 @@ struct Shown {
     key: PromptKey,
     output: String,
     requests: Vec<PendingCapture>,
+    /// The clients whose requests it shows. A request given up (a client that
+    /// times out its frame and asks again) leaves the prompt up while one of
+    /// them is connected (`close_abandoned_capture_prompt`).
+    asked_by: Vec<ClientId>,
     /// Since when it can be seen (its text drawn): Allow waits `ALLOW_DELAY`
     /// from then.
     visible_since: Option<Instant>,
@@ -438,11 +442,14 @@ impl Pila {
     ) {
         let key = match executable {
             Some(exe) => PromptKey::Executable(exe),
-            None => PromptKey::Client(client_id),
+            None => PromptKey::Client(client_id.clone()),
         };
         // Coalesce into an open prompt for the same program/client.
         if let Some(shown) = self.capture_permissions.shown.as_mut() {
             if shown.key == key {
+                if !shown.asked_by.contains(&client_id) {
+                    shown.asked_by.push(client_id);
+                }
                 shown.requests.push(request);
                 return;
             }
@@ -511,10 +518,17 @@ impl Pila {
                 executable = queued.key.executable().unwrap_or("?"),
                 "asking for screen capture permission"
             );
+            let mut asked_by: Vec<ClientId> = Vec::new();
+            for id in queued.requests.iter().filter_map(PendingCapture::client_id) {
+                if !asked_by.contains(&id) {
+                    asked_by.push(id);
+                }
+            }
             self.capture_permissions.shown = Some(Shown {
                 key: queued.key,
                 output: output.name(),
                 requests: queued.requests,
+                asked_by,
                 visible_since: None,
             });
             self.capture_permissions.pending_text = None;
@@ -609,7 +623,13 @@ impl Pila {
         let dh = self.display_handle.backend_handle();
         let denials = &mut self.capture_permissions.client_denials;
         denials.retain(|id| dh.get_client_data(id.clone()).is_ok());
-        denials.extend(shown.requests.iter().filter_map(PendingCapture::client_id));
+        denials.extend(
+            shown
+                .asked_by
+                .iter()
+                .filter(|id| dh.get_client_data((*id).clone()).is_ok())
+                .cloned(),
+        );
         self.resolve_captures(shown.requests, false);
         self.after_capture_permission_closed();
     }
@@ -671,18 +691,36 @@ impl Pila {
         self.capture_permissions
             .waiting
             .retain(|q| !q.requests.is_empty());
-        let empty = self
-            .capture_permissions
-            .shown
-            .as_mut()
-            .is_some_and(|shown| {
-                shown.requests.retain(|r| !matches(r));
-                shown.requests.is_empty()
-            });
-        if empty {
-            self.take_capture_permission();
-            self.after_capture_permission_closed();
+        // The prompt stays: its program may ask again (`asked_by`).
+        if let Some(shown) = self.capture_permissions.shown.as_mut() {
+            shown.requests.retain(|r| !matches(r));
         }
+    }
+
+    /// Close the prompt once nothing it asks about is left: no request, and
+    /// none of the clients that asked connected. Every loop iteration
+    /// (`after_frames`): a disconnect comes with no request of its own.
+    pub(crate) fn close_abandoned_capture_prompt(&mut self) {
+        let Some(shown) = self.capture_permissions.shown.as_ref() else {
+            return;
+        };
+        if !shown.requests.is_empty() {
+            return;
+        }
+        let dh = self.display_handle.backend_handle();
+        if shown
+            .asked_by
+            .iter()
+            .any(|id| dh.get_client_data(id.clone()).is_ok())
+        {
+            return;
+        }
+        info!(
+            executable = shown.key.executable().unwrap_or("?"),
+            "capture permission prompt closed: its program is gone"
+        );
+        self.take_capture_permission();
+        self.after_capture_permission_closed();
     }
 
     fn approve_capture(&mut self, request: PendingCapture) {
