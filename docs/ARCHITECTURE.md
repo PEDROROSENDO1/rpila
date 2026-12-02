@@ -1245,8 +1245,8 @@ Key flows and invariants:
   the request waits for the share picker as an `Ask::Screenshot` (`portal_screenshot`), and
   what's picked is taken (`take_screenshot`: an output, a region, a window alone as screen captures
   draw it, or, with more than one output, every output's layout at once, at the largest output
-  scale, `screenshot_geometry`, each output's elements drawn at its place; its tile,
-  `Source::AllOutputs`, shows the outputs' previews again where they're laid out). Never while
+  scale, `screenshot_geometry`, each output's elements drawn at its place; `Source::AllOutputs`,
+  a button under the outputs, edges them all in the accent when it's selected). Never while
   locked. No pointer. Drawn offscreen and read back as RGBA (`Captures::read_back`, finished by
   `when_copied`), then encoded as a PNG and written on a thread into
   `$XDG_RUNTIME_DIR/pila-screenshots` (private, each file made anew, `create_new`, so two saved
@@ -1294,30 +1294,38 @@ Key flows and invariants:
   from, the request's `parent_window` (`portal::ParentWindow`, `window_of_parent`): an
   xdg-foreign handle, `XdgForeignState::exported_surface` of Pila's Smithay fork, or an X11
   window's id; that window's app id, then its desktop entry's name read on a thread,
-  `name_share_picker_app`) and shows what it may share as live previews: every output,
-  left to right, then, if it shares windows, every window with a foreign-toplevel identifier and
-  a size, in focus order (`focus_history`; minimized and other workspaces' too). With both kinds
-  they're on two tabs, Screens (the outputs and the region) and Windows (`share_picker::Tab`,
-  `Shown::tab`), one shown at a time; the panel is sized for both, so it doesn't move between
-  them (`layout`). Tab, Shift+Tab or a click on a tab shows the other (`show_share_tab`), each
-  keeping what was selected on it (`Shown::other_selected`); the arrows go round the tab shown
-  (`Shown::on_tab`). Only the tab shown has tiles, so only its previews are drawn and only its
-  windows draw for the panel. Windows come `WINDOW_COLUMNS` to a row, `WINDOW_ROWS` rows shown,
-  scrolled to the selected one's (`Shown::first_window_row`, with the switcher's `first_shown`;
-  the labels are drawn again as it scrolls). The output under the pointer is selected first,
-  else the window used last. A window's
+  `name_share_picker_app`) and shows what it may share, live: every output, left to right,
+  then, if it shares windows, every window with a foreign-toplevel identifier and a size, in
+  focus order (`focus_history`; minimized and other workspaces' too). With both kinds they're on
+  two tabs, Screens (the outputs, All screens and the region) and Windows (`share_picker::Tab`,
+  `Shown::tab`), one shown at a time. The panel is one size whatever it offers, on either tab
+  (`layout`: `WIDTH`, `CONTENT_HEIGHT`). On Screens the outputs are drawn as they're laid out,
+  fitted in the sources' box (`laid_out`), each inset so none touches another, its label on a
+  plate at its bottom (`label_plate`), All screens and Region buttons in a row under them; on
+  Windows the windows are a list of rows, a small preview at the left and the title, `ROWS`
+  shown, scrolled to the selected one's (`Shown::first_window_row`, with the switcher's
+  `first_shown`; the labels are drawn again as it scrolls). `Layout::tiles` are the places a
+  click picks, each with its source (`Layout::shown`, by index, so an output gone meanwhile just
+  isn't there) and its `Place`. Tab, Shift+Tab or a click on a tab shows the other
+  (`show_share_tab`), each keeping what was selected on it (`Shown::other_selected`); the arrows
+  go round the tab shown (`Shown::on_tab`), the wheel moves along it, not round
+  (`share_picker_scroll`, from `input.rs`'s `on_pointer_axis` through `modal_panel_scroll`: a
+  modal panel takes the wheel, as it takes presses). Only the tab shown has places, so only its
+  previews are drawn and only its windows draw for the panel. The output under the pointer is
+  selected first, else the window used last. A window's
   preview is the switcher's (`switcher_view::preview`, drawn with the panel); the windows shown
   get frame callbacks from the panel's output (`frame::send_frames`) and a commit of one redraws
   it (`share_picker_committed`). It's drawn as Pila's other panels are (`panel.rs`): their
-  frame and title (no key hints), the selected tile on a block of the accent (the
-  switcher's), buttons (and tabs, the one shown as Share) rounded as the cheatsheet's keys,
-  Share's label in `hover-icon`. Modal: every key goes to it (`input.rs`, before the window
+  frame and title (no key hints); the selected output edged in the accent (All screens: every
+  output, together), the selected button in it as Share is, the others as Cancel, the selected
+  row on a veil of it (`ROW_VEIL_ALPHA`) over the list's block; buttons (and tabs, the one shown
+  as Share) rounded as the cheatsheet's keys, the accent's labels in `hover-icon`. Modal: every key goes to it (`input.rs`, before the window
   menu's), every press too (its controls act, the rest does nothing), `Pila::under` hits nothing,
   and every output is dimmed under it (`share_picker::elements`, in front of everything of
   Pila's in `render::output_elements`; never while locked). Arrows select (Tab too without tabs), Enter/Share
   shares (`Pila::start_cast`), Escape/Cancel answers cancelled; then the next request waiting
   is shown. A share whose app asks for it to be remembered (`persist_mode`) has a Remember row
-  under the tiles (`Shown::remember`, `Layout::remember`; R or a click toggles it, its box a
+  under the sources (`Shown::remember`, `Layout::remember`; R or a click toggles it, its box a
   solid that changes at once, the label constant), below. Opening it ends a switch and closes the cheatsheet, the overview and the window
   menu; locking cancels it and every request waiting (`SessionLockHandler::lock`), the app
   closing its session takes its request away (answered as failed). Its texts are one image
@@ -1327,7 +1335,7 @@ Key flows and invariants:
   (`Pila::update_share_previews`, with the captures' scene), over a kept background solid:
   damage only where the output changed, and the picker's output is redrawn only then.
 - **Share region** (`share_region.rs`): the picker's Region (a source after the outputs, where
-  monitors may be shared; its tile a selection drawn on a plain screen) hides the panel
+  monitors may be shared; a button under them) hides the panel
   (`SharePicker::region`, `Pila::start_region_select`): still the picker's, so still modal, its
   keys, presses, motion and releases come here first (`share_picker.rs`'s `share_picker_key`,
   `share_picker_press`, `share_picker_moved`, `share_picker_release`, called from `input.rs`; a press the picker took has its

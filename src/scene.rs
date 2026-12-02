@@ -111,6 +111,15 @@ impl Pila {
         }
     }
 
+    /// The wheel turned `notches` (down: more) while a modal panel is
+    /// shown: the share picker's selection moves; the others take it and
+    /// do nothing.
+    pub(crate) fn modal_panel_scroll(&mut self, notches: f64) {
+        if self.modal_panel() == Some(ModalPanel::SharePicker) {
+            self.share_picker_scroll(notches);
+        }
+    }
+
     /// A modal panel opens: what of Pila's own is open and would sit under
     /// it goes (the switcher, the cheatsheet, the overview, a window menu).
     pub(crate) fn close_transient_panels(&mut self) {

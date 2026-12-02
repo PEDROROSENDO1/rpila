@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::client::Ev;
 use common::pipewire::{Daemon, Portal, Started};
 use common::*;
 use serde_json::Value;
@@ -1244,9 +1245,10 @@ fn a_screenshot_of_what_the_user_picks() {
     assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
 }
 
-/// With two outputs side by side, the picker offers a screenshot of every
-/// output after them, a tile with each one's preview where it is; picked, it
-/// is both, as they're laid out. A share isn't offered it.
+/// With two outputs side by side, the picker shows them as they're laid
+/// out, each one's preview live (B's window where it is on B), and offers a
+/// screenshot of every output, a button under them; picked, it is both, as
+/// they're laid out. A share isn't offered it.
 #[test]
 fn a_screenshot_of_every_output_is_them_all_as_laid_out() {
     let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
@@ -1264,25 +1266,32 @@ fn a_screenshot_of_every_output_is_them_all_as_laid_out() {
         picker["kinds"],
         serde_json::json!(["output", "output", "all", "region", "window"])
     );
-    // Its tile shows both outputs' previews, the layout fitted in it: B's
-    // window where it is.
-    let slot = picker["tile_sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|i| i == 2)
-        .expect("its tile shown");
-    let (tx, ty, tw, th) = rect(&picker["tiles"][slot]);
-    let fit = (tw as f64 / 2560.0).min(th as f64 / 800.0);
-    let (left, top) = (
-        tx as f64 + (tw as f64 - 2560.0 * fit) / 2.0,
-        ty as f64 + (th as f64 - 800.0 * fit) / 2.0,
+    // A at the left of B, as they're laid out, the same size; B's preview
+    // shows its window where it is.
+    let tile = |source: u64| {
+        let slot = picker["tile_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i == source)
+            .expect("its tile shown");
+        rect(&picker["tiles"][slot])
+    };
+    let ((ax, ay, aw, ah), (bx, by, bw, bh)) = (tile(0), tile(1));
+    assert!(
+        ax + aw < bx && ay == by && (aw, ah) == (bw, bh),
+        "A, then B"
     );
+    let fit = bw as f64 / 1280.0;
+    let top = by as f64 + (bh as f64 - 800.0 * fit) / 2.0;
     pila.wait_pixel(
-        (left + x as f64 * fit).round(),
+        (bx as f64 + (x - 1280) as f64 * fit).round(),
         (top + y as f64 * fit).round(),
         expected,
     );
+    // Every output: a button under them.
+    let (_, all_y, _, _) = tile(2);
+    assert!(all_y > by + bh, "under the outputs");
     let (cx, cy) = tile_of(&picker, 2);
     pila.click_at(cx, cy);
     pila.wait("every output selected", |s| {
@@ -1466,11 +1475,10 @@ fn an_app_without_an_app_id_is_named_by_its_window() {
     assert_eq!(started.answer().0, 1);
 }
 
-/// With more windows than shown, the selected one's tile is the one on the
-/// accent, scrolled into view.
+/// With more windows than shown, the selected one's row is the one on the
+/// accent's veil, scrolled into view.
 #[test]
 fn the_selected_window_is_highlighted_when_scrolled() {
-    const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];
     let (mut pila, bus, _pipewire) = start_with("HEADLESS-1:1600x1000");
     let client = pila.client();
     for i in 0..12 {
@@ -1490,18 +1498,65 @@ fn the_selected_window_is_highlighted_when_scrolled() {
         ["share_picker"]
         .clone();
     pila.wait("its text", |s| s["share_picker"]["text"] == true);
-    let slot = picker["tile_sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|i| i == 11)
-        .expect("the last window shown");
-    let (x, y, _, h) = rect(&picker["tiles"][slot]);
+    let row_of = |source: u64| {
+        let slot = picker["tile_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i == source)
+            .expect("its row shown");
+        rect(&picker["tiles"][slot])
+    };
+    // At the rows' right end, where neither a preview nor a title is.
+    let (x, y, w, h) = row_of(11);
+    let (_, other_y, _, _) = row_of(10);
     pila.settle();
-    assert_eq!(
-        pila.pixel((x - 3) as f64, (y + h / 2) as f64),
-        ACCENT,
-        "the selected tile's margin on the accent"
+    let at = |y: i64| ((x + w - 4) as f64, (y + h / 2) as f64);
+    let (selected, other) = (
+        pila.pixel(at(y).0, at(y).1),
+        pila.pixel(at(other_y).0, at(other_y).1),
+    );
+    assert_ne!(selected, other, "the selected row on the accent's veil");
+    assert!(selected[2] > other[2], "bluer: {selected:?} and {other:?}");
+    pila.key("Escape");
+    started.answer();
+}
+
+/// The wheel moves the picker's selection, a source a notch, within the
+/// tab shown and not round it; the window under the pointer doesn't get it.
+#[test]
+fn the_wheel_moves_the_pickers_selection() {
+    let (mut pila, bus, _pipewire) = start();
+    let client = pila.client();
+    for i in 0..4 {
+        let name = format!("w{i}");
+        client.window(&name).size(300, 200).color(BLUE).create();
+        pila.wait_focus(&name);
+    }
+    let (x, y) = window_center(&mut pila, "w3");
+    pila.move_to(x as f64, y as f64);
+    pila.settle();
+    client.roundtrip();
+    let mut portal = Portal::connect(&bus.address);
+    let started = portal.request_sources("wheel", "org.example.Browser", 1, 2);
+    wait_picker(&mut pila);
+    client.clear_events();
+    pila.scroll("wheel", 0.0, 2.0);
+    pila.wait("two down", |s| s["share_picker"]["selected"] == 2);
+    pila.scroll("wheel", 0.0, 5.0);
+    pila.wait("the last, not round", |s| {
+        s["share_picker"]["selected"] == 3
+    });
+    pila.scroll("wheel", 0.0, -1.0);
+    pila.wait("one up", |s| s["share_picker"]["selected"] == 2);
+    pila.settle();
+    client.roundtrip();
+    assert!(
+        !client
+            .events()
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { .. } | Ev::AxisV120 { .. })),
+        "the window under it got the wheel"
     );
     pila.key("Escape");
     started.answer();

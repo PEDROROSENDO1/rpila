@@ -1,15 +1,18 @@
 //! The screen-share picker drawn by Pila itself: when an app asks the portal
 //! Pila serves to share a screen or a window (`portal.rs`), a panel in the
 //! middle of the output under the pointer names the app and shows what it may
-//! share as live previews: every output, every window (most recently used
+//! share, live: every output, drawn as they're laid out, and every window, a
+//! list of rows with a small preview and the title (most recently used
 //! first, minimized ones and those on other workspaces too), on two tabs,
 //! Screens and Windows, when it may share both (Tab or a click switches, each
-//! tab keeping its selection); the user picks one (a click, or the arrows)
-//! and shares it (Share, Enter), or cancels (Cancel, Escape). Nothing is
-//! shared without it: this is the consent.
+//! tab keeping its selection). The panel is the same size whatever it
+//! offers. The user picks one (a click, the arrows or the wheel) and shares
+//! it (Share, Enter), or cancels (Cancel, Escape). Nothing is shared without
+//! it: this is the consent.
 //!
-//! Where it may share a screen, it offers a region of one too (Region,
-//! after the outputs): picking it hides the panel for the user to drag one
+//! Where it may share a screen, it offers a region of one too (Region, a
+//! button under the outputs, as All screens is for a screenshot with more
+//! than one): picking it hides the panel for the user to drag one
 //! (`share_region.rs`).
 //!
 //! An app that asks for its share to be remembered gets a Remember toggle
@@ -18,7 +21,8 @@
 //! (`screen_grants.rs`).
 //!
 //! While it's shown it's modal: every key goes to it (`input.rs`), a click
-//! does nothing but on its controls, and every output is dimmed under it.
+//! does nothing but on its controls, the wheel moves its selection, and
+//! every output is dimmed under it.
 //! Requests wait their turn in `ScreenCasts::waiting`; locking the screen
 //! cancels them all, and the app closing its session takes its request away.
 //!
@@ -57,34 +61,48 @@ use crate::{
 /// the note under its title goes.
 const PADDING: i32 = crate::panel::PADDING;
 const NOTE_AT: i32 = 56;
-/// The tiles, screens' and windows' alike: a preview's box, the label under
-/// it, the room between them. With tabs, the tabs are where the tiles would
-/// start, the tiles under them.
+/// Where the content starts: the tabs (with both kinds), the sources under
+/// them, else the sources.
 const TILES_AT: i32 = 100;
-pub const TILE: (i32, i32) = (240, 135);
-const LABEL_GAP: i32 = 14;
+/// The panel's width (before it grows for a longer language), and how tall
+/// its sources' box is: the same whatever it offers, on either tab.
+const WIDTH: i32 = 760;
+const CONTENT_HEIGHT: i32 = 300;
+/// The outputs, as they're laid out: each one inset, so that none touches
+/// another, the selected one's edge in the room left.
+const OUTPUT_INSET: i32 = 4;
+const SELECTED_EDGE: i32 = 3;
+/// An output's label on a plate at its bottom, in the middle.
+const PLATE: (i32, i32) = (200, 28);
+const PLATE_BOTTOM: i32 = 10;
+const PLATE_ALPHA: f32 = 0.85;
 const LABEL_HEIGHT: i32 = 20;
-const TILE_GAP: i32 = 40;
-const ROW_GAP: i32 = 24;
-/// One grid for both kinds: `COLUMNS` tiles to a row; of windows,
-/// `WINDOW_ROWS` rows shown (the selected one's kept in view).
-const COLUMNS: usize = 2;
-const WINDOW_ROWS: usize = 2;
+/// The buttons under the outputs (All screens, Region): their width, the
+/// room above them.
+const SOURCE_BUTTON_WIDTH: i32 = 150;
+const SOURCE_BUTTONS_GAP: i32 = 16;
+/// The windows: rows of a small preview and the title, `ROWS` shown (the
+/// selected one's kept in view).
+const ROW_HEIGHT: i32 = 60;
+const ROWS: usize = 5;
+/// The preview's box inset as much on every side, 16:9.
+const ROW_INSET: i32 = 8;
+const ROW_PREVIEW: (i32, i32) = (
+    (ROW_HEIGHT - 2 * ROW_INSET) * 16 / 9,
+    ROW_HEIGHT - 2 * ROW_INSET,
+);
+/// The selected row on a veil of the accent.
+const ROW_VEIL_ALPHA: f32 = 0.35;
 /// The tabs (with both kinds): as tall as the buttons, side by side in the
 /// middle, the room under them.
 const TAB_WIDTH: i32 = 120;
 const TABS_GAP: i32 = 28;
-/// The selected tile's highlight: around the tile and its label.
-const SELECTED_MARGIN: i32 = 6;
 /// The Remember row (an app asking for its share to be remembered): under
-/// the tiles, its box at its left, the label beside it.
+/// the sources, its box at its left, the label beside it.
 const REMEMBER_GAP: i32 = 20;
 const REMEMBER_HEIGHT: i32 = 28;
 const REMEMBER_BOX: i32 = 20;
 const REMEMBER_LABEL_AT: i32 = 32;
-/// The narrowest panel (one source): room for its title, its note and the
-/// buttons.
-const MIN_WIDTH: i32 = 694;
 
 /// A tab of the picker that offers both kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +159,8 @@ struct Shown {
     other_selected: usize,
     /// The Remember toggle, if the app asks for its share to be remembered.
     remember: Option<bool>,
+    /// The wheel's turn not yet a whole notch (`Pila::share_picker_scroll`).
+    scroll: f64,
     /// Since when it can be seen (its text drawn): Share and Remember wait
     /// `permissions::ALLOW_DELAY` from then, as the capture permission
     /// prompt's Allow does, so keys typed for an app as it pops up don't
@@ -249,16 +269,12 @@ impl Shown {
         }
     }
 
-    /// The first row of windows shown: from the top, until the selected
+    /// The first window's row shown: from the top, until the selected
     /// window's would fall off.
     fn first_window_row(&self) -> usize {
         let (outputs, windows) = self.counts();
         let selected = self.selected.checked_sub(outputs);
-        crate::switcher_view::first_shown(
-            windows.div_ceil(COLUMNS),
-            WINDOW_ROWS,
-            selected.map(|i| i / COLUMNS),
-        )
+        crate::switcher_view::first_shown(windows, ROWS, selected)
     }
 }
 
@@ -277,8 +293,8 @@ struct Buffers {
     /// the background drawn behind it (kept: a new one would be damage).
     previews: HashMap<String, OffscreenWindow>,
     backgrounds: HashMap<String, SolidColorBuffer>,
-    /// The region tile's picture: a selection on a plain screen.
-    region: HashMap<&'static str, SolidColorBuffer>,
+    /// The outputs' labels' plates, by their place.
+    plates: HashMap<usize, SolidColorBuffer>,
     /// Each window's preview shown (`switcher_view::preview`).
     windows: Vec<(Window, OffscreenWindow)>,
 }
@@ -287,10 +303,17 @@ struct Buffers {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     pub panel: Rectangle<i32, Logical>,
-    /// The tiles shown (the box a preview fits in), and the source each
-    /// one is: the outputs' (and the region's), or the windows' rows shown.
+    /// What's shown to pick (a click there picks it), the source each one
+    /// is, and what kind of place it is: the outputs where they're laid
+    /// out, the buttons under them (All screens, Region), or the windows'
+    /// rows shown.
     pub tiles: Vec<Rectangle<i32, Logical>>,
     pub shown: Vec<usize>,
+    pub kinds: Vec<Place>,
+    /// The outputs together, as they're laid out (on Screens).
+    pub outputs_box: Option<Rectangle<i32, Logical>>,
+    /// The sources' box, under the tabs.
+    pub content: Rectangle<i32, Logical>,
     /// The tabs and where they are (none with one kind of source), and the
     /// one shown.
     pub tabs: Vec<(Tab, Rectangle<i32, Logical>)>,
@@ -301,60 +324,45 @@ pub struct Layout {
     pub remember: Option<Rectangle<i32, Logical>>,
 }
 
-/// The panel for `outputs` outputs and `windows` windows (rows of them from
-/// `first_row` shown), in the middle of `area`. With both kinds, they're on
-/// tabs, `tab` shown, the panel the same on either, and so are their tiles:
-/// a grid in the middle, two to a row. With
-/// `remember`, the Remember row under them. `grow` wider than its tiles
-/// need for its text in a longer language (`panel::fit`), as far as
-/// `area` has room.
+/// What a place to pick is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Output,
+    /// A button under the outputs: All screens, Region.
+    Button,
+    /// A window's row.
+    Row,
+}
+
+/// The panel for the outputs at `outputs` (each with its source's index,
+/// global), the buttons `buttons` after them (All screens, Region: their
+/// sources) and the windows `windows` (their sources; rows of them from
+/// `first_row` shown), in the middle of `area`. With
+/// both kinds, they're on tabs, `tab` shown. Its size is the same whatever
+/// it offers, on either tab: the outputs fitted in its sources' box as
+/// they're laid out, the buttons under them, the windows a list. With
+/// `remember`, the Remember row under them. `grow` wider for its text in a
+/// longer language (`panel::fit`), as far as `area` has room.
+#[allow(clippy::too_many_arguments)]
 pub fn layout(
     area: Rectangle<i32, Logical>,
-    outputs: usize,
-    windows: usize,
+    outputs: &[(usize, Rectangle<i32, Logical>)],
+    buttons: &[usize],
+    windows: std::ops::Range<usize>,
     tab: Tab,
     first_row: usize,
     remember: bool,
     grow: i32,
 ) -> Layout {
-    let tabbed = outputs > 0 && windows > 0;
-    let outputs_shown = if outputs == 0 && windows == 0 {
-        1
-    } else {
-        outputs
-    };
+    let screens = !outputs.is_empty() || !buttons.is_empty();
+    let tabbed = screens && !windows.is_empty();
     // The kind shown.
     let shows = match tab {
         _ if tabbed => tab,
-        _ if outputs == 0 && windows > 0 => Tab::Windows,
+        _ if !screens => Tab::Windows,
         _ => Tab::Screens,
     };
-    let row_width =
-        |n: usize, tile: (i32, i32), gap: i32| n as i32 * tile.0 + (n as i32 - 1).max(0) * gap;
-    let tile_row = |tile: (i32, i32)| tile.1 + LABEL_GAP + LABEL_HEIGHT;
-    let rows_height =
-        |rows: usize, tile: (i32, i32)| rows as i32 * tile_row(tile) + (rows as i32 - 1) * ROW_GAP;
-    let window_rows = windows.div_ceil(COLUMNS);
-    // What each kind takes, the panel sized for both: it doesn't change
-    // between tabs.
-    let screens = (outputs > 0 || windows == 0).then(|| {
-        (
-            row_width(outputs_shown.min(COLUMNS), TILE, TILE_GAP),
-            rows_height(outputs_shown.div_ceil(COLUMNS), TILE),
-        )
-    });
-    let window_grid = (windows > 0).then(|| {
-        (
-            row_width(windows.min(COLUMNS), TILE, TILE_GAP),
-            rows_height(window_rows.min(WINDOW_ROWS), TILE),
-        )
-    });
-    let content = [screens, window_grid]
-        .into_iter()
-        .flatten()
-        .fold((0, 0), |(w, h), (cw, ch)| (w.max(cw), h.max(ch)));
-    let width = (2 * PADDING + content.0).max(MIN_WIDTH);
-    let width = width + grow.min(area.size.w - 2 * PADDING - width).max(0);
+    let width = WIDTH + grow.min(area.size.w - 2 * PADDING - WIDTH).max(0);
     let top = if tabbed {
         TILES_AT + BUTTON_HEIGHT + TABS_GAP
     } else {
@@ -366,36 +374,63 @@ pub fn layout(
         0
     };
     let height =
-        top + content.1 + remember_row + crate::panel::FOOTER_GAP + BUTTON_HEIGHT + PADDING;
+        top + CONTENT_HEIGHT + remember_row + crate::panel::FOOTER_GAP + BUTTON_HEIGHT + PADDING;
     let panel = crate::panel::centered(area, Size::from((width, height)));
-    // `count` tiles in the grid from the top, sources `sources`.
+    let content = Rectangle::new(
+        panel.loc + Point::from((PADDING, top)),
+        Size::from((width - 2 * PADDING, CONTENT_HEIGHT)),
+    );
     let mut tiles = Vec::new();
     let mut shown = Vec::new();
-    let mut place = |count: usize, sources: std::ops::Range<usize>| {
-        let mut sources = sources;
-        for i in 0..count {
-            let (row, column) = ((i / COLUMNS) as i32, (i % COLUMNS) as i32);
-            let x = (width - row_width(count.min(COLUMNS), TILE, TILE_GAP)) / 2
-                + column * (TILE.0 + TILE_GAP);
-            let y = top + row * (tile_row(TILE) + ROW_GAP);
-            tiles.push(Rectangle::new(
-                panel.loc + Point::from((x, y)),
-                Size::from(TILE),
-            ));
-            shown.extend(sources.next());
-        }
-    };
+    let mut kinds = Vec::new();
+    let mut outputs_box = None;
     match shows {
-        Tab::Screens => place(outputs_shown, 0..outputs),
+        Tab::Screens => {
+            // The buttons in a row at the bottom, in the middle; the outputs
+            // above, as they're laid out.
+            let mut above = content;
+            if !buttons.is_empty() {
+                above.size.h -= BUTTON_HEIGHT + SOURCE_BUTTONS_GAP;
+            }
+            let geos: Vec<_> = outputs.iter().map(|(_, geo)| *geo).collect();
+            let placed = laid_out(above, &geos);
+            outputs_box = placed.iter().copied().reduce(|a, b| a.merge(b));
+            for (rect, (index, _)) in placed.into_iter().zip(outputs) {
+                tiles.push(Rectangle::new(
+                    rect.loc + Point::from((OUTPUT_INSET, OUTPUT_INSET)),
+                    rect.size - Size::from((2 * OUTPUT_INSET, 2 * OUTPUT_INSET)),
+                ));
+                kinds.push(Place::Output);
+                shown.push(*index);
+            }
+            let count = buttons.len() as i32;
+            let row = count * (SOURCE_BUTTON_WIDTH + BUTTON_GAP) - BUTTON_GAP;
+            for (i, index) in (0..count).zip(buttons) {
+                let x = content.loc.x
+                    + (content.size.w - row) / 2
+                    + i * (SOURCE_BUTTON_WIDTH + BUTTON_GAP);
+                let y = content.loc.y + content.size.h - BUTTON_HEIGHT;
+                tiles.push(Rectangle::new(
+                    (x, y).into(),
+                    (SOURCE_BUTTON_WIDTH, BUTTON_HEIGHT).into(),
+                ));
+                kinds.push(Place::Button);
+                shown.push(*index);
+            }
+        }
         Tab::Windows => {
-            let first_row = first_row.min(window_rows.saturating_sub(WINDOW_ROWS));
-            let from = first_row * COLUMNS;
-            let count = (windows - from).min(COLUMNS * WINDOW_ROWS);
-            let first = outputs + from;
-            place(count, first..first + count);
+            let first_row = first_row.min(windows.len().saturating_sub(ROWS));
+            for (i, index) in windows.skip(first_row).take(ROWS).enumerate() {
+                tiles.push(Rectangle::new(
+                    content.loc + Point::from((0, i as i32 * ROW_HEIGHT)),
+                    Size::from((content.size.w, ROW_HEIGHT)),
+                ));
+                kinds.push(Place::Row);
+                shown.push(index);
+            }
         }
     }
-    // The tabs side by side in the middle, above the tiles.
+    // The tabs side by side in the middle, above the sources.
     let tabs = if tabbed {
         let x = (width - 2 * TAB_WIDTH - BUTTON_GAP) / 2;
         [Tab::Screens, Tab::Windows]
@@ -415,20 +450,68 @@ pub fn layout(
     let (share, cancel) = crate::panel::footer_buttons(panel);
     let remember = remember.then(|| {
         Rectangle::new(
-            panel.loc + Point::from((PADDING, top + content.1 + REMEMBER_GAP)),
-            Size::from((width - 2 * PADDING, REMEMBER_HEIGHT)),
+            Point::from((content.loc.x, content.loc.y + CONTENT_HEIGHT + REMEMBER_GAP)),
+            Size::from((content.size.w, REMEMBER_HEIGHT)),
         )
     });
     Layout {
         panel,
         tiles,
         shown,
+        kinds,
+        outputs_box,
+        content,
         tabs,
         tab: tabbed.then_some(shows),
         share,
         cancel,
         remember,
     }
+}
+
+/// The outputs at `outputs` (global) where they show in `area`: as they're
+/// laid out, as large as the whole fits, in the middle.
+fn laid_out(
+    area: Rectangle<i32, Logical>,
+    outputs: &[Rectangle<i32, Logical>],
+) -> Vec<Rectangle<i32, Logical>> {
+    let Some(whole) = outputs.iter().copied().reduce(|a, b| a.merge(b)) else {
+        return Vec::new();
+    };
+    let fitted = preview_rect(area, whole.size);
+    let fit = f64::from(fitted.size.w) / f64::from(whole.size.w.max(1));
+    let at = |v: i32| (f64::from(v) * fit).round() as i32;
+    outputs
+        .iter()
+        .map(|geo| {
+            let from = geo.loc - whole.loc;
+            let loc = fitted.loc + Point::from((at(from.x), at(from.y)));
+            let end = fitted.loc + Point::from((at(from.x + geo.size.w), at(from.y + geo.size.h)));
+            Rectangle::from_extremities(loc, end)
+        })
+        .collect()
+}
+
+/// Where a window's preview goes in its `row`: at its left.
+fn row_preview(row: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        row.loc + Point::from((ROW_INSET, (row.size.h - ROW_PREVIEW.1) / 2)),
+        Size::from(ROW_PREVIEW),
+    )
+}
+
+/// Where an output's label goes on its `tile`: a plate at its bottom, in
+/// the middle (narrower on a small one).
+fn label_plate(tile: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let w = PLATE.0.min(tile.size.w - 2 * PLATE_BOTTOM).max(0);
+    Rectangle::new(
+        tile.loc
+            + Point::from((
+                (tile.size.w - w) / 2,
+                (tile.size.h - PLATE_BOTTOM - PLATE.1).max(0),
+            )),
+        Size::from((w, PLATE.1.min(tile.size.h))),
+    )
 }
 
 /// The Remember toggle's box, in its `row`.
@@ -451,18 +534,6 @@ pub fn preview_rect(
     Rectangle::new(
         tile.loc + Point::from(((tile.size.w - size.w) / 2, (tile.size.h - size.h) / 2)),
         size,
-    )
-}
-
-/// The highlight around the selected `tile`: it and its label.
-fn selected_rect(tile: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-    Rectangle::new(
-        tile.loc - Point::from((SELECTED_MARGIN, SELECTED_MARGIN)),
-        tile.size
-            + Size::from((
-                2 * SELECTED_MARGIN,
-                LABEL_GAP + LABEL_HEIGHT + 2 * SELECTED_MARGIN,
-            )),
     )
 }
 
@@ -503,9 +574,11 @@ pub struct ScenePicker {
     pub layout: Layout,
     /// The outputs' previews: output name and where it shows.
     pub previews: Vec<(String, Rectangle<i32, Logical>)>,
-    /// The windows shown and the tile each one's preview fits in.
+    /// The windows shown and where each one's preview fits in its row.
     pub windows: Vec<(Window, Rectangle<i32, Logical>)>,
     pub selected: usize,
+    /// All screens is selected: the outputs are, together.
+    pub all_selected: bool,
     /// The Remember toggle, if it's shown: on or off.
     pub remember: Option<bool>,
     /// The windows' corners (`corner-radius`, `rounded-corners`); `None`:
@@ -513,11 +586,6 @@ pub struct ScenePicker {
     pub rounding: Option<(f64, crate::rounded::Corners)>,
     /// Selecting a region: drawn instead of the panel.
     pub region: Option<crate::share_region::SceneRegion>,
-    /// The region tile shown, if it is.
-    pub region_tile: Option<Rectangle<i32, Logical>>,
-    /// The tile of every output: each output's preview where it is in the
-    /// layout, fitted in the tile (by name, as `previews`).
-    pub all_outputs: Vec<(String, Rectangle<i32, Logical>)>,
     buffers: Rc<RefCell<Buffers>>,
 }
 
@@ -646,6 +714,7 @@ impl Pila {
             tab,
             other_selected,
             remember,
+            scroll: 0.0,
             visible_since: None,
         });
         *self.share_picker.buffers.borrow_mut() = Buffers::default();
@@ -837,7 +906,8 @@ impl Pila {
             shown.selected = index;
             let output = shown.output.clone();
             self.queue_redraw_named_output(&output);
-            // The windows' rows may scroll: other labels.
+            // The windows' rows may scroll, and a button selected has its
+            // label on the accent: other labels.
             self.draw_share_picker_text();
         }
     }
@@ -894,6 +964,27 @@ impl Pila {
         }
     }
 
+    /// The wheel turned `notches` while it's shown (it takes it): the
+    /// selection moves a source a notch, down for the next, within the tab
+    /// shown (not round it, as the arrows go).
+    pub(crate) fn share_picker_scroll(&mut self, notches: f64) {
+        if self.region_selecting() {
+            return;
+        }
+        let Some(shown) = self.share_picker.shown.as_mut() else {
+            return;
+        };
+        shown.scroll += notches;
+        let steps = shown.scroll.trunc();
+        shown.scroll -= steps;
+        let range = shown.on_tab();
+        if steps == 0.0 || range.is_empty() {
+            return;
+        }
+        let to = (shown.selected as f64 + steps).clamp(range.start as f64, (range.end - 1) as f64);
+        self.select_share(to as usize);
+    }
+
     /// A press at `location` while it's shown (it takes them all): a tab
     /// shows it, a tile selects its source, the buttons share or cancel,
     /// the Remember row turns it on or off, elsewhere nothing.
@@ -924,7 +1015,7 @@ impl Pila {
             .tiles
             .iter()
             .zip(&layout.shown)
-            .find(|(tile, _)| selected_rect(**tile).to_f64().contains(location))
+            .find(|(tile, _)| tile.to_f64().contains(location))
             .map(|(_, index)| *index)
         {
             self.select_share(index);
@@ -950,13 +1041,33 @@ impl Pila {
     pub(crate) fn scene_share_picker(&self) -> Option<ScenePicker> {
         let shown = self.share_picker.shown.as_ref()?;
         let (output, area) = self.output_named_or_first(Some(&shown.output))?;
-        let (outputs, windows) = shown.counts();
+        let (screens, _) = shown.counts();
+        // The outputs offered, where they are now (one gone shows nowhere),
+        // and the buttons after them.
+        let mut outputs = Vec::new();
+        let mut buttons = Vec::new();
+        for (index, source) in shown.sources.iter().enumerate().take(screens) {
+            match source {
+                Source::Output(name) => {
+                    let geo = self
+                        .space
+                        .outputs()
+                        .find(|o| &o.name() == name)
+                        .and_then(|o| self.space.output_geometry(o));
+                    if let Some(geo) = geo {
+                        outputs.push((index, geo));
+                    }
+                }
+                _ => buttons.push(index),
+            }
+        }
         let layout = crate::panel::fit(
             |grow| {
                 layout(
                     area,
-                    outputs,
-                    windows,
+                    &outputs,
+                    &buttons,
+                    screens..shown.sources.len(),
                     shown.tab,
                     shown.first_window_row(),
                     shown.remember.is_some(),
@@ -971,29 +1082,22 @@ impl Pila {
                     shown.ask.sources(),
                     matches!(shown.ask, Ask::Screenshot(_)),
                     &[],
+                    None,
                     &self.config.colors,
                 )
             },
         );
         let mut previews = Vec::new();
         let mut shown_windows = Vec::new();
-        let mut region_tile = None;
-        let mut all_outputs = Vec::new();
-        for (tile, index) in layout.tiles.iter().zip(&layout.shown) {
-            match shown.sources.get(*index) {
-                Some(Source::Region) => region_tile = Some(*tile),
-                Some(Source::AllOutputs) => all_outputs = self.all_outputs_previews(*tile),
-                Some(Source::Output(name)) => {
-                    let Some(source) = self.space.outputs().find(|o| &o.name() == name) else {
-                        continue;
-                    };
-                    let Some(geo) = self.space.output_geometry(source) else {
-                        continue;
-                    };
-                    previews.push((name.clone(), preview_rect(*tile, geo.size)));
+        for ((tile, kind), index) in layout.tiles.iter().zip(&layout.kinds).zip(&layout.shown) {
+            match (kind, shown.sources.get(*index)) {
+                (Place::Output, Some(Source::Output(name))) => {
+                    if let Some((_, geo)) = outputs.iter().find(|(i, _)| i == index) {
+                        previews.push((name.clone(), preview_rect(*tile, geo.size)));
+                    }
                 }
-                Some(Source::Window(window)) if window.alive() => {
-                    shown_windows.push((window.clone(), *tile));
+                (Place::Row, Some(Source::Window(window))) if window.alive() => {
+                    shown_windows.push((window.clone(), row_preview(*tile)));
                 }
                 _ => {}
             }
@@ -1004,41 +1108,12 @@ impl Pila {
             previews,
             windows: shown_windows,
             selected: shown.selected,
+            all_selected: matches!(shown.sources.get(shown.selected), Some(Source::AllOutputs)),
             remember: shown.remember,
             rounding: crate::panel::rounding(&self.config),
             region: self.scene_region(),
-            region_tile,
-            all_outputs,
             buffers: self.share_picker.buffers.clone(),
         })
-    }
-
-    /// Where each output's preview goes in the tile of every output `tile`:
-    /// the layout fitted in it.
-    fn all_outputs_previews(
-        &self,
-        tile: Rectangle<i32, Logical>,
-    ) -> Vec<(String, Rectangle<i32, Logical>)> {
-        let geos: Vec<_> = self
-            .space
-            .outputs()
-            .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?)))
-            .collect();
-        let Some(layout) = geos.iter().map(|(_, geo)| *geo).reduce(|a, b| a.merge(b)) else {
-            return Vec::new();
-        };
-        let fitted = preview_rect(tile, layout.size);
-        let fit = f64::from(fitted.size.w) / f64::from(layout.size.w.max(1));
-        let at = |v: i32| (f64::from(v) * fit).round() as i32;
-        geos.into_iter()
-            .map(|(name, geo)| {
-                let from = geo.loc - layout.loc;
-                let loc = fitted.loc + Point::from((at(from.x), at(from.y)));
-                let end =
-                    fitted.loc + Point::from((at(from.x + geo.size.w), at(from.y + geo.size.h)));
-                (name, Rectangle::from_extremities(loc, end))
-            })
-            .collect()
     }
 
     /// A window committed: if the picker shows it, its output is redrawn,
@@ -1179,6 +1254,7 @@ impl Pila {
                 shown.ask.sources(),
                 matches!(shown.ask, Ask::Screenshot(_)),
                 &labels,
+                Some(shown.selected),
                 &self.config.colors,
             ),
             caps: crate::panel::key_caps(&self.config.colors),
@@ -1266,6 +1342,7 @@ fn items(
     sources: crate::portal::Sources,
     screenshot: bool,
     labels: &[String],
+    selected: Option<usize>,
     colors: &Colors,
 ) -> Vec<Item> {
     use crate::panel::BODY;
@@ -1294,21 +1371,56 @@ fn items(
         crate::panel::title(&title, panel.size.w, colors),
         crate::panel::note(note, NOTE_AT, panel.size.w, colors),
     ];
-    for (tile, label) in layout.tiles.iter().zip(labels) {
-        let (x, y) = local(*tile);
-        items.push(Item::Text {
-            text: label.clone(),
-            at: (x, y + tile.size.h + LABEL_GAP),
-            w: tile.size.w,
-            h: LABEL_HEIGHT,
-            font: BODY,
-            align: Align::Center,
-            color: text,
-        });
-    }
     // Share's label on the accent, as the switcher's selected title, and
-    // the tab shown's.
+    // the tab shown's, and the button selected's.
     let on_accent = colors.hover_icon;
+    for (((tile, kind), index), label) in layout
+        .tiles
+        .iter()
+        .zip(&layout.kinds)
+        .zip(&layout.shown)
+        .zip(labels)
+    {
+        let item = match kind {
+            // An output's on its plate.
+            Place::Output => {
+                let plate = label_plate(*tile);
+                let (x, y) = local(plate);
+                Item::Text {
+                    text: label.clone(),
+                    at: (x, y + (plate.size.h - LABEL_HEIGHT) / 2),
+                    w: plate.size.w,
+                    h: LABEL_HEIGHT,
+                    font: BODY,
+                    align: Align::Center,
+                    color: text,
+                }
+            }
+            Place::Button => {
+                let color = if selected == Some(*index) {
+                    on_accent
+                } else {
+                    text
+                };
+                crate::panel::button_label(panel, *tile, label, color)
+            }
+            // A window's title beside its preview.
+            Place::Row => {
+                let (x, y) = local(*tile);
+                let at = 2 * ROW_INSET + ROW_PREVIEW.0;
+                Item::Text {
+                    text: label.clone(),
+                    at: (x + at, y + (tile.size.h - LABEL_HEIGHT) / 2),
+                    w: tile.size.w - at - ROW_INSET,
+                    h: LABEL_HEIGHT,
+                    font: BODY,
+                    align: Align::Left,
+                    color: text,
+                }
+            }
+        };
+        items.push(item);
+    }
     let act = if screenshot { tr("Take") } else { tr("Share") };
     let tabs = layout.tabs.iter().map(|(tab, rect)| {
         let color = if Some(*tab) == layout.tab {
@@ -1391,6 +1503,21 @@ pub fn elements(
     if let Some(text) = buffers.text.as_mut() {
         elements.extend(text.element(renderer, layout.panel, origin, scale));
     }
+    // The outputs' labels on their plates, over their previews.
+    let plate = crate::panel::opaque(colors.bar_inactive);
+    for (i, (tile, kind)) in layout.tiles.iter().zip(&layout.kinds).enumerate() {
+        if *kind == Place::Output {
+            elements.push(crate::panel::keyed_solid(
+                &mut buffers.plates,
+                i,
+                label_plate(*tile),
+                plate,
+                PLATE_ALPHA,
+                origin,
+                scale,
+            ));
+        }
+    }
     for (name, rect) in &view.previews {
         if let Some(preview) = buffers.previews.get(name) {
             elements.push(crate::render::texture_element(
@@ -1404,60 +1531,8 @@ pub fn elements(
         }
     }
 
-    // The tile of every output: their previews again, smaller, as they're
-    // laid out.
-    for (name, rect) in &view.all_outputs {
-        if let Some(preview) = buffers.previews.get(name) {
-            elements.push(crate::render::texture_element(
-                preview.buffer(),
-                preview.size(),
-                rect.to_f64(),
-                1.0,
-                origin,
-                scale,
-            ));
-        }
-    }
-
-    // The region's tile: a selection outlined in the accent on a plain
-    // screen of the output's shape.
-    if let Some(tile) = view.region_tile {
-        let screen = preview_rect(tile, output_geo.size);
-        let selection = Rectangle::new(
-            screen.loc + Point::from((screen.size.w / 4, screen.size.h / 4)),
-            screen.size / 2,
-        );
-        let accent = crate::panel::accent(colors);
-        // A selection's outline, inside it.
-        let edge = 2;
-        let inside = Rectangle::new(
-            selection.loc + Point::from((edge, edge)),
-            selection.size - Size::from((2 * edge, 2 * edge)),
-        );
-        let names = ["region-top", "region-bottom", "region-left", "region-right"];
-        let sides = names
-            .into_iter()
-            .zip(crate::panel::outline_sides(inside, edge));
-        let solids = sides
-            .into_iter()
-            .map(|(name, rect)| (name, rect, accent, None))
-            .chain([(
-                "region-screen",
-                screen,
-                crate::panel::opaque(colors.bar),
-                None,
-            )]);
-        elements.extend(crate::panel::solids(
-            renderer,
-            &mut buffers.region,
-            solids,
-            origin,
-            scale,
-        ));
-    }
-
-    // The windows' previews, drawn now, each fitted in its tile; those no
-    // longer shown go.
+    // The windows' previews, drawn now, each fitted in its place in its
+    // row; those no longer shown go.
     buffers
         .windows
         .retain(|(window, _)| view.windows.iter().any(|(w, _)| w == window));
@@ -1474,21 +1549,73 @@ pub fn elements(
         }
     }
 
-    // The selected tile on a block of the accent, as the switcher's (its
-    // tile, among those shown), and the buttons.
+    // What's selected: an output edged in the accent, All screens all of
+    // them, a button in the accent, a window's row on a veil of it.
+    let accent = crate::panel::accent(colors);
     let selected = layout
         .shown
         .iter()
         .position(|index| *index == view.selected)
-        .and_then(|slot| layout.tiles.get(slot))
-        .map(|tile| {
-            (
-                "selected",
-                selected_rect(*tile),
-                crate::panel::accent(colors),
-                None,
-            )
+        .and_then(|slot| Some((layout.tiles.get(slot)?, layout.kinds.get(slot)?)));
+    let edged = match selected {
+        Some((tile, Place::Output)) => Some(*tile),
+        _ => layout
+            .outputs_box
+            .filter(|_| view.all_selected)
+            .map(|whole| {
+                Rectangle::new(
+                    whole.loc + Point::from((SELECTED_EDGE, SELECTED_EDGE)),
+                    whole.size - Size::from((2 * SELECTED_EDGE, 2 * SELECTED_EDGE)),
+                )
+            }),
+    };
+    let edges = edged.into_iter().flat_map(|rect| {
+        ["edge-top", "edge-bottom", "edge-left", "edge-right"]
+            .into_iter()
+            .zip(crate::panel::outline_sides(rect, SELECTED_EDGE))
+            .map(move |(name, side)| (name, side, accent, None))
+    });
+    let veil = match selected {
+        Some((row, Place::Row)) => {
+            let [r, g, b, _] = accent;
+            let a = ROW_VEIL_ALPHA;
+            Some(("row-veil", *row, [r * a, g * a, b * a, a], None))
+        }
+        _ => None,
+    };
+    // The buttons under the outputs: the one selected as Share, the others
+    // as Cancel.
+    const SOURCE_BUTTONS: [[&str; 3]; 2] = [
+        ["source-0", "source-0-fill", "source-0-edge"],
+        ["source-1", "source-1-fill", "source-1-edge"],
+    ];
+    let key = Some((
+        f64::from(crate::panel::CAP_RADIUS),
+        crate::rounded::Corners::All,
+    ));
+    let source_buttons = layout
+        .tiles
+        .iter()
+        .zip(&layout.kinds)
+        .zip(&layout.shown)
+        .filter(|((_, kind), _)| **kind == Place::Button)
+        .zip(SOURCE_BUTTONS)
+        .flat_map(|(((tile, _), index), [on, fill, edge])| {
+            if *index == view.selected {
+                vec![(on, *tile, accent, key)]
+            } else {
+                crate::panel::secondary_button([fill, edge], *tile, colors).to_vec()
+            }
         });
+    // The windows' list on a block of the buttons' fill.
+    let list = layout.kinds.contains(&Place::Row).then(|| {
+        (
+            "list",
+            layout.content,
+            crate::panel::opaque(colors.bar),
+            None,
+        )
+    });
     // The Remember toggle's box: edged as Cancel, the accent inside when
     // it's on.
     let toggle = layout
@@ -1519,10 +1646,12 @@ pub fn elements(
                 edge,
             ]
         });
-    let solids = selected
-        .into_iter()
+    let solids = edges
+        .chain(veil)
+        .chain(source_buttons)
         .chain(toggle)
-        .chain(crate::panel::buttons(layout.share, layout.cancel, colors));
+        .chain(crate::panel::buttons(layout.share, layout.cancel, colors))
+        .chain(list);
     elements.extend(crate::panel::solids(
         renderer,
         &mut buffers.solids,
@@ -1571,11 +1700,12 @@ mod tests {
             windows: false,
         };
         let picker = items(
-            &layout(area(), 1, 0, Tab::Screens, 0, false, 0),
+            &screens(&[LAPTOP], 0),
             Some("App"),
             monitors,
             false,
             &["A".into()],
+            None,
             &colors,
         );
         let Some(Item::Text { at, font, .. }) = picker.first() else {
@@ -1587,6 +1717,35 @@ mod tests {
 
     fn area() -> Rectangle<i32, Logical> {
         Rectangle::new((0, 0).into(), (1920, 1080).into())
+    }
+
+    /// A laptop's screen at the left, a larger monitor at its right, their
+    /// tops level (as `HEADLESS-1:1920x1080,HEADLESS-2:2560x1440` are).
+    const LAPTOP: (i32, i32, i32, i32) = (0, 0, 1920, 1080);
+    const MONITOR: (i32, i32, i32, i32) = (1920, 0, 2560, 1440);
+
+    fn geos(outputs: &[(i32, i32, i32, i32)]) -> Vec<(usize, Rectangle<i32, Logical>)> {
+        outputs
+            .iter()
+            .enumerate()
+            .map(|(i, (x, y, w, h))| (i, Rectangle::new((*x, *y).into(), (*w, *h).into())))
+            .collect()
+    }
+
+    /// The outputs alone with `buttons` buttons (no windows), on 1920x1080.
+    fn screens(outputs: &[(i32, i32, i32, i32)], buttons: usize) -> Layout {
+        let n = outputs.len();
+        let buttons: Vec<_> = (n..n + buttons).collect();
+        layout(
+            area(),
+            &geos(outputs),
+            &buttons,
+            0..0,
+            Tab::Screens,
+            0,
+            false,
+            0,
+        )
     }
 
     /// The panel's parts inside it, none on another.
@@ -1606,49 +1765,90 @@ mod tests {
                 assert!(!a.overlaps(*b), "{what}: {a:?} on {b:?}");
             }
         }
-        for tile in &layout.tiles {
-            let around = selected_rect(*tile);
-            assert!(panel.contains_rect(around), "{what}: {tile:?} in {panel:?}");
+        assert!(panel.contains_rect(layout.content), "{what}: content");
+        for (i, tile) in layout.tiles.iter().enumerate() {
+            assert!(layout.content.contains_rect(*tile), "{what}: {tile:?}");
             for rect in &controls {
-                assert!(!around.overlaps(*rect), "{what}: {tile:?} on {rect:?}");
+                assert!(!tile.overlaps(*rect), "{what}: {tile:?} on {rect:?}");
+            }
+            for other in &layout.tiles[i + 1..] {
+                assert!(!tile.overlaps(*other), "{what}: {tile:?} on {other:?}");
             }
         }
+        assert_eq!(layout.tiles.len(), layout.shown.len());
+        assert_eq!(layout.tiles.len(), layout.kinds.len());
     }
 
+    /// The panel is the same size whatever it offers: one output or three,
+    /// a button or two, a window or a dozen.
     #[test]
-    fn the_panel_is_centered_with_its_tiles_and_buttons_inside() {
-        for count in 1..=5 {
-            let layout = layout(area(), count, 0, Tab::Screens, 0, false, 0);
-            assert_eq!(layout.tiles.len(), count);
-            assert!(layout.tabs.is_empty(), "no tabs with one kind");
-            let panel = layout.panel;
-            assert_eq!(panel.loc.x * 2 + panel.size.w, 1920, "centered");
-            assert_inside(&layout, &format!("{count} outputs"));
-        }
-        // Screens in the windows' grid: two to a row, a second row under the
-        // first's first tile.
-        for count in 2..=5 {
-            let l = layout(area(), count, 0, Tab::Screens, 0, false, 0);
-            assert!(l.tiles.iter().all(|t| t.size == Size::from(TILE)));
-            for (i, tile) in l.tiles.iter().enumerate() {
-                let (row, column) = ((i / 2) as i32, (i % 2) as i32);
-                assert_eq!(tile.loc.x, l.tiles[0].loc.x + column * (TILE.0 + TILE_GAP));
-                assert_eq!(
-                    tile.loc.y,
-                    l.tiles[0].loc.y + row * (TILE.1 + LABEL_GAP + LABEL_HEIGHT + ROW_GAP),
-                    "{count}: tile {i}"
-                );
+    fn the_panel_has_one_size() {
+        let mut sizes = Vec::new();
+        for outputs in [&[LAPTOP][..], &[LAPTOP, MONITOR], &[(0, 0, 800, 600); 1]] {
+            for buttons in [1, 2] {
+                let l = screens(outputs, buttons);
+                assert!(l.tabs.is_empty(), "no tabs with one kind");
+                assert_eq!(l.panel.loc.x * 2 + l.panel.size.w, 1920, "centered");
+                assert_inside(&l, &format!("{outputs:?}, {buttons} buttons"));
+                sizes.push(l.panel.size);
             }
         }
+        for windows in [1, 3, 12] {
+            let l = layout(area(), &[], &[], 0..windows, Tab::Windows, 0, false, 0);
+            assert_inside(&l, &format!("{windows} windows"));
+            sizes.push(l.panel.size);
+        }
+        assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
     }
 
-    /// The Remember row, where it's offered: under the tiles, above the
+    /// The outputs as they're laid out: in their order and proportions,
+    /// their tops level as theirs are, the buttons in a row under them.
+    #[test]
+    fn the_outputs_show_as_they_are_laid_out() {
+        let l = screens(&[LAPTOP, MONITOR], 2);
+        assert_eq!(
+            l.kinds,
+            [Place::Output, Place::Output, Place::Button, Place::Button]
+        );
+        assert_eq!(l.shown, [0, 1, 2, 3]);
+        let (laptop, monitor) = (l.tiles[0], l.tiles[1]);
+        assert!(laptop.loc.x + laptop.size.w < monitor.loc.x, "side by side");
+        assert_eq!(laptop.loc.y, monitor.loc.y, "tops level");
+        let ratio =
+            |a: i32, b: i32| f64::from(a + 2 * OUTPUT_INSET) / f64::from(b + 2 * OUTPUT_INSET);
+        assert!((ratio(laptop.size.w, monitor.size.w) - 0.75).abs() < 0.01);
+        assert!((ratio(laptop.size.h, monitor.size.h) - 0.75).abs() < 0.01);
+        let whole = l.outputs_box.expect("the outputs' box");
+        assert!(whole.contains_rect(laptop) && whole.contains_rect(monitor));
+        // The buttons under them, side by side in the middle.
+        let (all, region) = (l.tiles[2], l.tiles[3]);
+        assert_eq!(all.loc.y, region.loc.y);
+        assert!(all.loc.y > whole.loc.y + whole.size.h);
+        let left = all.loc.x - l.content.loc.x;
+        let right = l.content.loc.x + l.content.size.w - (region.loc.x + region.size.w);
+        assert!((left - right).abs() <= 1, "centered: {left} and {right}");
+        // One output alone, in the middle.
+        let one = screens(&[LAPTOP], 1);
+        let tile = one.tiles[0];
+        let left = tile.loc.x - one.content.loc.x;
+        let right = one.content.loc.x + one.content.size.w - (tile.loc.x + tile.size.w);
+        assert!((left - right).abs() <= 1, "centered: {left} and {right}");
+    }
+
+    /// The Remember row, where it's offered: under the sources, above the
     /// footer, the panel taller by it.
     #[test]
-    fn the_remember_row_is_between_the_tiles_and_the_footer() {
-        for (outputs, windows, tab) in [(1, 0, Tab::Screens), (2, 7, Tab::Windows)] {
-            let without = layout(area(), outputs, windows, tab, 0, false, 0);
-            let with = layout(area(), outputs, windows, tab, 0, true, 0);
+    fn the_remember_row_is_between_the_sources_and_the_footer() {
+        for windows in [0..0, 3..10] {
+            let tab = if windows.is_empty() {
+                Tab::Screens
+            } else {
+                Tab::Windows
+            };
+            let outputs = geos(&[LAPTOP]);
+            let make =
+                |remember| layout(area(), &outputs, &[1], windows.clone(), tab, 0, remember, 0);
+            let (without, with) = (make(false), make(true));
             assert_eq!(without.remember, None);
             let row = with.remember.expect("the row");
             assert_inside(&with, "with Remember");
@@ -1656,78 +1856,93 @@ mod tests {
                 with.panel.size.h,
                 without.panel.size.h + REMEMBER_GAP + REMEMBER_HEIGHT
             );
-            assert!(with.tiles.iter().all(|t| t.loc.y < row.loc.y));
+            assert!(with.tiles.iter().all(|t| t.loc.y + t.size.h < row.loc.y));
             assert!(row.loc.y + row.size.h < with.share.loc.y);
             assert!(row.contains_rect(remember_box(row)));
         }
     }
 
     /// With windows too, the outputs and the windows are on tabs, the panel
-    /// the same on both: on Screens the outputs alone, on Windows at most two
-    /// rows of windows, scrolled to the selected one's; it fits a 1280x800
-    /// logical monitor (1920x1200 at 1.5).
+    /// the same on both: on Screens the outputs and the buttons, on Windows
+    /// a list of rows, `ROWS` of them shown, scrolled to the selected one's;
+    /// it fits a 1280x800 logical monitor (1920x1200 at 1.5), Remember too.
     #[test]
     fn outputs_and_windows_are_on_tabs() {
         let small = Rectangle::new((0, 0).into(), (1280, 800).into());
-        for outputs in [2, 4] {
-            let screens = layout(small, outputs, 12, Tab::Screens, 0, false, 0);
-            let windows = layout(small, outputs, 12, Tab::Windows, 0, false, 0);
-            for (layout, tab) in [(&screens, Tab::Screens), (&windows, Tab::Windows)] {
-                assert_eq!(
-                    layout.tabs.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
-                    [Tab::Screens, Tab::Windows]
-                );
-                assert_eq!(layout.tab, Some(tab));
-                assert!(small.contains_rect(layout.panel), "{:?}", layout.panel);
-                assert_inside(layout, &format!("{outputs} outputs, {tab:?}"));
-                // The tabs above the tiles.
-                let tabs_bottom = layout.tabs[0].1.loc.y + layout.tabs[0].1.size.h;
-                assert!(layout.tiles.iter().all(|t| t.loc.y > tabs_bottom));
-            }
-            assert_eq!(screens.panel, windows.panel, "the panel doesn't move");
-            assert_eq!(screens.shown, (0..outputs).collect::<Vec<_>>());
-            assert_eq!(screens.tiles[0].size, Size::from(TILE));
-            assert_eq!(windows.tiles[0].size, Size::from(TILE), "one size on both");
-            assert_eq!(windows.shown, (outputs..outputs + 4).collect::<Vec<_>>());
-            assert_eq!(screens.tiles[..2], windows.tiles[..2], "one grid on both");
+        let outputs = geos(&[LAPTOP, MONITOR]);
+        let on = |tab, first| layout(small, &outputs, &[2, 3], 4..16, tab, first, true, 0);
+        let (screens, windows) = (on(Tab::Screens, 0), on(Tab::Windows, 0));
+        for (layout, tab) in [(&screens, Tab::Screens), (&windows, Tab::Windows)] {
+            assert_eq!(
+                layout.tabs.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+                [Tab::Screens, Tab::Windows]
+            );
+            assert_eq!(layout.tab, Some(tab));
+            assert!(small.contains_rect(layout.panel), "{:?}", layout.panel);
+            assert_inside(layout, &format!("{tab:?}"));
+            // The tabs above the sources.
+            let tabs_bottom = layout.tabs[0].1.loc.y + layout.tabs[0].1.size.h;
+            assert!(layout.content.loc.y > tabs_bottom);
         }
-        // Scrolled: the second and third rows of windows.
-        let scrolled = layout(small, 2, 12, Tab::Windows, 1, false, 0);
-        assert_eq!(scrolled.shown, (4..8).collect::<Vec<_>>());
-        assert_eq!(scrolled.shown.len(), scrolled.tiles.len());
-        // Past the end: the last two rows.
+        assert_eq!(screens.panel, windows.panel, "the panel doesn't move");
+        assert_eq!(screens.shown, [0, 1, 2, 3]);
+        // A list: rows across the sources' box, one under the other.
+        assert_eq!(windows.shown, (4..4 + ROWS).collect::<Vec<_>>());
+        assert!(windows.kinds.iter().all(|k| *k == Place::Row));
+        for (i, row) in windows.tiles.iter().enumerate() {
+            assert_eq!(row.size, Size::from((windows.content.size.w, ROW_HEIGHT)));
+            assert_eq!(row.loc.y, windows.content.loc.y + i as i32 * ROW_HEIGHT);
+            let preview = row_preview(*row);
+            assert!(row.contains_rect(preview));
+            let left = preview.loc.x - row.loc.x;
+            let top = preview.loc.y - row.loc.y;
+            let bottom = row.loc.y + row.size.h - (preview.loc.y + preview.size.h);
+            assert_eq!((top, bottom), (left, left), "as much room on every side");
+        }
+        // Scrolled: from the fourth window; past the end, the last ones.
+        assert_eq!(on(Tab::Windows, 3).shown, (7..7 + ROWS).collect::<Vec<_>>());
         assert_eq!(
-            layout(small, 2, 12, Tab::Windows, 9, false, 0).shown,
-            (10..14).collect::<Vec<_>>()
+            on(Tab::Windows, 40).shown,
+            (16 - ROWS..16).collect::<Vec<_>>()
         );
     }
 
-    /// Windows alone: no tabs, their rows a grid in the middle.
+    /// Windows alone: no tabs, their list.
     #[test]
     fn windows_alone_have_no_tabs() {
-        let layout = layout(area(), 0, 3, Tab::Windows, 0, false, 0);
+        let layout = layout(area(), &[], &[], 0..3, Tab::Windows, 0, false, 0);
         assert!(layout.tabs.is_empty());
         assert_eq!(layout.tab, None);
         assert_eq!(layout.shown, [0, 1, 2]);
+        assert_eq!(layout.outputs_box, None);
         assert_inside(&layout, "3 windows");
-        let panel = layout.panel;
-        let left = layout.tiles[0].loc.x - panel.loc.x;
-        let right = panel.loc.x + panel.size.w - (layout.tiles[1].loc.x + TILE.0);
-        assert!((left - right).abs() <= 1, "centered: {left} and {right}");
-        // Two to a row, a second row under the first's first tile.
-        assert_eq!(layout.tiles[2].loc.x, layout.tiles[0].loc.x);
-        assert!(layout.tiles[2].loc.y > layout.tiles[1].loc.y);
     }
 
     #[test]
     fn a_preview_keeps_its_outputs_shape() {
-        let tile = Rectangle::new((100, 100).into(), Size::from(TILE));
+        let tile = Rectangle::new((100, 100).into(), (240, 135).into());
         let wide = preview_rect(tile, (2560, 1080).into());
-        assert_eq!(wide.size.w, TILE.0);
-        assert!(wide.size.h < TILE.1);
+        assert_eq!(wide.size.w, 240);
+        assert!(wide.size.h < 135);
         let tall = preview_rect(tile, (1080, 1920).into());
-        assert_eq!(tall.size.h, TILE.1);
+        assert_eq!(tall.size.h, 135);
         assert!(tile.contains_rect(wide) && tile.contains_rect(tall));
+    }
+
+    /// An output's label sits on a plate inside it, at its bottom.
+    #[test]
+    fn an_outputs_label_plate_is_inside_it() {
+        for tile in [
+            screens(&[LAPTOP, MONITOR], 2).tiles[0],
+            screens(&[LAPTOP], 1).tiles[0],
+        ] {
+            let plate = label_plate(tile);
+            assert!(tile.contains_rect(plate), "{plate:?} in {tile:?}");
+            assert_eq!(
+                plate.loc.y + plate.size.h,
+                tile.loc.y + tile.size.h - PLATE_BOTTOM
+            );
+        }
     }
 
     #[test]

@@ -1151,6 +1151,17 @@ impl Pila {
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
+        // A modal panel takes the wheel, as it takes clicks: in notches (a
+        // wheel's, or 15 px of a touchpad's scroll each).
+        if !self.is_locked() && self.modal_panel_open() {
+            let notches = event
+                .amount_v120(Axis::Vertical)
+                .map(|v| v / 120.0)
+                .or_else(|| event.amount(Axis::Vertical).map(|v| v / 15.0))
+                .unwrap_or(0.0);
+            self.modal_panel_scroll(notches);
+            return;
+        }
 
         let amount = |axis| {
             event

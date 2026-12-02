@@ -776,7 +776,7 @@ screenshot tools also work normally.
 store would let the app capture without prompting: it opens its picker panel with two tabs,
 **Screens** (a monitor, **All screens** with more than one monitor, stitched in their current
 layout, or a custom region) and **Windows** (a single window, even if covered or minimized). Switch tabs with `Tab` or a click, choose with
-clicks or arrow keys, then click **Take** (or press Enter) or **Cancel** (Escape). The cursor is
+clicks, the arrow keys or the mouse wheel, then click **Take** (or press Enter) or **Cancel** (Escape). The cursor is
 omitted. Images are saved under `$XDG_RUNTIME_DIR/pila-screenshots` (last 10 kept until logout) and
 handed to the app.
 
@@ -797,21 +797,22 @@ or press Escape to cancel; apps receive no clicks or keys while picking.
 **Screen sharing (portal):** Browsers, OBS, and video call apps share the screen through
 `xdg-desktop-portal`, which routes directly to Pila's built-in PipeWire backend (no
 `xdg-desktop-portal-wlr` needed). When an app asks to share, Pila shows a modal picker naming the
-app with live previews across two tabs:
+app with live previews across two tabs, the panel the same size whatever it offers:
 
-- **Screens:** Lists all monitors (defaulting to the one under the pointer), followed by **Region**
-  to share a custom rectangle. Choosing **Region** hides the picker and turns the pointer into a
+- **Screens:** Draws the monitors as they're laid out, each with its name and resolution
+  (defaulting to the one under the pointer), with a **Region** button under them to share a
+  custom rectangle. Choosing **Region** hides the picker and turns the pointer into a
   crosshair; drag a rectangle on a monitor (a top banner shows its dimensions in pixels, rounded
   down to even numbers, as video encoders need them) and release to start sharing, or press
   Escape to return to the picker. While active, a thin accent-colored outline marks the shared
   region on screen without appearing in the stream.
-- **Windows** (when the app supports window sharing): Lists all windows in most-recently-used
-  order, including minimized windows and those on other workspaces. A shared window streams at its
+- **Windows** (when the app supports window sharing): Lists all windows, a row each with a small
+  live preview and the title, in most-recently-used order, including minimized windows and those on other workspaces. A shared window streams at its
   own size and keeps updating while covered, minimized, or on another workspace; closing the window
   ends the share.
 
-Switch tabs with `Tab` or a click (each tab remembers its selection), pick with arrows or clicks,
-and confirm with **Share** (Enter) or **Cancel** (Escape). **Share** (and **Take**, and
+Switch tabs with `Tab` or a click (each tab remembers its selection), pick with arrows, clicks or
+the mouse wheel, and confirm with **Share** (Enter) or **Cancel** (Escape). **Share** (and **Take**, and
 **Remember** below) only become active half a second after the picker appears, so keys typed into an
 app as it pops up can't share the screen. Nothing streams until you confirm,
 locking the screen cancels an open picker and pauses updates to active window shares, and the
@@ -819,7 +820,7 @@ cursor is included according to the app's request. Requires `xdg-desktop-portal`
 session D-Bus bus (set up by your login manager or `pila-session`; not available in nested mode).
 
 **Remembering a share:** When an app asks the portal to remember its share (recorders such as Kooha
-and OBS do), the picker shows a **Remember** toggle below the tiles, off by default (press `R` or
+and OBS do), the picker shows a **Remember** toggle below the monitors or windows, off by default (press `R` or
 click it). When enabled, future share requests from that app automatically reuse the same monitor,
 region, or window (matched by app ID and title) without showing the picker again. If the remembered
 target is no longer available (for example, a monitor was unplugged or the window was closed), the
