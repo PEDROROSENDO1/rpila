@@ -285,9 +285,11 @@ GLASS = "printf '$ pila msg subscribe workspaces\\n'; exec pila msg subscribe wo
 SHELL = ["env", "-u", "RUST_LOG", "PS1=$ ", "HISTFILE=/dev/null", "bash", "--norc", "--noprofile",
          "-i"]
 # What the end card says Pila does on bare metal: `scripts/check` on a TTY,
-# the development laptop (AMD Renoir iGPU), as `pila-tty.log` reported it.
-PERF = ("Bare metal (scripts/check): 7,101 frames, 0 missed refreshes\n"
-        "0.91 ms of CPU per frame on average, in a 4 ms budget")
+# the development laptop (AMD Renoir iGPU), as `pila-tty.log` reported it
+# (2026-12-01, 0.10.1). The CPU time is the frames shown at a vblank's: a game
+# with vsync off draws thousands of cheap torn frames that would halve it.
+PERF = ("Bare metal (scripts/check): 7,603 frames, 0 missed refreshes\n"
+        "0.62 ms of CPU per frame on average, in a 4 ms budget")
 
 
 def scenes():
@@ -695,7 +697,7 @@ def encode(out_dir):
     # anything over 5 MB: the best quality that fits.
     animated = os.path.join(out_dir, "docs", "demo.webp")
     webp_height = round(height * WEBP_WIDTH / width / 2) * 2
-    for psnr in (40, 38, 36, 34):
+    for psnr in (40, 38, 36, 34, 32):
         ffmpeg = subprocess.Popen(
             ["ffmpeg", "-loglevel", "error", "-i", master, "-filter_complex",
              ";".join(graph + [joined + f"fps={WEBP_FPS},scale={WEBP_WIDTH}:-2:flags=lanczos,"

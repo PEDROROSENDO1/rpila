@@ -125,7 +125,7 @@ bare-metal frame figures (`PERF`, from a `scripts/check` TTY run: update it with
   (short scenes, 720p, under 10 MB; neither MP4 is committed—upload them as GitHub release
   attachments and check links while logged out, since unlinked attachments stay private).
 - `docs/demo.webp` (committed; kept under 5 MB so GitHub's image proxy accepts it: the encoder
-  lowers its target PSNR from 40 dB in 2 dB steps, down to 34, until it fits) is an animated
+  lowers its target PSNR from 40 dB in 2 dB steps, down to 32, until it fits) is an animated
   1280 px, 30 fps WebP of the short cut, used because GitHub READMEs don't autoplay or loop videos.
   It is encoded directly with `libwebp`'s animation encoder via `ctypes` (`encode_webp`) rather than
   ffmpeg's `libwebp_anim`, because `libwebp` 1.6 skips blocks that changed less than a
