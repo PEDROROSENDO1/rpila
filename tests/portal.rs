@@ -2636,9 +2636,10 @@ fn the_pickers_outputs_are_laid_out_at_their_scale() {
     assert_ne!(response, 0, "cancelled");
 }
 
-/// An output unplugged while the picker is open leaves it: its preview goes,
-/// and the selection on it moves to what's still there, so Enter shares that
-/// rather than nothing.
+/// An output unplugged while the picker is open leaves it: no longer
+/// offered (nor All screens, with one output left), so neither the arrows
+/// nor the wheel select it, its preview's textures go, and a selection on
+/// it moves to what's still there, so Enter shares that rather than nothing.
 #[test]
 fn an_output_unplugged_under_the_picker_leaves_it() {
     let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
@@ -2646,26 +2647,61 @@ fn an_output_unplugged_under_the_picker_leaves_it() {
     let mut portal = Portal::connect(&bus.address);
     let asked = portal.screenshot("org.example.Browser", false, true);
     let picker = wait_picker(&mut pila);
+    assert_eq!(
+        picker["sources"],
+        serde_json::json!(["A", "B", "all", "region"])
+    );
     let (cx, cy) = tile_of(&picker, 1);
     pila.click_at(cx, cy);
     pila.wait("B selected", |s| s["share_picker"]["selected"] == 1);
     pila.request(serde_json::json!({ "cmd": "output_remove", "name": "B" }));
-    let picker = pila.wait("B's preview gone", |s| {
+    let picker = pila.wait("B gone from the picker", |s| {
         s["share_picker"]["shown"] == true
             && s["share_picker"]["previews"] == 1
-            && !s["share_picker"]["tile_sources"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i == 1)
+            && s["share_picker"]["sources"] == serde_json::json!(["A", "region"])
     })["share_picker"]
         .clone();
-    assert_ne!(picker["selected"], 1, "not on B: {picker}");
+    assert_eq!(picker["selected"], 0, "on A: {picker}");
+    // Nothing else to select but Region.
+    pila.key("Right");
+    pila.wait("Region", |s| s["share_picker"]["selected"] == 1);
+    pila.scroll("wheel", 0.0, 5.0);
+    pila.settle();
+    assert_eq!(pila.state()["share_picker"]["selected"], 1);
+    pila.key("Left");
+    pila.wait("A again", |s| s["share_picker"]["selected"] == 0);
     pila.key("Return");
     let (response, uri) = asked.join().unwrap();
     assert_eq!(response, 0, "a screenshot of what's still there");
     let png = screenshot_png(&uri.expect("its URI"));
     assert_eq!(png.0, (1280, 800), "A");
+}
+
+/// A region being dragged on an output that's unplugged goes: let go, it
+/// would select nothing and say nothing. Another drag selects one.
+#[test]
+fn a_region_dragged_on_an_unplugged_output_goes() {
+    let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
+    pila.move_to(640.0, 400.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    pick_region(&mut pila);
+    pila.move_to(1400.0, 100.0);
+    pila.press("left");
+    pila.move_to(1600.0, 300.0);
+    pila.wait("dragging on B", |s| {
+        s["share_picker"]["region"]["output"] == "B"
+    });
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("the drag gone", |s| {
+        s["share_picker"]["region"]["selecting"] == true
+            && s["share_picker"]["region"]["rect"].is_null()
+    });
+    pila.release("left");
+    drag(&mut pila, (100.0, 100.0), (300.0, 250.0));
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "a screenshot of the region on A");
+    assert_eq!(screenshot_png(&uri.expect("its URI")).0, (200, 150));
 }
 
 /// The output the picker is on unplugged: it moves to one still there, where
@@ -2678,19 +2714,18 @@ fn the_picker_moves_off_an_unplugged_output() {
     let asked = portal.screenshot("org.example.Browser", false, true);
     wait_picker(&mut pila);
     pila.request(serde_json::json!({ "cmd": "output_remove", "name": "A" }));
-    let picker = pila.wait("A's preview gone", |s| {
+    let picker = pila.wait("A gone from the picker", |s| {
         s["share_picker"]["shown"] == true
-            && !s["share_picker"]["tile_sources"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i == 0)
+            && s["share_picker"]["sources"] == serde_json::json!(["B", "region"])
     })["share_picker"]
         .clone();
     assert_eq!(picker["output"], "B", "on B now");
-    let (bx, by) = tile_of(&picker, 1);
+    let (rx, ry) = tile_of(&picker, 1);
+    pila.click_at(rx, ry);
+    pila.wait("Region selected", |s| s["share_picker"]["selected"] == 1);
+    let (bx, by) = tile_of(&picker, 0);
     pila.click_at(bx, by);
-    pila.wait("B selected", |s| s["share_picker"]["selected"] == 1);
+    pila.wait("B selected", |s| s["share_picker"]["selected"] == 0);
     pila.key("Return");
     let (response, uri) = asked.join().unwrap();
     assert_eq!(response, 0, "B's screenshot");

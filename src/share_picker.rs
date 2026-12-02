@@ -899,13 +899,13 @@ impl Pila {
     }
 
     /// An output gone (already off the `Space`) while the picker's shown:
-    /// the picker moves off it if it was there, and a selection on it (on
-    /// either tab) to the first screen still there, or Enter would share
-    /// nothing.
+    /// it's no longer offered (nor All screens, with one output left), the
+    /// picker moves off it if it was there, a selection on it (on either
+    /// tab) goes to the first screen, and a region dragged on it is dropped.
     pub(crate) fn share_picker_output_removed(&mut self, output: &smithay::output::Output) {
         let gone = output.name();
+        self.region_output_removed(&gone);
         let first = self.output_named_or_first(None).map(|(o, _)| o.name());
-        let space = &self.space;
         let Some(shown) = self.share_picker.shown.as_mut() else {
             return;
         };
@@ -914,19 +914,29 @@ impl Pila {
                 shown.output = first;
             }
         }
-        let there = |source: &Source| match source {
-            Source::Output(name) => space.outputs().any(|o| &o.name() == name),
-            _ => true,
-        };
-        let (screens, _) = shown.counts();
-        let first_there = (0..screens).find(|i| there(&shown.sources[*i]));
-        for selected in [&mut shown.selected, &mut shown.other_selected] {
-            if shown.sources.get(*selected).is_some_and(|s| !there(s)) {
-                if let Some(first_there) = first_there {
-                    *selected = first_there;
-                }
-            }
+        // Selections by index: kept by what they select.
+        let selected = shown.sources.get(shown.selected).cloned();
+        let other_selected = shown.sources.get(shown.other_selected).cloned();
+        shown
+            .sources
+            .retain(|source| !matches!(source, Source::Output(name) if *name == gone));
+        let outputs = shown
+            .sources
+            .iter()
+            .filter(|source| matches!(source, Source::Output(_)))
+            .count();
+        if outputs < 2 {
+            shown
+                .sources
+                .retain(|source| !matches!(source, Source::AllOutputs));
         }
+        let index_of = |source: Option<Source>| {
+            source
+                .and_then(|source| shown.sources.iter().position(|s| *s == source))
+                .unwrap_or(0)
+        };
+        shown.selected = index_of(selected);
+        shown.other_selected = index_of(other_selected);
         let output = shown.output.clone();
         self.queue_redraw_named_output(&output);
         self.draw_share_picker_text();

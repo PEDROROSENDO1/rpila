@@ -281,6 +281,23 @@ impl Pila {
         }
     }
 
+    /// An output gone while a region is selected: a rectangle dragged on it
+    /// goes (released, it would select nothing, and say nothing).
+    pub(crate) fn region_output_removed(&mut self, gone: &str) {
+        let Some(selecting) = self.share_picker.region.as_mut() else {
+            return;
+        };
+        if selecting
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.output == gone)
+        {
+            selecting.drag = None;
+            self.redraw_region();
+            self.draw_region_text();
+        }
+    }
+
     /// The rectangle selected, global, and its output's name: none before
     /// a drag, or if it's too small to be one.
     fn region_selected(&self) -> Option<(String, Rectangle<i32, Logical>)> {

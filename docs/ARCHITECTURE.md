@@ -1309,8 +1309,10 @@ Key flows and invariants:
   `first_shown`; the labels are drawn again as it scrolls). `Layout::tiles` are the places a
   click picks, each with its source (`Layout::shown`, by index, so an output gone meanwhile just
   isn't there) and its `Place`; an output gone (`share_picker_output_removed`, from
-  `output_removed`) takes the panel off it and a selection on it, on either tab, to the first
-  screen still there, and its preview's textures go with the next previews' draw. Tab, Shift+Tab or a click on a tab shows the other
+  `output_removed`) leaves `Shown::sources` (All screens too, with one output left), the
+  selections, by index, kept by what they select (one on it to the first screen), the panel moved
+  off it, a region dragged on it dropped (`region_output_removed`), and its preview's textures go
+  with the next previews' draw. Tab, Shift+Tab or a click on a tab shows the other
   (`show_share_tab`), each keeping what was selected on it (`Shown::other_selected`); the arrows
   go round the tab shown (`Shown::on_tab`), the wheel moves along it, not round
   (`share_picker_scroll`, from `input.rs`'s `on_pointer_axis` through `modal_panel_scroll`: a
