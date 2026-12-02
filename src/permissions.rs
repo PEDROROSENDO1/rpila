@@ -796,7 +796,14 @@ impl Pila {
                     self.after_capture_permission_closed();
                 }
             }
-            Some(Decision::Deny) => self.deny_capture_permission(),
+            // The rule's answer, not the user's: nothing remembered, the
+            // rule says it while it's there.
+            Some(Decision::Deny) => {
+                if let Some(shown) = self.take_capture_permission() {
+                    self.resolve_captures(shown.requests, false);
+                    self.after_capture_permission_closed();
+                }
+            }
             Some(Decision::Ask) | None => self.show_capture_permission(),
         }
 

@@ -737,6 +737,39 @@ fn a_deny_rule_reloaded_takes_away_the_prompt_waiting_too() {
     );
 }
 
+/// A prompt closed by a deny rule reloaded isn't the user's Deny: with the
+/// rule gone, the connection that asked is asked again.
+#[test]
+fn a_deny_rule_reloaded_is_forgotten_with_the_rule() {
+    let exe = current_exe();
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    let _session = start_ext_session(&client, "HEADLESS-1", "asked");
+    pila.wait("the prompt", |s| {
+        !s["capture_permission"]["shown"].is_null()
+    });
+    pila.write_config(&format!(
+        "[permissions]\nenforce = true\n\
+         [[permission]]\nexecutable = {exe:?}\naccess = \"deny\"\n"
+    ));
+    client.wait_logged("asked", "Stopped");
+    pila.write_config("[permissions]\nenforce = true\n");
+    let started = std::time::Instant::now();
+    while pila.log().matches("config reloaded").count() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no second reload"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _session = start_ext_session(&client, "HEADLESS-1", "again");
+    pila.wait("asked again", |s| {
+        !s["capture_permission"]["shown"].is_null()
+    });
+    assert!(!client.has_logged("again", "Stopped"));
+}
+
 /// Where `program` is on `PATH`, resolved as `/proc/<pid>/exe` would be.
 fn which(program: &str) -> Result<String, ()> {
     std::env::var_os("PATH")
