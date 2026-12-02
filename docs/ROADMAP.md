@@ -4,7 +4,7 @@ This is Pila's roadmap: what's planned next, what is waiting on hardware testers
 projects, and what is explicitly out of scope. It is updated with each release; see
 [CHANGELOG.md](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md) for completed work.
 
-Last updated for **0.10.1** (2026-12-01). Pila is currently alpha and usable day to day on its
+Last updated for **0.10.2** (2026-12-02). Pila is currently alpha and usable day to day on its
 development machine (covering window management, Xwayland, workspaces, snapping, rules, input
 methods, screen capture, browser tabs dragged out into windows, desktop shells and tools like
 waybar, its own text in Spanish and Simplified Chinese, and bare-metal rendering with direct
