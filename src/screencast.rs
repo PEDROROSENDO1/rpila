@@ -310,9 +310,11 @@ impl Pila {
             Request::PickColor { reply } => self.start_color_pick(reply),
             Request::ShortcutsStore(store) => self.app_shortcuts_store(store),
             Request::ScreenGrants(store) => self.screen_grants_store(store),
-            Request::ShortcutsSession { session, app_id } => {
-                self.app_shortcuts_session(session, app_id)
-            }
+            Request::ShortcutsSession {
+                session,
+                app_id,
+                reply,
+            } => reply.send(self.app_shortcuts_session(session, app_id)),
             Request::BindShortcuts {
                 session,
                 parent,

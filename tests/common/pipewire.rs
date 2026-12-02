@@ -908,6 +908,11 @@ impl Portal {
 
     /// Create a global shortcuts session `name` for app `app_id`.
     pub fn shortcuts_session(&mut self, name: &str, app_id: &str) {
+        assert_eq!(self.try_shortcuts_session(name, app_id), 0, "CreateSession");
+    }
+
+    /// `shortcuts_session`, its response (0 created, 2 refused).
+    pub fn try_shortcuts_session(&mut self, name: &str, app_id: &str) -> u32 {
         let session = OwnedObjectPath::try_from(format!("{PATH}/session/1_1/{name}")).unwrap();
         let handle = self.handle();
         let reply = zbus::block_on(self.bus.call_method(
@@ -919,7 +924,7 @@ impl Portal {
         ))
         .unwrap_or_else(|err| panic!("CreateSession: {err}"));
         let (response, _): (u32, Vardict) = reply.body().deserialize().unwrap();
-        assert_eq!(response, 0, "CreateSession");
+        response
     }
 
     /// Bind session `name`'s `shortcuts` (id, description, preferred

@@ -27,8 +27,9 @@
 - **Fixed:** A cursor theme or size changed by a config reload is drawn as soon as it's read:
   until the pointer moved or something redrew, the built-in arrow stayed.
 - **Fixed:** An app's global shortcuts are bounded: descriptions are cut to 200 characters, and
-  more than 64 shortcuts at once, or an id longer than 256 bytes, are refused. An app could make
-  the shortcuts panel copy megabytes of text on every frame.
+  more than 64 shortcuts at once, or an id longer than 256 bytes, are refused, and so is a 17th
+  session of the same app. An app could make the shortcuts panel copy megabytes of text on every
+  frame.
 - **Fixed:** A captured window moved to another monitor stays one capture: it was listed as ended
   and started again (`pila msg captures`' `last`, a second entry for a second, a new tray Stop),
   and a portal window share's Stop held from before the move stopped nothing.

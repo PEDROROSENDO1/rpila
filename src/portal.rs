@@ -122,7 +122,11 @@ pub enum Request {
     /// (`screen_grants.rs`).
     ScreenGrants(crate::screen_grants::Store),
     /// An app's global shortcuts session began.
-    ShortcutsSession { session: String, app_id: String },
+    ShortcutsSession {
+        session: String,
+        app_id: String,
+        reply: Reply<bool>,
+    },
     /// A session binds its shortcuts: answered once they are.
     BindShortcuts {
         session: String,
@@ -528,11 +532,16 @@ impl GlobalShortcuts {
         if !serve_session(&self.send, server, &session_handle, None).await {
             return (RESPONSE_OTHER, Results::new());
         }
+        let (reply, answer) = reply_channel();
         let request = Request::ShortcutsSession {
             session: path,
             app_id,
+            reply,
         };
-        if self.send.send(request).is_err() {
+        let kept = self.send.send(request).is_ok() && answer.await == Some(true);
+        if !kept {
+            // Refused (`app_shortcuts::MAX_SESSIONS`): not served either.
+            let _ = server.remove::<Session, _>(session_handle.as_str()).await;
             return (RESPONSE_OTHER, Results::new());
         }
         (RESPONSE_SUCCESS, Results::new())

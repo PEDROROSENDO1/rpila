@@ -1595,6 +1595,23 @@ fn an_apps_shortcuts_are_bounded() {
     assert_eq!(bound.join().unwrap().0, 2);
 }
 
+/// An app holds a bounded number of shortcuts sessions at once: past
+/// `app_shortcuts::MAX_SESSIONS` a new one is refused (each may hold its
+/// shortcuts, and every key press is matched against them), until one
+/// closes; other apps aren't counted with it.
+#[test]
+fn an_apps_shortcuts_sessions_are_bounded() {
+    let (_pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    for i in 0..16 {
+        portal.shortcuts_session(&format!("s{i}"), "org.example.Many");
+    }
+    assert_eq!(portal.try_shortcuts_session("s16", "org.example.Many"), 2);
+    portal.shortcuts_session("other", "org.example.Other");
+    portal.close("s0");
+    portal.shortcuts_session("s17", "org.example.Many");
+}
+
 /// The next shortcut signal within the timeout.
 fn next_signal(signals: &std::sync::mpsc::Receiver<(String, String, String)>) -> (String, String) {
     let (signal, _, id) = signals

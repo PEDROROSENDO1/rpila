@@ -62,6 +62,11 @@ pub struct Asked {
 /// and drawn by the panel on every frame it shows.
 pub const MAX_SHORTCUTS: usize = 64;
 pub const MAX_ID: usize = 256;
+/// The most sessions one app (by its app id; apps outside a sandbox share
+/// the empty one) holds at once: past it, a new one is refused until one
+/// closes. Each may hold its shortcuts, and every key press is matched
+/// against them.
+pub const MAX_SESSIONS: usize = 16;
 /// The longest description or preferred trigger kept, in characters: the
 /// rest is cut (the panel shows one line of it).
 pub const MAX_TEXT: usize = 200;
@@ -292,14 +297,26 @@ impl Pila {
         self.app_shortcuts.store = Some(store);
     }
 
-    /// An app's session began.
-    pub(crate) fn app_shortcuts_session(&mut self, session: String, app_id: String) {
+    /// An app's session began: kept, unless the app holds `MAX_SESSIONS`
+    /// already (false: refused).
+    pub(crate) fn app_shortcuts_session(&mut self, session: String, app_id: String) -> bool {
+        let held = self
+            .app_shortcuts
+            .sessions
+            .iter()
+            .filter(|s| s.app == app_id)
+            .count();
+        if held >= MAX_SESSIONS {
+            warn!(app_id, held, "portal: too many shortcuts sessions; refused");
+            return false;
+        }
         debug!(session, app_id, "portal: shortcuts session");
         self.app_shortcuts.sessions.push(Session {
             path: session,
             app: app_id,
             shortcuts: Vec::new(),
         });
+        true
     }
 
     /// The app (or xdg-desktop-portal) closed `session`: its shortcuts go.
