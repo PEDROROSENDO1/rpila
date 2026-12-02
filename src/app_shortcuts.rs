@@ -62,10 +62,11 @@ pub struct Asked {
 /// and drawn by the panel on every frame it shows.
 pub const MAX_SHORTCUTS: usize = 64;
 pub const MAX_ID: usize = 256;
-/// The most sessions one app (by its app id; apps outside a sandbox share
-/// the empty one) holds at once: past it, a new one is refused until one
-/// closes. Each may hold its shortcuts, and every key press is matched
-/// against them.
+/// The most sessions one app (by the app id xdg-desktop-portal gives it)
+/// holds at once: past it, a new one is refused until one closes. Each may
+/// hold its shortcuts, and every key press is matched against them. Apps
+/// outside a sandbox may come with no app id: uncounted, as they share none,
+/// and could reach Pila's backend on the bus with any id anyway.
 pub const MAX_SESSIONS: usize = 16;
 /// The longest description or preferred trigger kept, in characters: the
 /// rest is cut (the panel shows one line of it).
@@ -205,6 +206,9 @@ struct Session {
     /// The app, as the store knows it: its app id, else the app id of the
     /// window it binds from.
     app: String,
+    /// The app id it was created with (`MAX_SESSIONS` counts by it; empty
+    /// outside a sandbox).
+    created_as: String,
     shortcuts: Vec<Bound>,
 }
 
@@ -298,22 +302,24 @@ impl Pila {
     }
 
     /// An app's session began: kept, unless the app holds `MAX_SESSIONS`
-    /// already (false: refused).
+    /// already (false: refused), counted by the app id it's created with
+    /// (binding from a window gives a session without one an app later).
     pub(crate) fn app_shortcuts_session(&mut self, session: String, app_id: String) -> bool {
         let held = self
             .app_shortcuts
             .sessions
             .iter()
-            .filter(|s| s.app == app_id)
+            .filter(|s| s.created_as == app_id)
             .count();
-        if held >= MAX_SESSIONS {
+        if !app_id.is_empty() && held >= MAX_SESSIONS {
             warn!(app_id, held, "portal: too many shortcuts sessions; refused");
             return false;
         }
         debug!(session, app_id, "portal: shortcuts session");
         self.app_shortcuts.sessions.push(Session {
             path: session,
-            app: app_id,
+            app: app_id.clone(),
+            created_as: app_id,
             shortcuts: Vec::new(),
         });
         true

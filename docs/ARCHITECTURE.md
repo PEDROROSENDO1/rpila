@@ -1255,7 +1255,8 @@ Key flows and invariants:
 - **Apps' global shortcuts** (`app_shortcuts.rs`, the portal's GlobalShortcuts interface, version 2):
   each `CreateSession` is a `Session` object on the bus and an entry of `Pila::app_shortcuts`
   (its app: the app id, else the app id of the window `BindShortcuts` comes from, by its
-  xdg-foreign handle); an app holding `app_shortcuts::MAX_SESSIONS` already has a new one refused
+  xdg-foreign handle); an app holding `app_shortcuts::MAX_SESSIONS` already, counted by the app
+  id each was created with (none outside a sandbox: uncounted), has a new one refused
   (`app_shortcuts_session` answers `CreateSession`, which then stops serving it). What
   `BindShortcuts` asks is bounded on the portal's thread
   (`app_shortcuts::MAX_SHORTCUTS` and `MAX_ID` refuse it, `bounded` cuts its texts to `MAX_TEXT`
