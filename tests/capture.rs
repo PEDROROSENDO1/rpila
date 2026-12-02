@@ -1498,6 +1498,44 @@ fn a_window_being_captured_lights_the_monitor_it_is_on() {
     );
 }
 
+/// A captured window moved to another monitor is the same capture: listed
+/// once, on the monitor it's on now, the light moving with it; nothing
+/// ended.
+#[test]
+fn a_captured_window_moved_to_another_monitor_is_still_one_capture() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Default::default()
+    });
+    let client = pila.client();
+    client.window("shared").size(300, 200).create();
+    pila.wait_focus("shared");
+    let source = window_source(&client, "shared");
+    let (_session, _size) = session(&client, &source, "win");
+    let state = pila.wait("listed", |s| !captures(s).is_empty());
+    let from = captures(&state)[0]["target"]["output"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let to = if from == "A" { "B" } else { "A" };
+
+    let out = pila.msg(&["action", "move-to-output", "next"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = pila.wait("the light moved", |s| {
+        s["capture_indicator"]["lights"] == serde_json::json!([to])
+    });
+    let listed = captures(&state);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["target"]["output"], to);
+    let out = pila.msg(&["--json", "captures"]);
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(answer["last"].is_null(), "ended: {}", answer["last"]);
+}
+
 /// `[permissions] indicator = false`: listed, but no light.
 #[test]
 fn the_light_can_be_turned_off() {

@@ -7,6 +7,9 @@
   picker popped up could share the screen.
 - **Fixed:** A saved config that denies both the program a capture prompt asks about and one
   waiting its turn no longer brings up the second prompt, whose Allow let that program capture.
+- **Fixed:** A captured window moved to another monitor stays one capture: it was listed as ended
+  and started again (`pila msg captures`' `last`, a second entry for a second, a new tray Stop),
+  and a portal window share's Stop held from before the move stopped nothing.
 
 ## 0.10.1 (2026-12-01)
 

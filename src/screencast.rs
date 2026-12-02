@@ -657,7 +657,10 @@ impl Pila {
             .screencast
             .casts
             .iter()
-            .filter(|cast| cast.app == app && self.captured(&cast.target).as_ref() == Some(target))
+            .filter(|cast| {
+                cast.app == app
+                    && (self.captured(&cast.target)).is_some_and(|captured| captured.same(target))
+            })
             .map(|cast| cast.id)
             .collect();
         for cast in &mut self.screencast.casts {

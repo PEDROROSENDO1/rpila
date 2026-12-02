@@ -78,6 +78,15 @@ pub enum Captured {
 }
 
 impl Captured {
+    /// The same thing captured: a window is by its identifier, wherever it
+    /// is and whatever its app id says now.
+    pub(crate) fn same(&self, other: &Captured) -> bool {
+        match (self, other) {
+            (Captured::Window { id, .. }, Captured::Window { id: other, .. }) => id == other,
+            _ => self == other,
+        }
+    }
+
     /// The output its light is on.
     fn output(&self) -> Option<&str> {
         match self {
@@ -100,10 +109,11 @@ pub struct Capturer {
 
 impl Capturer {
     /// The same capture, whatever it's named: a client's name comes once
-    /// its executable is read, and a capture renamed hasn't ended.
+    /// its executable is read, and a capture renamed hasn't ended; nor has
+    /// a window's moved to another output (`Captured::same`).
     pub(crate) fn same(&self, other: &Capturer) -> bool {
         self.protocol == other.protocol
-            && self.target == other.target
+            && self.target.same(&other.target)
             && self.client == other.client
             && (self.client.is_some() || self.app == other.app)
     }
@@ -243,7 +253,7 @@ impl Pila {
             // Logged once, by name: when it's read, if it's being read.
             let new = shown.iter().filter(|c| {
                 !c.client.as_ref().is_some_and(|id| reading.contains(id))
-                    && !indicator.shown.contains(c)
+                    && !indicator.shown.iter().any(|shown| shown.same(c))
             });
             for capturer in new {
                 info!(

@@ -1767,7 +1767,8 @@ Key flows and invariants:
   pending `wlr-screencopy` frames (`screencopy::frame_target`, coalescing full-output regions to
   output targets). Direct capturers are named from `ClientState::executable` (read off-loop via
   `Pila::read_client_executable` → `capturing_program_read`; PID until ready) and deduplicated by
-  `Capturer::same` (client, protocol, target). Ended captures stay listed for `HOLD` (1 s; a calloop timer
+  `Capturer::same` (client, protocol, target; a window by its identifier, `Captured::same`, so one
+  moved to another output or retitled is the same capture, its light following it). Ended captures stay listed for `HOLD` (1 s; a calloop timer
   at the first hold's end wakes the loop: it changes what's shown, it paces no frame) so brief screenshots appear; the most recent ended capture remains in
   `CaptureIndicator::last` for `captures` queries/events. `Pila::update_capture_indicator` runs in
   `after_frames` only when `dirty` or non-empty, emitting `captures` IPC events, updating
