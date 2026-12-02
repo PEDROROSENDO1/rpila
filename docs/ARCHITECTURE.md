@@ -48,7 +48,7 @@ Key flows and invariants:
     on via reload writes them on the first matching spawn.
   - *Parsing and defaults:* `Config::from_toml` is pure and unit-tested (`PILA_*` env vars override
     it). `Config::load` falls back to defaults on startup errors, notifying once a daemon has had
-    time to start (`state::notify_after_startup`). All defaults live strictly as active lines in
+    time to start (`spawn::notify_after_startup`). All defaults live strictly as active lines in
     `config.example.toml` (`config::EXAMPLE`), never in code: `Config::parse_with` parses both the
     user file and the example into all-optional `ConfigFile` structs (preserving user line numbers
     in errors) and fills omitted fields via `or_example!` (animation `true` expands to the example's
@@ -1440,7 +1440,7 @@ Key flows and invariants:
   it starts. `PILA_NO_SYSTEMD`, no user manager or no unit: the wrapper runs Pila itself as
   before (and `scripts/tty`, `scripts/check` never use the service). Per-app scopes
   (`app-*.scope`) aren't done.
-- **Session environment** (`Pila::spawn`, `start_session`):
+- **Session environment** (`spawn.rs`: `Pila::spawn`, `start_session`):
   - *Child environment:* Spawned processes receive `[environment]` (`Config::environment`, merged
     from example then user config; Pila's own process env is untouched) overridden by Pila's
     managed variables (`config::PILA_ENV`, left out of `[environment]` with a warning):
@@ -1463,7 +1463,7 @@ Key flows and invariants:
     `Pila::missing_programs`). Unmodified default `autostart` entries (`config::example_autostart`)
     missing from `PATH` are skipped silently at startup (`Pila::autostart_installed`; `-c` is not
     filtered). At startup Pila raises its soft open-file limit to the hard limit
-    (`state::raise_file_limit`), while `session_env`'s `pre_exec` restores the original soft limit
+    (`spawn::raise_file_limit`), while `session_env`'s `pre_exec` restores the original soft limit
     for children (protecting `select()` users past 1024; Xwayland keeps the raised limit), clears
     the blocked signal mask (the signal source initializes first in `main` before any threads),
     nulls stdin, and routes stdout to Pila's log.

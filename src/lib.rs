@@ -86,6 +86,7 @@ pub mod share_picker;
 pub mod share_region;
 pub mod shortcuts_view;
 pub mod snap;
+pub mod spawn;
 pub mod stacking;
 pub mod state;
 pub mod state_file;

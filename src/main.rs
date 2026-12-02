@@ -13,7 +13,7 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use pila::config::{self, Config, ModKey};
 use pila::{
-    headless, ipc, ipc_client, state, test_control, text, tool_configs, udev, version, winit, Pila,
+    headless, ipc, ipc_client, spawn, test_control, text, tool_configs, udev, version, winit, Pila,
 };
 
 const USAGE: &str = "\
@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if check_config {
         std::process::exit(run_config_check(config_path.as_deref()));
     }
-    state::raise_file_limit();
+    spawn::raise_file_limit();
 
     // Ctrl+C or `kill` quit like Mod+Shift+E, so the cleanup below runs;
     // SIGCHLD reaps the programs pila started. Set up before any thread
@@ -365,7 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.show_shortcuts(pila::shortcuts_view::Heading::Welcome);
     }
     if let Some(err) = config_error {
-        state::notify_after_startup(
+        spawn::notify_after_startup(
             &state.loop_handle,
             pila::i18n::tr("Invalid config, using the defaults"),
             err,
@@ -373,7 +373,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if !state.config.warnings.is_empty() {
         let warnings = state.config.warnings.join("\n");
         tracing::warn!(%warnings, "config warning");
-        state::notify_after_startup(
+        spawn::notify_after_startup(
             &state.loop_handle,
             pila::i18n::tr("Config warning"),
             warnings,
