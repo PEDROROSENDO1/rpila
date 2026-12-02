@@ -1464,6 +1464,39 @@ fn the_selected_window_is_highlighted_when_scrolled() {
     started.answer();
 }
 
+/// What an app asks to bind is bounded: a long description is cut (the
+/// panel draws it on every frame it shows), and too many shortcuts at once,
+/// or an id too long, are refused.
+#[test]
+fn an_apps_shortcuts_are_bounded() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s1", "org.example.Talk");
+    let long = "x".repeat(1 << 20);
+    let _bound = portal.bind_shortcuts("s1", &[("talk", long.as_str(), "CTRL+F12")]);
+    let state = pila.wait("the panel", |s| s["app_shortcuts"]["panel"]["text"] == true);
+    let description = state["app_shortcuts"]["panel"]["rows"][0]["description"]
+        .as_str()
+        .expect("its description")
+        .to_string();
+    assert!(
+        (1..=200).contains(&description.chars().count()),
+        "{} characters",
+        description.chars().count()
+    );
+    pila.key("Escape");
+
+    portal.shortcuts_session("s2", "org.example.Many");
+    let ids: Vec<String> = (0..65).map(|i| format!("s{i}")).collect();
+    let many: Vec<(&str, &str, &str)> = ids.iter().map(|id| (id.as_str(), "One", "")).collect();
+    assert_eq!(portal.bind_shortcuts("s2", &many).join().unwrap().0, 2);
+
+    portal.shortcuts_session("s3", "org.example.Long");
+    let id = "i".repeat(1000);
+    let bound = portal.bind_shortcuts("s3", &[(id.as_str(), "One", "")]);
+    assert_eq!(bound.join().unwrap().0, 2);
+}
+
 /// The next shortcut signal within the timeout.
 fn next_signal(signals: &std::sync::mpsc::Receiver<(String, String, String)>) -> (String, String) {
     let (signal, _, id) = signals

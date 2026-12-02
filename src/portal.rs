@@ -551,16 +551,25 @@ impl GlobalShortcuts {
         parent_window: String,
         _options: HashMap<String, OwnedVariant>,
     ) -> (u32, Results) {
+        use crate::app_shortcuts::{bounded, MAX_ID, MAX_SHORTCUTS};
+        if shortcuts.len() > MAX_SHORTCUTS || shortcuts.iter().any(|(id, _)| id.len() > MAX_ID) {
+            warn!(
+                shortcuts = shortcuts.len(),
+                "portal: too many global shortcuts asked for, or an id too long"
+            );
+            return (RESPONSE_OTHER, Results::new());
+        }
         let text = |properties: &HashMap<String, OwnedVariant>, key: &str| {
             properties
                 .get(key)
                 .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
+                .map(bounded)
         };
         let asked = shortcuts
             .iter()
             .map(|(id, properties)| crate::app_shortcuts::Asked {
                 id: id.clone(),
-                description: text(properties, "description").unwrap_or_else(|| id.clone()),
+                description: text(properties, "description").unwrap_or_else(|| bounded(id.clone())),
                 preferred: text(properties, "preferred_trigger"),
             })
             .collect();

@@ -57,6 +57,23 @@ pub struct Asked {
     pub preferred: Option<String>,
 }
 
+/// The most shortcuts one `BindShortcuts` may ask for, and the longest id
+/// (in bytes): past either, it's refused. What an app asks is held, listed
+/// and drawn by the panel on every frame it shows.
+pub const MAX_SHORTCUTS: usize = 64;
+pub const MAX_ID: usize = 256;
+/// The longest description or preferred trigger kept, in characters: the
+/// rest is cut (the panel shows one line of it).
+pub const MAX_TEXT: usize = 200;
+
+/// `text` cut to `MAX_TEXT` characters.
+pub fn bounded(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(MAX_TEXT) {
+        text.truncate(end);
+    }
+    text
+}
+
 /// A shortcut as it's bound: its id, what it does, its keys (none: unset).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
@@ -763,6 +780,7 @@ impl Pila {
         let shortcut = |b: &Bound| {
             serde_json::json!({
                 "id": b.id,
+                "description": b.description,
                 "keys": b.keys.as_ref().map(crate::shortcuts_view::combo_label),
             })
         };
