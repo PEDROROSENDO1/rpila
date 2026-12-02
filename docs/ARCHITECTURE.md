@@ -1775,7 +1775,7 @@ Key flows and invariants:
   at the first hold's end wakes the loop: it changes what's shown, it paces no frame) so brief screenshots appear; the most recent ended capture remains in
   `CaptureIndicator::last` for `captures` queries/events. `Pila::update_capture_indicator` runs in
   `after_frames` only when `dirty` or non-empty, emitting `captures` IPC events, updating
-  `Pila::update_tray`, and redrawing outputs whose accent indicator light changed
+  `Pila::update_tray`, and redrawing (`defer_redraws`) outputs whose accent indicator light changed
   (`[permissions] indicator`: `LIGHT` = 8 logical px in `Scene::capture_lights`, drawn by
   `render::screen_elements` even while locked, excluded from captures, and blocking `Scene::tears`;
   window captures light `window_output` or `output_for_new_window`). `pila msg --waybar captures`

@@ -1182,7 +1182,9 @@ impl Pila {
         // So can the window switch end (its window was already in front).
         self.send_switch_events();
         // And a capture start or end (a screenshot: one frame, then gone).
-        self.update_capture_indicator();
+        // Its light's redraws held back, as everything this asks for
+        // (`defer_redraws`).
+        self.defer_redraws(Self::update_capture_indicator);
         // The cheatsheet's content, once it can be drawn: an output or the
         // fonts can come after it's shown (a reload asks for it itself).
         if self.shortcuts_need_content() {
@@ -1208,7 +1210,7 @@ impl Pila {
             self.process_captures(&mut input);
             self.process_screencopies(&mut input);
             self.process_screencasts(&mut input);
-            self.update_share_previews(&mut input);
+            self.defer_redraws(|state| state.update_share_previews(&mut input));
             self.capture.trim_textures(self.screencast.active());
             captures = started.elapsed();
         }
