@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 (2026-12-02)
 
 - **Changed:** The share and screenshot picker is one size whatever it offers, on either tab
   (smaller only on a monitor too small for it).
