@@ -188,6 +188,8 @@ This installs:
   `pila-shutdown.target` in `$PREFIX/lib/systemd/user`, or `SYSTEMDUSERUNITDIR`)
 - Pila's desktop portal backend (`$PREFIX/share/xdg-desktop-portal/portals/pila.portal` and
   `$SYSCONFDIR/xdg/xdg-desktop-portal/pila-portals.conf`)
+- Noctalia's template for Pila's colors, `$PREFIX/share/pila/noctalia-template.toml` (see "Using
+  Noctalia" in the manual)
 
 `PREFIX` defaults to `/usr/local` and `SYSCONFDIR` defaults to `/etc`; set `DESTDIR` to stage files
 for packaging (see `scripts/install-paths`). GDM searches `/usr/local`, whereas LightDM and some
@@ -275,4 +277,6 @@ For customizing or replacing these tools with your own setup or a full desktop s
 **Noctalia instead.** Noctalia (Arch: `noctalia`) can take the place of all these tools as one
 desktop shell: install it with `pila` alone and copy the preset Pila installs,
 `/usr/share/doc/pila/noctalia.toml`, to `~/.config/pila/config.toml` (see "Using Noctalia" in the
-manual).
+manual). Pila's title bars and panels then take Noctalia's colors once its template,
+`/usr/share/pila/noctalia-template.toml` (`/usr/local/share/pila` from `scripts/install`), is
+enabled in Noctalia's config, as the manual shows.

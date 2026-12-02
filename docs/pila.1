@@ -426,12 +426,25 @@ and embedded in Pila as its default fallback.
 On first start without a config file (and without
 .BR \-\-config ),
 Pila writes the example file there.
+Its
+.B include
+key names other files merged under it (relative to its directory), whose changes reload it too.
 .TP
 .I /usr/share/doc/pila/noctalia.toml
 A config for Noctalia as the desktop shell, to copy to
 .IR ~/.config/pila/config.toml :
-it starts Noctalia instead of the default tools and binds its launcher, lock screen,
-screenshots and panels.
+it starts Noctalia instead of the default tools, binds its launcher, lock screen,
+screenshots and panels, and includes
+.IR noctalia\-colors.toml .
+.TP
+.I /usr/share/pila/noctalia\-template.toml
+Noctalia's template for Pila's colors (in
+.I /usr/local/share/pila
+when installed with
+.BR scripts/install ).
+Enabled in Noctalia's config, it writes
+.I ~/.config/pila/noctalia\-colors.toml
+each time Noctalia's palette changes, and the Noctalia config includes it.
 .TP
 .I $XDG_RUNTIME_DIR/pila\-tools/
 Auto-generated configs for default tools (waybar, fuzzel, mako, swaylock, and swaybg's wallpaper),
