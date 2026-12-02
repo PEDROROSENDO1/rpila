@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** With `render-gpu = "auto"` on a machine whose firmware framebuffer (`simpledrm`)
+  doesn't say it's the boot display, such as a cloud VM with a GPU that has no connectors, Pila
+  renders on that GPU again rather than on the CPU for the framebuffer (0.10.1 picked the
+  framebuffer).
 - **Fixed:** The share picker's Share and Remember (Enter, space, `R`, their buttons) only work half
   a second after it appears, as the capture prompt's Allow does: keys typed into an app as the
   picker popped up could share the screen.

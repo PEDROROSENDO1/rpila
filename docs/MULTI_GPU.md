@@ -81,7 +81,9 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
    `GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>` holding the primary GPU and borrows its
    renderer through `RendererRef`. The primary GPU is the one `render-gpu` names, else the boot
    GPU if it can render (has a render node), else the first card that can; with no boot GPU (a
-   system on a chip), the first card with connectors (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
+   system on a chip), the first card with connectors that isn't a firmware framebuffer
+   (`simpledrm` and the like, by their driver: `FIRMWARE_DRIVERS`), else the first that can render
+   (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
    verified with `scripts/check` on a TTY and `vkms.yml`.
 2. **Secondary GPUs (done, behind `other-gpus = true`):**
    - Each GPU's DRM device and connector scanner live in a `GpuDevice` inside `UdevData::devices`,
@@ -160,4 +162,5 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
   (`udev/primary.rs`): the boot GPU only if it has a render node, else the first card that has
   one, or the one `render-gpu` names. With no boot GPU, the first card with connectors goes
   first: a system on a chip's GPU (panfrost, etnaviv) is a card with no connectors, and its
-  display controller one with no render node.
+  display controller one with no render node. A firmware framebuffer is passed over there too,
+  by its driver, since the VM's `simpledrm` showed no `boot_vga`.

@@ -3,10 +3,11 @@
 //! display that can't render (simpledrm, the firmware's framebuffer, on the
 //! boot GPU's device until a driver takes it over: for good on a virtual
 //! machine whose display has no driver) is passed over for the first card
-//! that can. With no boot GPU at all (a system on a chip), the first card
-//! with screens draws: its GPU, a card of its own with no screens, renders
-//! for it through Mesa (kmsro), and outputs on other cards stay off unless
-//! `other-gpus` is on.
+//! that can, and so is one whose device doesn't say it booted (a firmware
+//! framebuffer by its driver, `FIRMWARE_DRIVERS`). With no boot GPU at all
+//! (a system on a chip), the first other card with screens draws: its GPU,
+//! a card of its own with no screens, renders for it through Mesa (kmsro),
+//! and outputs on other cards stay off unless `other-gpus` is on.
 //!
 //! Smithay's `primary_gpu` takes the boot VGA device's card even when it
 //! can't render, and Pila would draw on the CPU with the GPU unused.
@@ -35,6 +36,9 @@ pub struct Card {
     /// It has connectors: screens can be plugged into it (a GPU that
     /// renders alone, such as a system on a chip's or a server's, has none).
     pub screens: bool,
+    /// The firmware's framebuffer (`FIRMWARE_DRIVERS`: simpledrm and the
+    /// like), whether or not its device says it booted (`boot_vga`).
+    pub firmware: bool,
 }
 
 /// Why a card was chosen, for the log.
@@ -75,10 +79,13 @@ pub fn choose(cards: &[Card], named: Option<u64>) -> Option<(&Card, Reason)> {
             .or_else(|| first(|card| card.boot_vga, Reason::Boot))
     } else {
         // No boot GPU: the screens' card, which its GPU renders for, rather
-        // than that GPU, which drives no screen.
+        // than that GPU, which drives no screen. A firmware framebuffer
+        // isn't such a card: a GPU that can render goes first (a virtual
+        // machine's display, whose device may not say it booted).
         first(|card| card.screens && card.renders, Reason::Screens)
-            .or_else(|| first(|card| card.screens, Reason::Screens))
+            .or_else(|| first(|card| card.screens && !card.firmware, Reason::Screens))
             .or_else(|| first(|card| card.renders, Reason::Renders))
+            .or_else(|| first(|card| card.screens, Reason::Screens))
             .or_else(|| cards.first().map(|card| (card, Reason::First)))
     }
 }
@@ -115,6 +122,7 @@ fn cards(seat: &str) -> std::io::Result<Vec<Card>> {
                 boot_vga: boot_vga(&path),
                 renders: node.has_render(),
                 screens: has_screens(&path),
+                firmware: firmware(&path),
                 path,
             })
         })
@@ -161,6 +169,34 @@ fn card_of(path: &Path) -> Option<u64> {
     Some(card.dev_id())
 }
 
+/// The drivers of firmware framebuffers, by the name their device's
+/// `driver` link has (the kernel's sysfb drivers: their platform driver
+/// names, and their DRM names in case one is registered by that).
+const FIRMWARE_DRIVERS: &[&str] = &[
+    "simple-framebuffer",
+    "simpledrm",
+    "efi-framebuffer",
+    "efidrm",
+    "vesa-framebuffer",
+    "vesadrm",
+    "of-display",
+    "ofdrm",
+];
+
+/// Whether the card at `path` is a firmware framebuffer: its device's
+/// driver is one of `FIRMWARE_DRIVERS`.
+fn firmware(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let driver = Path::new("/sys/class/drm").join(name).join("device/driver");
+    std::fs::read_link(driver).is_ok_and(|link| {
+        link.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| FIRMWARE_DRIVERS.contains(&name))
+    })
+}
+
 /// Whether the firmware booted with the card at `path`: `boot_vga` on its
 /// PCI device, as Smithay reads it.
 fn boot_vga(path: &Path) -> bool {
@@ -188,6 +224,7 @@ mod tests {
             boot_vga,
             renders,
             screens: true,
+            firmware: false,
         }
     }
 
@@ -250,6 +287,26 @@ mod tests {
         assert_eq!(
             chosen(&cards, None),
             ("/dev/dri/card1".into(), Reason::Renders)
+        );
+    }
+
+    #[test]
+    fn a_firmware_framebuffer_not_marked_as_booted_is_passed_over_too() {
+        // A cloud GPU as found: simpledrm, whose device has no `boot_vga`,
+        // and the GPU, with no connectors.
+        let simpledrm = Card {
+            firmware: true,
+            ..card(0, false, false)
+        };
+        let cards = [simpledrm.clone(), render_only(1)];
+        assert_eq!(
+            chosen(&cards, None),
+            ("/dev/dri/card1".into(), Reason::Renders)
+        );
+        // With nothing else, it's drawn on.
+        assert_eq!(
+            chosen(&[simpledrm], None),
+            ("/dev/dri/card0".into(), Reason::Screens)
         );
     }
 
