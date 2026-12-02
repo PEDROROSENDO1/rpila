@@ -73,6 +73,24 @@ fn every_action_is_in_the_example_config() {
     }
 }
 
+/// The manual's Actions section has every action, as a config writes it.
+#[test]
+fn the_manual_lists_every_action() {
+    let manual = include_str!("../../docs/MANUAL.md");
+    let section = manual.split("\n### Actions\n").nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let names = NAMED_ACTIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(ACTIONS_WITH_ARGUMENT.iter().copied());
+    for name in names {
+        assert!(
+            section.contains(&format!("`{name}`")),
+            "docs/MANUAL.md doesn't list the action {name:?}"
+        );
+    }
+}
+
 #[test]
 fn every_named_action_parses_to_itself() {
     for (name, action) in NAMED_ACTIONS {

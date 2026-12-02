@@ -1,8 +1,8 @@
 # What sets Pila apart
 
-Pila is a stacking Wayland compositor written in Rust on Smithay's main branch, designed to host
-layer-shell desktops, whether assembled from standard tools (waybar, fuzzel, and mako by default) or
-a full desktop shell. This page covers its features, design choices, and how it differs from other
+Pila is a stacking Wayland compositor written in Rust on Smithay (a fork of its main branch with a
+few fixes not yet upstream), designed to host layer-shell desktops, whether assembled from standard
+tools (waybar, fuzzel, and mako by default) or a full desktop shell. This page covers its features, design choices, and how it differs from other
 compositors. For usage instructions, see the [user manual](MANUAL.md); for internal flows and
 invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -251,7 +251,7 @@ crashes, and bridges clipboards in both directions.
 - **Offline validation:** `pila --check-config` validates the config file and compiles the XKB
   keymap, exiting `0` or `1` (useful in dotfiles CI or pre-commit hooks).
 - **Dynamic rules:** Window rules match on app ID, title, or `xdg-toplevel-tag`, and layer rules
-  match on namespace. Rules re-evaluate on title changes and config reloads.
+  match on namespace. Rules re-evaluate on title or app ID changes and config reloads.
 - **Unix socket IPC:** Served on the event loop. `pila msg` queries windows, outputs, workspaces,
   colors, keyboard layouts, and remembered screen shares in plain text or JSON, runs any bindable
   action, and streams live changes via `subscribe`. See [IPC.md](IPC.md).

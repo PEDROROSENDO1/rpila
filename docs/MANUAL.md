@@ -317,8 +317,12 @@ workspace = 150         # workspace slide duration in ms (1 to 1000)
 # enabled = false       # disable all animations
 ```
 
-Window and layer rules can disable animations for specific apps or shells (`animations = false` or
-`animations = { open = false }`). If you run a desktop shell that animates its own panels, disable
+Each kind has its duration in milliseconds, or `false` to turn it off: `window-open`,
+`window-close`, `minimize` (and restoring), `maximize` (also fullscreen and snapping), `layer`
+(launchers and notifications), `workspace`, and `overview`.
+
+Window and layer rules can disable animations for specific apps or shells (`animations = false`, or
+per kind: `animations = { open = false }`, with `close`, `minimize`, and `maximize` too). If you run a desktop shell that animates its own panels, disable
 Pila's layer animations for it (see [Building your desktop](#building-your-desktop)).
 
 **Blur and transparency.** Apps that request background blur via `ext-background-effect` (such as
@@ -419,9 +423,11 @@ with `pila msg keyboard` or stream changes with `pila msg subscribe keyboard`.
 Lock at startup and re-enables it whenever a reloaded `[keyboard]` section loads a new keymap. Run
 `pila --check-config` to catch invalid XKB layout names before saving.
 
-**Mouse and touchpad.** `[input.touchpad]` and `[input.mouse]` configure natural scrolling, pointer
-speed and acceleration profile, tap-to-click (enabled by default), disable-while-typing, clickpad
-click method, and middle-click emulation. Omitted options keep libinput's device defaults. Mouse
+**Mouse and touchpad.** `[input.touchpad]` and `[input.mouse]` configure natural scrolling
+(`natural-scroll`), pointer speed and acceleration profile (`accel-speed`, -1.0 to 1.0;
+`accel-profile`, `"adaptive"` or `"flat"`), tap-to-click (`tap`, on by default for touchpads),
+`disable-while-typing`, the clickpad's `click-method` (`"clickfinger"` or `"button-areas"`), and
+middle-click emulation (`middle-emulation`). Omitted options keep libinput's device defaults. Mouse
 wheel bindings work with modifiers (such as `Mod` + wheel for workspaces, controlled by
 `wheel-binding-cooldown`).
 
@@ -522,7 +528,7 @@ cp /usr/share/doc/pila/config.example.toml ~/.config/pila/config.toml
 only runs at startup). If your saved file has a syntax or value error, Pila keeps the active config
 and shows a notification (and log entry) with the line number and reason. If the config is invalid
 at startup, Pila falls back to defaults and notifies you. Valid files with likely mistakes (such as
-two `[[output]]` blocks matching the same monitor, where only the first applies) load with a warning
+two `[[output]]` blocks with the same `name`, where only the first applies) load with a warning
 notification.
 
 Run `pila --check-config` to validate your config and XKB keymap without launching Pila.
@@ -550,10 +556,59 @@ Run `pila --check-config` to validate your config and XKB keymap without launchi
   by `[input] wheel-binding-cooldown` and never triggered by touchpad scrolling).
 - Modifiers (`Mod`, `Shift`, `Ctrl`, `Alt`, `Super`) must match exactly.
 - `spawn` runs its command through `sh` with `PILA_OUTPUT` set to the monitor under the pointer.
-  All available actions are listed in `config.example.toml`.
+  Every action is listed under [Actions](#actions) below.
 
 The environment variables `PILA_MOD`, `PILA_TERMINAL`, and `PILA_LAUNCHER` override `mod`,
 `terminal`, and `launcher`.
+
+### Actions
+
+A binding, a gesture, or `pila msg action` runs one of these; `none` removes a binding. Window
+actions act on the focused window.
+
+Programs and session:
+
+- `spawn <command>`: run `<command>` through `sh`, with `PILA_OUTPUT` set to the monitor under
+  the pointer.
+- `terminal`: open the terminal (`terminal`, or the first one found: `kitty`, `foot`, ...).
+- `launcher`: open the launcher (`launcher`, default `fuzzel`).
+- `show-shortcuts`: toggle the shortcuts cheatsheet.
+- `switch-layout <n|next|prev>`: switch to the `n`th keyboard layout of `[keyboard] layout`
+  (counting from 1), or the next or previous one (wrapping around).
+- `power-off-monitors`: turn every monitor off until any input; works while locked through
+  `pila msg`.
+- `power-on-monitors`: turn the monitors back on.
+- `confirm-quit`: quit Pila after asking.
+- `quit`: quit Pila at once.
+
+Windows:
+
+- `close`: ask the focused window to close.
+- `window-menu`: open the focused window's menu.
+- `cycle-focus`, `cycle-focus-back`: switch windows, most recent first or in reverse (hold the
+  modifier and press again to step further).
+- `minimize`, `maximize` (toggles), `fullscreen` (toggles).
+- `snap-left`, `snap-right`, `snap-top`, `snap-bottom`: snap to a half.
+- `snap-top-left`, `snap-top-right`, `snap-bottom-left`, `snap-bottom-right`: snap to a quarter.
+- `snap <left|right|up|down>`: step through halves, quarters, maximize and restore, as
+  `Mod+Arrow` does.
+- `restore`: undo a snap or a maximize.
+- `move-left`, `move-right`, `move-up`, `move-down`: move the window 40 px.
+- `grow-width`, `shrink-width`, `grow-height`, `shrink-height`: resize the window by 40 px.
+- `center`: center the window on its monitor.
+- `toggle-always-on-top`: keep the window above the others, or stop.
+- `toggle-all-workspaces`: show the window on every workspace, or on the current one only.
+- `show-desktop`: minimize every window on the workspace; again to bring them back.
+
+Overview, workspaces, and monitors:
+
+- `overview`: toggle the overview. `overview <open|close>` only opens or only closes it.
+- `workspace <n|next|prev>`: switch to workspace `n`, or the next or previous one (stopping at
+  the ends; `workspace-next` and `workspace-prev` work too).
+- `move-to-workspace <n|next|prev>`: move the focused window there, staying on this workspace
+  (`move-to-workspace-next` and `move-to-workspace-prev` work too).
+- `focus-output <next|prev>`: move the pointer and focus to the next or previous monitor.
+- `move-to-output <next|prev>`: move the focused window to the next or previous monitor.
 
 ## Building your desktop
 
@@ -998,7 +1053,8 @@ Xwayland uninstalled has the same effect.
 
 **Keyboard grabs and shortcuts inhibition:** Fullscreen VMs, remote desktops, and apps using
 `keyboard-shortcuts-inhibit` or `XGrabKeyboard` receive Pila's keybindings and touchpad gestures
-while focused (except `quit`). Clicking another window always releases focus.
+while focused (except `quit` and `confirm-quit`, so `Mod+Shift+E` still works). Clicking another
+window always releases focus.
 
 **X11 launchers:** Launchers like `dmenu` (`launcher = "dmenu_run"`) receive keyboard focus when
 opened (even over Wayland windows) and return focus on close, while X11 menus and tooltips don't
@@ -1040,8 +1096,8 @@ Rules customize individual windows or layer surfaces. A `[[window-rule]]` matche
 `title`, or `tag` (supporting `*` wildcards) and can override: `animations`, `open-on-workspace`,
 `open-on-output`, `open-focused`, `size`, `position`, `open-maximized`, `open-fullscreen`,
 `always-on-top`, `all-workspaces`, `title-bar`, `corner-radius`, `opacity`, `blur`, `popup-blur`,
-`popup-corner-radius`, and `shadow`. Rules re-evaluate whenever a window's title changes (such as a
-browser switching tabs), except for open-time properties (`open-*`, `size`, `position`,
+`popup-corner-radius`, and `shadow`. Rules re-evaluate whenever a window's title or app ID changes
+(such as a browser switching tabs) and when the config is reloaded, except for open-time properties (`open-*`, `size`, `position`,
 `always-on-top`, `all-workspaces`). A `[[layer-rule]]` matches bars, launchers, and notifications
 by `namespace` and controls `animations` and `blur`.
 
@@ -1120,13 +1176,13 @@ sending even when everything passed. Run `pila-check --nested` to test inside a 
 | Pila session won't start | Log into another desktop session and check `~/.local/state/pila/pila.log`. Run `pila --check-config` to rule out config errors. |
 | Notification says the config is invalid | Fix the reported line and save again, or run `pila --check-config`. Remember that keybindings must be under `[bindings]`. |
 | Config edits don't take effect | The saved file has an error, so Pila kept the last valid config. Run `pila --check-config` to see the exact line and error (notifications require a running notification daemon). |
-| Holding volume or brightness keys only steps once | Use table syntax with `repeat = true`: `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`. |
+| Holding volume or brightness keys only steps once | Use table syntax with `repeat = true`: `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`. |
 | Volume, brightness, or media keys do nothing | Defaults use `wpctl` (`wireplumber`), `brightnessctl`, and `playerctl`. Install them or rebind the keys (e.g., `pactl` on PulseAudio). Media keys require an MPRIS-compatible player. Pila shows a one-time notification when a bound program is missing (default `autostart` tools are skipped quietly). |
 | `Mod+Shift+S` or `Mod+Ctrl+S` does nothing | Install `grim` (plus `slurp` and `wl-clipboard` for region capture). Pila notifies you if one is missing. |
 | Clicking links in the terminal does nothing | Install `xdg-utils` (provides `xdg-open`). |
 | No notifications from Pila | Make sure a notification daemon (such as `mako`) is running on the session bus; Pila logs once if none is found. |
 | Administrator password prompts fail (`pkexec` exits immediately) | Start a polkit authentication agent from `autostart` (see [Portals, polkit, and the keyring](#portals-polkit-and-the-keyring)). |
-| Screen sharing or app screenshots fail, or no picker appears | Install `xdg-desktop-portal` and `pipewire`, and launch via your login manager or `pila-session` (not nested). If you have a custom `~/.config/xdg-desktop-portal/pila-portals.conf`, ensure it sets `ScreenCast=pila` and `Screenshot=pila` (not `wlr`). |
+| Screen sharing or app screenshots fail, or no picker appears | Install `xdg-desktop-portal` and `pipewire`, and launch via your login manager or `pila-session` (not nested). If you have a custom `~/.config/xdg-desktop-portal/pila-portals.conf`, ensure it sets `ScreenCast=pila`, `Screenshot=pila`, and `GlobalShortcuts=pila` (not `wlr`). |
 | Desktop shell fails to turn off monitors on idle | Some shells run `wlr-randr --off` without an output name. Use `pila msg action power-off-monitors` instead. |
 | X11 apps won't start | Install `Xwayland`; check the log for startup errors. |
 | Title bars show no text | Install at least one TrueType or OpenType font. |
