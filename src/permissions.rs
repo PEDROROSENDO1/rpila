@@ -36,13 +36,14 @@ use smithay::{
     backend::renderer::gles::GlesRenderer,
     input::keyboard::Keysym,
     reexports::{
+        calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
         wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1,
         wayland_server::{backend::ClientId, Client, Resource},
     },
     utils::{Logical, Point, Rectangle, Scale, Size},
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{
     clients::ClientState,
@@ -172,6 +173,8 @@ pub fn layout(area: Rectangle<i32, Logical>, grow: i32) -> Layout {
 pub struct ScenePrompt {
     pub output: String,
     pub layout: Layout,
+    /// Allow takes input (`ALLOW_DELAY`): until then it's veiled.
+    pub armed: bool,
     pub rounding: panel::Shape,
     buffers: Rc<RefCell<ModalBuffers>>,
 }
@@ -535,6 +538,21 @@ impl Pila {
         self.capture_permissions.shown.is_some()
     }
 
+    /// A panel whose consent (Allow, Share, Remember) was just seen: `redraw`
+    /// once `ALLOW_DELAY` has passed, when it takes input and its veil
+    /// (`panel::unarmed_veil`) goes. A timer that paces no frames: one
+    /// redraw.
+    pub(crate) fn redraw_when_armed(&mut self, redraw: fn(&mut Pila)) {
+        let timer = Timer::from_duration(ALLOW_DELAY);
+        let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
+            redraw(state);
+            TimeoutAction::Drop
+        });
+        if let Err(err) = inserted {
+            warn!(%err, "can't time when a panel takes input");
+        }
+    }
+
     /// The prompt has been seen long enough to take an Allow (`ALLOW_DELAY`).
     fn capture_permission_armed(&self) -> bool {
         self.capture_permissions
@@ -868,6 +886,7 @@ impl Pila {
         let (output, area) = self.output_named_or_first(Some(&shown.output))?;
         Some(ScenePrompt {
             output: output.name(),
+            armed: shown.armed(),
             layout: panel::fit(
                 |grow| layout(area, grow),
                 |l| l.panel,
@@ -902,9 +921,17 @@ impl Pila {
             Self::draw_capture_permission_text,
             |state, text| {
                 state.capture_permissions.buffers.borrow_mut().text = Some(text);
-                // Seen from its next frame: Allow counts from now.
+                // Seen from its next frame: Allow counts from now, and is
+                // drawn again when it takes input.
                 if let Some(shown) = state.capture_permissions.shown.as_mut() {
-                    shown.visible_since.get_or_insert_with(Instant::now);
+                    if shown.visible_since.is_none() {
+                        shown.visible_since = Some(Instant::now());
+                        state.redraw_when_armed(|state| {
+                            if let Some(view) = state.scene_capture_permission() {
+                                state.queue_redraw_named_output(&view.output);
+                            }
+                        });
+                    }
                 }
                 state.queue_redraw();
             },
@@ -979,7 +1006,7 @@ pub fn elements(
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
     let layout = &view.layout;
-    panel::modal_elements(
+    let mut elements = panel::modal_elements(
         renderer,
         &mut view.buffers.borrow_mut(),
         &view.output,
@@ -990,7 +1017,20 @@ pub fn elements(
         output_name,
         output_geo,
         scale,
-    )
+    );
+    // Allow veiled, in front of its label, until it takes input.
+    if !view.armed && output_name == view.output && elements.len() > 1 {
+        let veil = panel::unarmed_veil(
+            &mut view.buffers.borrow_mut().solids,
+            "allow-veil",
+            layout.allow,
+            colors,
+            output_geo.loc,
+            scale,
+        );
+        elements.insert(0, veil);
+    }
+    elements
 }
 
 #[cfg(test)]

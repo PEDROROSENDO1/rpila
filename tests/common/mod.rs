@@ -720,6 +720,16 @@ pub fn window_in<'a>(state: &'a Value, app_id: &str) -> Option<&'a Value> {
 }
 
 /// A rectangle of the state as (x, y, w, h).
+/// Whether `veiled` is `lit` under a veil of `background` at `alpha` (a
+/// control that takes no input yet: `panel::unarmed_veil`), within a step
+/// or two of rounding.
+pub fn is_veiled(veiled: [u8; 4], lit: [u8; 4], background: [u8; 4], alpha: f32) -> bool {
+    (0..3).all(|i| {
+        let expected = f32::from(background[i]) * alpha + f32::from(lit[i]) * (1.0 - alpha);
+        (f32::from(veiled[i]) - expected).abs() <= 3.0
+    })
+}
+
 pub fn rect(value: &Value) -> (i64, i64, i64, i64) {
     (
         value["x"].as_i64().unwrap(),

@@ -605,6 +605,11 @@ pub struct ScenePicker {
     pub all_selected: bool,
     /// The Remember toggle, if it's shown: on or off.
     pub remember: Option<bool>,
+    /// Share takes input (`permissions::ALLOW_DELAY`; with Region
+    /// selected, at once): until then it's veiled.
+    pub share_armed: bool,
+    /// Remember takes input: until then it's veiled.
+    pub remember_armed: bool,
     /// The windows' corners (`corner-radius`, `rounded-corners`); `None`:
     /// square.
     pub rounding: Option<(f64, crate::rounded::Corners)>,
@@ -1181,6 +1186,9 @@ impl Pila {
             windows: shown_windows,
             selected: shown.selected,
             all_selected: matches!(shown.sources.get(shown.selected), Some(Source::AllOutputs)),
+            share_armed: shown.armed()
+                || matches!(shown.sources.get(shown.selected), Some(Source::Region)),
+            remember_armed: shown.armed(),
             remember: shown.remember,
             rounding: crate::panel::rounding(&self.config),
             region: self.scene_region(),
@@ -1346,11 +1354,17 @@ impl Pila {
             Self::draw_share_picker_text,
             |state, text| {
                 state.share_picker.buffers.borrow_mut().text = Some(text);
-                // Seen from its next frame: Share counts from now.
+                // Seen from its next frame: Share counts from now, and is
+                // drawn again when it takes input.
                 if let Some(shown) = state.share_picker.shown.as_mut() {
-                    shown
-                        .visible_since
-                        .get_or_insert_with(std::time::Instant::now);
+                    if shown.visible_since.is_none() {
+                        shown.visible_since = Some(std::time::Instant::now());
+                        state.redraw_when_armed(|state| {
+                            if let Some(view) = state.scene_share_picker() {
+                                state.queue_redraw_named_output(&view.output);
+                            }
+                        });
+                    }
                 }
                 if let Some(view) = state.scene_share_picker() {
                     state.queue_redraw_named_output(&view.output);
@@ -1575,7 +1589,22 @@ pub fn elements(
         return vec![dim];
     }
     let layout = &view.layout;
-    let mut elements = Vec::new();
+    // Share and Remember veiled, in front of their labels, until they take
+    // input.
+    let veiled = [
+        (!view.share_armed).then_some(("share-veil", layout.share)),
+        layout
+            .remember
+            .filter(|_| !view.remember_armed)
+            .map(|row| ("remember-veil", row)),
+    ];
+    let mut elements: Vec<PilaRenderElement> = veiled
+        .into_iter()
+        .flatten()
+        .map(|(key, rect)| {
+            crate::panel::unarmed_veil(&mut buffers.solids, key, rect, colors, origin, scale)
+        })
+        .collect();
     if let Some(text) = buffers.text.as_mut() {
         elements.extend(text.element(renderer, layout.panel, origin, scale));
     }

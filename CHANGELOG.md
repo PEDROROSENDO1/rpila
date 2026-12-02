@@ -19,7 +19,8 @@
   framebuffer).
 - **Fixed:** The share picker's Share and Remember (Enter, space, `R`, their buttons) only work half
   a second after it appears, as the capture prompt's Allow does: keys typed into an app as the
-  picker popped up could share the screen.
+  picker popped up could share the screen. Both, and the prompt's Allow, look dimmed until they
+  work.
 - **Fixed:** A monitor unplugged while the share picker is open is no longer offered (nor All
   screens, with one monitor left): a selection on it, where Enter took nothing and the app was told
   the user cancelled, moves to a screen still there, the picker, if it was on that monitor, to

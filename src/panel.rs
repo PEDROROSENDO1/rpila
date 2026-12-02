@@ -199,6 +199,26 @@ pub fn buttons(
     [("primary", primary, accent(colors), key), fill, edge]
 }
 
+/// How much of what's under it a control's veil hides (`unarmed_veil`).
+const VEIL_ALPHA: f32 = 0.55;
+
+/// A veil over `rect` (kept in `buffers` under `key`), in front of a control
+/// and its label that take no input yet (Allow, Share, Remember, for
+/// `permissions::ALLOW_DELAY`): the panel's background, partly see-through,
+/// so they look dimmed until they work. Square: past a rounded control's
+/// corners it's over the panel's own color, and changes nothing.
+pub fn unarmed_veil<K: Eq + std::hash::Hash>(
+    buffers: &mut HashMap<K, SolidColorBuffer>,
+    key: K,
+    rect: Rectangle<i32, Logical>,
+    colors: &Colors,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> PilaRenderElement {
+    let background = opaque(colors.bar_inactive);
+    keyed_solid(buffers, key, rect, background, VEIL_ALPHA, origin, scale)
+}
+
 /// A secondary button at `rect` (Cancel, the Remember box): its fill inside
 /// an edge a pixel wide, rounded as the keycaps; its solids named `names`
 /// (fill, edge).

@@ -424,10 +424,17 @@ fn allow_waits_a_moment_after_the_prompt_shows() {
     // Allow does (a denial is the connection's: another asks again).
     let other = pila.client();
     let _session = start_ext_session(&other, "HEADLESS-1", "early");
-    let state = pila.wait("prompt shown, not armed yet", |s| {
-        s["capture_permission"]["shown"]["text"] == true
+    let state = pila.wait("prompt drawn, not armed yet", |s| {
+        s["capture_permission"]["shown"]["text"] == true && s["redraw_pending"] == false
     });
     assert_eq!(state["capture_permission"]["shown"]["armed"], false);
+    // Allow looks it: veiled until it takes input, then lit (a redraw then,
+    // with nothing else changing).
+    let (bx, by, _, bh) = rect(&state["capture_permission"]["shown"]["allow"]);
+    let (px, _, _, _) = rect(&state["capture_permission"]["shown"]["panel"]);
+    let edge = ((bx + 4) as f64, (by + bh / 2) as f64);
+    let background = ((px + 12) as f64, edge.1);
+    let veiled = pila.pixel(edge.0, edge.1);
     let (ax, ay) = center(&state["capture_permission"]["shown"]["allow"]);
     pila.key("Return");
     click_at(&mut pila, ax, ay);
@@ -437,6 +444,15 @@ fn allow_waits_a_moment_after_the_prompt_shows() {
     assert!(!pila.state()["capture_permission"]["shown"].is_null());
 
     wait_armed(&mut pila);
+    pila.wait_pixel_is(edge.0, edge.1, "Allow lit", |px| px != veiled);
+    let (lit, background) = (
+        pila.pixel(edge.0, edge.1),
+        pila.pixel(background.0, background.1),
+    );
+    assert!(
+        is_veiled(veiled, lit, background, 0.55),
+        "Allow veiled: {veiled:?}, lit {lit:?}, panel {background:?}"
+    );
     pila.key("Return");
     other.wait_logged("early", "Done");
 }

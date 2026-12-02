@@ -813,8 +813,8 @@ app with live previews across two tabs, the panel the same size whatever it offe
 
 Switch tabs with `Tab` or a click (each tab remembers its selection), pick with arrows, clicks or
 the mouse wheel, and confirm with **Share** (Enter) or **Cancel** (Escape). **Share** (and **Take**, and
-**Remember** below) only become active half a second after the picker appears, so keys typed into an
-app as it pops up can't share the screen. Nothing streams until you confirm,
+**Remember** below) only become active half a second after the picker appears, and look dimmed until
+then, so keys typed into an app as it pops up can't share the screen. Nothing streams until you confirm,
 locking the screen cancels an open picker and pauses updates to active window shares, and the
 cursor is included according to the app's request. Requires `xdg-desktop-portal`, `pipewire`, and a
 session D-Bus bus (set up by your login manager or `pila-session`; not available in nested mode).
@@ -859,7 +859,7 @@ access = "allow"
   - Press `Enter` or click **Allow** to grant access until you log out or Pila restarts (even if the
     program exits and starts again). Once allowed, the program can capture the screen or any window,
     regardless of which it asked for first. **Allow** only becomes active half a second after the
-    prompt appears so an `Enter` press typed into another app won't accidentally confirm it.
+    prompt appears, and looks dimmed until then, so an `Enter` press typed into another app won't accidentally confirm it.
   - Press `Esc` or click **Deny** to refuse it. A denied client isn't prompted again until it
     reconnects.
   - Keys from virtual keyboards (`wtype`, on-screen keyboards) are ignored by all Pila prompts so a

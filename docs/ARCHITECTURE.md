@@ -1222,7 +1222,9 @@ Key flows and invariants:
     (or skip it via `restore_data`, see *Remembered shares*). Its Share and Remember wait
     `permissions::ALLOW_DELAY` from when its text is drawn, as the capture prompt's Allow does, so
     keys typed for an app as it pops up share nothing; Region (which only starts a drag), the
-    arrows, the tabs and Cancel work at once. Targets (`capture::Target`: output,
+    arrows, the tabs and Cancel work at once. Until then they're veiled
+    (`panel::unarmed_veil`, `ScenePicker::share_armed`), and a timer redraws the panel when the
+    delay ends (`Pila::redraw_when_armed`: one redraw, no frames paced). Targets (`capture::Target`: output,
     region, or window) size via `Pila::capture_geometry` and `Pila::target_area`, rounding region
     pixels down to even numbers (`capture::region_pixels`) for video encoders like `x264`.
     `process_screencasts` in `after_frames` renders damaged frames directly into dmabufs
@@ -1774,7 +1776,8 @@ Key flows and invariants:
   coalescing concurrent requests from the same executable, and queuing with `share_picker`,
   `color_pick`, and `app_shortcuts`; a queued prompt is decided again by the rules and grants as it
   comes up, `show_capture_permission`). Allow (`Enter`, gated by `permissions::ALLOW_DELAY` from
-  `Shown::visible_since` to prevent accidental confirmation) grants for the session and proceeds
+  `Shown::visible_since` to prevent accidental confirmation; veiled until then,
+  `panel::unarmed_veil`, redrawn as it ends by `Pila::redraw_when_armed`) grants for the session and proceeds
   after the panel closes so the prompt isn't captured; Deny (`Esc`) rejects and records
   `CapturePermissions::client_denials` for that connection. Locking cancels prompts
   (`cancel_capture_permissions`) and denies pending asks. Live reload

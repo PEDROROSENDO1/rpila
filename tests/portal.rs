@@ -412,10 +412,20 @@ fn the_picker_takes_no_share_for_a_moment_after_it_shows() {
     let (mut pila, bus, _pipewire) = start();
     let mut portal = Portal::connect(&bus.address);
     let started = portal.request_remembered("typing", RECORDER, 1, 2, None);
-    let picker = pila.wait("the picker, not armed yet", |s| {
-        s["share_picker"]["shown"] == true && s["share_picker"]["text"] == true
+    let picker = pila.wait("the picker drawn, not armed yet", |s| {
+        s["share_picker"]["shown"] == true
+            && s["share_picker"]["text"] == true
+            && s["redraw_pending"] == false
     })["share_picker"]
         .clone();
+    assert_eq!(picker["armed"], false);
+    // Share and Remember look it: veiled until they take input, then lit
+    // (a redraw then, with nothing else changing).
+    let (bx, by, _, bh) = rect(&picker["share"]);
+    let edge = ((bx + 4) as f64, (by + bh / 2) as f64);
+    // Just above it, the panel (its sides may be past a small output's).
+    let background = (edge.0, (by - 6) as f64);
+    let veiled = pila.pixel(edge.0, edge.1);
     pila.key("r");
     pila.key("space");
     pila.key("Return");
@@ -430,6 +440,15 @@ fn the_picker_takes_no_share_for_a_moment_after_it_shows() {
 
     // Once armed, Enter shares.
     wait_picker(&mut pila);
+    pila.wait_pixel_is(edge.0, edge.1, "Share lit", |px| px != veiled);
+    let (lit, background) = (
+        pila.pixel(edge.0, edge.1),
+        pila.pixel(background.0, background.1),
+    );
+    assert!(
+        is_veiled(veiled, lit, background, 0.55),
+        "Share veiled: {veiled:?}, lit {lit:?}, panel {background:?}"
+    );
     pila.key("Return");
     assert_eq!(answered_with(started), 0);
 
