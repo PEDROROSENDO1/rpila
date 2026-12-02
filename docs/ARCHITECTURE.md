@@ -395,7 +395,7 @@ Key flows and invariants:
     outputs, updates only on action steps via `on_gesture_swipe_update`). Output rotation uses
     `Output` transforms (Smithay rotates rendered frames and swaps `Space` logical dimensions;
     clients draw upright). Touchscreens are not yet implemented.
-- **Render loop** (`winit::redraw`): collects `Pila::scene()` (windows front to back with
+- **Render loop** (`winit::redraw`): collects `Pila::scene()` (`scene.rs`; windows front to back with
   their title bars) and the cursor *before* borrowing the backend (`Pila::frame_input`; built
   once per pass and shared by the outputs drawn in it, `udev/draw.rs::render_all` and
   `headless.rs`'s, after each one's commit timers applied, its cost counted in the first

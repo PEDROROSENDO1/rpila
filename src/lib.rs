@@ -73,6 +73,7 @@ pub mod render;
 pub mod rounded;
 pub mod rules;
 pub mod scale;
+pub mod scene;
 pub mod screen_grants;
 pub mod screencast;
 pub mod screencast_buffers;

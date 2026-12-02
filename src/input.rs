@@ -27,7 +27,8 @@ use crate::{
     fill::fill_state,
     grabs::resize_grab::ResizeEdge,
     pointer_constraints::Constraint,
-    state::{Hit, ModTap, Pila, Under},
+    scene::{Hit, Under},
+    state::{ModTap, Pila},
 };
 
 // Linux input event codes (linux/input-event-codes.h).

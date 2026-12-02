@@ -276,7 +276,7 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   `config.example.toml` lists.
 - **Input:** a new input path goes through `process_input_event` (or sets
   `input_activity`) to count as activity, and hit testing through `Pila::under`, which
-  must agree with the order `Pila::scene` renders.
+  must agree with the order `Pila::scene` renders (both in `scene.rs`).
 - **X11:** `window.toplevel()` may be `None`: use `wl_surface()`, `fill_state`,
   `close_window` and `focus_target`, and branch on `x11_surface()`. Moving a managed X11
   window must tell X (`x11_window_moved`); compare focus through `Pila::keyboard_focus()`.
