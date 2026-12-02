@@ -20,7 +20,8 @@
   config file sets everything an included file sets in a table or key (as the generated
   `config.toml`, which sets every default, does for `[colors]`).
 - **Added:** Pila's title bars, switcher and panels can follow Noctalia's palette: a Noctalia
-  template, installed as `/usr/share/pila/noctalia-template.toml`, writes Pila's `[colors]` each
+  template, installed as `/usr/share/pila/noctalia-template.toml` (`/usr/local/share/pila` by
+  `scripts/install`), writes Pila's `[colors]` each
   time its palette changes, and the Noctalia preset includes it. The manual also shows how to make
   Noctalia's keyboard-layout widget switch the layout on Pila.
 - **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program

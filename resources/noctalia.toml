@@ -19,7 +19,8 @@
 #   input_path = "/usr/share/pila/noctalia-template.toml"
 #   output_path = "$XDG_CONFIG_HOME/pila/noctalia-colors.toml"
 #
-# A [colors] key of your own below wins over Noctalia's (the config.toml Pila
+# (/usr/local/share/pila/noctalia-template.toml if Pila was installed with
+# scripts/install rather than a package.) A [colors] key of your own below wins over Noctalia's (the config.toml Pila
 # writes on first start sets them all: comment them out there).
 include = ["noctalia-colors.toml"]
 

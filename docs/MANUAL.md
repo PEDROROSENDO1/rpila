@@ -741,7 +741,9 @@ comes from Pila's defaults, and your own settings go below it. It:
 - includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors.
 
 Pila's title bars, window switcher and panels take Noctalia's palette once you enable its template
-for Pila, installed in `/usr/share/pila`, in Noctalia's own config (`~/.config/noctalia/config.toml`):
+for Pila in Noctalia's own config (`~/.config/noctalia/config.toml`). Packages install it in
+`/usr/share/pila`; `scripts/install` in `/usr/local/share/pila` unless given another `PREFIX`, so
+write that path instead there:
 
 ```toml
 [theme.templates.user.pila]
