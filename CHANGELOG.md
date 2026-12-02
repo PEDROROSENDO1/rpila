@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Changed:** The share and screenshot picker is one size whatever it offers, on either tab.
+- **Changed:** The share and screenshot picker is one size whatever it offers, on either tab
+  (smaller only on a monitor too small for it).
   Screens draws the monitors as they're laid out, each with its live preview and its name and
   resolution on it, with All screens and Region as buttons under them; Windows is a list of rows,
   a small live preview and the title each. The mouse wheel moves the selection, and no longer

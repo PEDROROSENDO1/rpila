@@ -64,10 +64,12 @@ const NOTE_AT: i32 = 56;
 /// Where the content starts: the tabs (with both kinds), the sources under
 /// them, else the sources.
 const TILES_AT: i32 = 100;
-/// The panel's width (before it grows for a longer language), and how tall
-/// its sources' box is: the same whatever it offers, on either tab.
+/// The panel's width (before it grows for a longer language): the same
+/// whatever it offers, on either tab, as its sources' box's height (`ROWS`
+/// of the windows' rows); narrower and shorter only on an output too small
+/// for it, down to `MIN_WIDTH` and one row.
 const WIDTH: i32 = 760;
-const CONTENT_HEIGHT: i32 = 300;
+const MIN_WIDTH: i32 = 420;
 /// The outputs, as they're laid out: each one inset, so that none touches
 /// another, the selected one's edge in the room left.
 const OUTPUT_INSET: i32 = 4;
@@ -81,8 +83,8 @@ const LABEL_HEIGHT: i32 = 20;
 /// room above them.
 const SOURCE_BUTTON_WIDTH: i32 = 150;
 const SOURCE_BUTTONS_GAP: i32 = 16;
-/// The windows: rows of a small preview and the title, `ROWS` shown (the
-/// selected one's kept in view).
+/// The windows: rows of a small preview and the title, `ROWS` shown
+/// (`rows_shown`; the selected one's kept in view).
 const ROW_HEIGHT: i32 = 60;
 const ROWS: usize = 5;
 /// The preview's box inset as much on every side, 16:9.
@@ -271,10 +273,10 @@ impl Shown {
 
     /// The first window's row shown: from the top, until the selected
     /// window's would fall off.
-    fn first_window_row(&self) -> usize {
+    fn first_window_row(&self, rows: usize) -> usize {
         let (outputs, windows) = self.counts();
         let selected = self.selected.checked_sub(outputs);
-        crate::switcher_view::first_shown(windows, ROWS, selected)
+        crate::switcher_view::first_shown(windows, rows, selected)
     }
 }
 
@@ -343,6 +345,34 @@ pub enum Place {
 /// they're laid out, the buttons under them, the windows a list. With
 /// `remember`, the Remember row under them. `grow` wider for its text in a
 /// longer language (`panel::fit`), as far as `area` has room.
+/// Where the sources' box starts in the panel: under the tabs, if any.
+fn sources_at(tabbed: bool) -> i32 {
+    if tabbed {
+        TILES_AT + BUTTON_HEIGHT + TABS_GAP
+    } else {
+        TILES_AT
+    }
+}
+
+/// The panel under the sources' box: the Remember row, if shown, and the
+/// footer.
+fn below_sources(remember: bool) -> i32 {
+    let remember_row = if remember {
+        REMEMBER_GAP + REMEMBER_HEIGHT
+    } else {
+        0
+    };
+    remember_row + crate::panel::FOOTER_GAP + BUTTON_HEIGHT + PADDING
+}
+
+/// How many of the windows' rows show (the sources' box that many tall):
+/// `ROWS`, fewer on an output too short for them (the footer, Share, must
+/// be on it), one at least.
+fn rows_shown(area: Rectangle<i32, Logical>, tabbed: bool, remember: bool) -> usize {
+    let room = area.size.h - 2 * PADDING - sources_at(tabbed) - below_sources(remember);
+    (room / ROW_HEIGHT).clamp(1, ROWS as i32) as usize
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn layout(
     area: Rectangle<i32, Logical>,
@@ -362,23 +392,17 @@ pub fn layout(
         _ if !screens => Tab::Windows,
         _ => Tab::Screens,
     };
-    let width = WIDTH + grow.min(area.size.w - 2 * PADDING - WIDTH).max(0);
-    let top = if tabbed {
-        TILES_AT + BUTTON_HEIGHT + TABS_GAP
-    } else {
-        TILES_AT
-    };
-    let remember_row = if remember {
-        REMEMBER_GAP + REMEMBER_HEIGHT
-    } else {
-        0
-    };
-    let height =
-        top + CONTENT_HEIGHT + remember_row + crate::panel::FOOTER_GAP + BUTTON_HEIGHT + PADDING;
+    let width = (WIDTH + grow.max(0))
+        .min(area.size.w - 2 * PADDING)
+        .max(MIN_WIDTH);
+    let top = sources_at(tabbed);
+    let rows = rows_shown(area, tabbed, remember);
+    let content_height = rows as i32 * ROW_HEIGHT;
+    let height = top + content_height + below_sources(remember);
     let panel = crate::panel::centered(area, Size::from((width, height)));
     let content = Rectangle::new(
         panel.loc + Point::from((PADDING, top)),
-        Size::from((width - 2 * PADDING, CONTENT_HEIGHT)),
+        Size::from((width - 2 * PADDING, content_height)),
     );
     let mut tiles = Vec::new();
     let mut shown = Vec::new();
@@ -419,8 +443,8 @@ pub fn layout(
             }
         }
         Tab::Windows => {
-            let first_row = first_row.min(windows.len().saturating_sub(ROWS));
-            for (i, index) in windows.skip(first_row).take(ROWS).enumerate() {
+            let first_row = first_row.min(windows.len().saturating_sub(rows));
+            for (i, index) in windows.skip(first_row).take(rows).enumerate() {
                 tiles.push(Rectangle::new(
                     content.loc + Point::from((0, i as i32 * ROW_HEIGHT)),
                     Size::from((content.size.w, ROW_HEIGHT)),
@@ -450,7 +474,7 @@ pub fn layout(
     let (share, cancel) = crate::panel::footer_buttons(panel);
     let remember = remember.then(|| {
         Rectangle::new(
-            Point::from((content.loc.x, content.loc.y + CONTENT_HEIGHT + REMEMBER_GAP)),
+            Point::from((content.loc.x, content.loc.y + content_height + REMEMBER_GAP)),
             Size::from((content.size.w, REMEMBER_HEIGHT)),
         )
     });
@@ -1113,7 +1137,11 @@ impl Pila {
                     &buttons,
                     screens..shown.sources.len(),
                     shown.tab,
-                    shown.first_window_row(),
+                    shown.first_window_row(rows_shown(
+                        area,
+                        shown.tabbed(),
+                        shown.remember.is_some(),
+                    )),
                     shown.remember.is_some(),
                     grow,
                 )
@@ -1847,6 +1875,42 @@ mod tests {
             sizes.push(l.panel.size);
         }
         assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    }
+
+    /// On an output too small for it (a 1280x800 one at scale 2, or a
+    /// 640x480 one), the panel fits: narrower, and fewer window rows.
+    #[test]
+    fn the_panel_fits_a_small_output() {
+        for (w, h) in [(640, 400), (640, 480), (960, 540)] {
+            let small = Rectangle::new((0, 0).into(), (w, h).into());
+            for tab in [Tab::Screens, Tab::Windows] {
+                let what = format!("{w}x{h}, {tab:?}");
+                let l = layout(small, &geos(&[LAPTOP]), &[1], 2..12, tab, 0, true, 0);
+                assert!(small.contains_rect(l.panel), "{what}: {:?}", l.panel);
+                assert_inside(&l, &what);
+                if tab == Tab::Windows {
+                    let rows = l.kinds.iter().filter(|k| **k == Place::Row).count();
+                    assert!((1..=ROWS).contains(&rows), "{what}: {rows} rows");
+                    assert_eq!(l.content.size.h, rows as i32 * ROW_HEIGHT, "{what}");
+                }
+            }
+        }
+        // Scrolled to the last window, its row's shown.
+        let small = Rectangle::new((0, 0).into(), (640, 400).into());
+        let rows = rows_shown(small, true, true);
+        assert!(rows < ROWS);
+        let first = crate::switcher_view::first_shown(10, rows, Some(9));
+        let l = layout(
+            small,
+            &geos(&[LAPTOP]),
+            &[1],
+            2..12,
+            Tab::Windows,
+            first,
+            true,
+            0,
+        );
+        assert_eq!(l.shown.last(), Some(&11));
     }
 
     /// The outputs as they're laid out: in their order and proportions,

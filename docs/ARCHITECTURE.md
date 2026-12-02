@@ -1301,7 +1301,8 @@ Key flows and invariants:
   focus order (`focus_history`; minimized and other workspaces' too). With both kinds they're on
   two tabs, Screens (the outputs, All screens and the region) and Windows (`share_picker::Tab`,
   `Shown::tab`), one shown at a time. The panel is one size whatever it offers, on either tab
-  (`layout`: `WIDTH`, `CONTENT_HEIGHT`). On Screens the outputs are drawn as they're laid out,
+  (`layout`: `WIDTH`, `ROWS` of `ROW_HEIGHT`); on an output too small for it, narrower (down to
+  `MIN_WIDTH`) and with fewer rows (`rows_shown`, one at least), so the footer is always on it. On Screens the outputs are drawn as they're laid out,
   fitted in the sources' box (`laid_out`), each inset so none touches another, its label on a
   plate at its bottom (`label_plate`), All screens and Region buttons in a row under them; on
   Windows the windows are a list of rows, a small preview at the left and the title, `ROWS`
