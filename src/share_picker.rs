@@ -143,6 +143,18 @@ struct Shown {
     other_selected: usize,
     /// The Remember toggle, if the app asks for its share to be remembered.
     remember: Option<bool>,
+    /// Since when it can be seen (its text drawn): Share and Remember wait
+    /// `permissions::ALLOW_DELAY` from then, as the capture permission
+    /// prompt's Allow does, so keys typed for an app as it pops up don't
+    /// share or remember.
+    visible_since: Option<std::time::Instant>,
+}
+
+impl Shown {
+    fn armed(&self) -> bool {
+        self.visible_since
+            .is_some_and(|since| since.elapsed() >= crate::permissions::ALLOW_DELAY)
+    }
 }
 
 /// What the picker asks about: a share, or a screenshot.
@@ -647,6 +659,7 @@ impl Pila {
             tab,
             other_selected,
             remember,
+            visible_since: None,
         });
         *self.share_picker.buffers.borrow_mut() = Buffers::default();
         self.share_picker.pending = None;
@@ -747,6 +760,11 @@ impl Pila {
         let Some(shown) = self.share_picker.shown.as_ref() else {
             return;
         };
+        // Region only starts a drag, which shares nothing until it's let go.
+        let region = matches!(shown.sources.get(shown.selected), Some(Source::Region));
+        if !region && !shown.armed() {
+            return;
+        }
         let target = match shown.sources.get(shown.selected) {
             Some(Source::Region) => return self.start_region_select(),
             Some(Source::Output(name)) => self
@@ -828,6 +846,9 @@ impl Pila {
         let Some(shown) = self.share_picker.shown.as_mut() else {
             return;
         };
+        if !shown.armed() {
+            return;
+        }
         let Some(remember) = shown.remember.as_mut() else {
             return;
         };
@@ -1140,6 +1161,12 @@ impl Pila {
             Self::draw_share_picker_text,
             |state, text| {
                 state.share_picker.buffers.borrow_mut().text = Some(text);
+                // Seen from its next frame: Share counts from now.
+                if let Some(shown) = state.share_picker.shown.as_mut() {
+                    shown
+                        .visible_since
+                        .get_or_insert_with(std::time::Instant::now);
+                }
                 if let Some(view) = state.scene_share_picker() {
                     state.queue_redraw_named_output(&view.output);
                 }
@@ -1190,6 +1217,7 @@ impl Pila {
             "remember": shown.remember,
             "remember_rect": view.layout.remember.map(rect),
             "text": view.buffers.borrow().text.is_some(),
+            "armed": shown.armed(),
             "previews": view.buffers.borrow().previews.len(),
             "waiting": self.screencast.waiting.len(),
         })

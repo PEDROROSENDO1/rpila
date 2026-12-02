@@ -76,10 +76,14 @@ fn start() -> (TestPila, notifications::Bus, Daemon) {
     start_with("HEADLESS-1:640x480")
 }
 
-/// Wait for the picker to be shown, with its text drawn.
+/// Wait for the picker to be shown, with its text drawn, and armed: Share
+/// and Remember do nothing for a moment after it appears
+/// (`permissions::ALLOW_DELAY`).
 fn wait_picker(pila: &mut TestPila) -> Value {
     pila.wait("the share picker", |s| {
-        s["share_picker"]["shown"] == true && s["share_picker"]["text"] == true
+        s["share_picker"]["shown"] == true
+            && s["share_picker"]["text"] == true
+            && s["share_picker"]["armed"] == true
     })["share_picker"]
         .clone()
 }
@@ -397,6 +401,42 @@ fn a_share_follows_its_output_turned_or_scaled() {
         (f.width, f.height) == (480, 640)
     });
     assert_eq!(pila.state()["screencast"]["casts"], 1, "still sharing");
+}
+
+/// A picker that pops up while the user is typing mustn't take the keys
+/// meant for the app: Share (Enter, space, its button) and Remember (r, its
+/// row) do nothing for a moment after it shows; Escape works at once.
+#[test]
+fn the_picker_takes_no_share_for_a_moment_after_it_shows() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let started = portal.request_remembered("typing", RECORDER, 1, 2, None);
+    let picker = pila.wait("the picker, not armed yet", |s| {
+        s["share_picker"]["shown"] == true && s["share_picker"]["text"] == true
+    })["share_picker"]
+        .clone();
+    pila.key("r");
+    pila.key("space");
+    pila.key("Return");
+    let (sx, sy) = center(&picker["share"]);
+    pila.click_at(sx, sy);
+    let (rx, ry) = center(&picker["remember_rect"]);
+    pila.click_at(rx, ry);
+    pila.settle();
+    assert!(!started.answered(), "shared before the picker was armed");
+    assert_eq!(pila.state()["share_picker"]["remember"], false);
+    assert_eq!(pila.state()["share_picker"]["armed"], false);
+
+    // Once armed, Enter shares.
+    wait_picker(&mut pila);
+    pila.key("Return");
+    assert_eq!(answered_with(started), 0);
+
+    // Escape needs no wait.
+    let started = portal.request("early", "org.example.Browser", 1);
+    pila.wait("the picker", |s| s["share_picker"]["shown"] == true);
+    pila.key("Escape");
+    assert_eq!(answered_with(started), 1);
 }
 
 #[test]
@@ -1890,10 +1930,10 @@ fn a_screenshot_of_a_region() {
 const RECORDER: &str = "org.example.Recorder";
 
 /// Wait until `started` is answered without the picker, or the picker
-/// shows: the state then.
+/// shows, armed (`wait_picker`): the state then.
 fn answered_or_picker(pila: &mut TestPila, started: &Started) -> Value {
     pila.wait("an answer, or the picker", |s| {
-        started.answered() || s["share_picker"]["shown"] == true
+        started.answered() || s["share_picker"]["armed"] == true
     })
 }
 

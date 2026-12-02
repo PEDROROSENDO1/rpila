@@ -811,7 +811,9 @@ app with live previews across two tabs:
   ends the share.
 
 Switch tabs with `Tab` or a click (each tab remembers its selection), pick with arrows or clicks,
-and confirm with **Share** (Enter) or **Cancel** (Escape). Nothing streams until you confirm,
+and confirm with **Share** (Enter) or **Cancel** (Escape). **Share** (and **Take**, and
+**Remember** below) only become active half a second after the picker appears, so keys typed into an
+app as it pops up can't share the screen. Nothing streams until you confirm,
 locking the screen cancels an open picker and pauses updates to active window shares, and the
 cursor is included according to the app's request. Requires `xdg-desktop-portal`, `pipewire`, and a
 session D-Bus bus (set up by your login manager or `pila-session`; not available in nested mode).

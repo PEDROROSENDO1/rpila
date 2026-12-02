@@ -1218,7 +1218,10 @@ Key flows and invariants:
     answering `Start` once the node ID arrives, and pre-allocates shm read-back textures on
     `CastEvent::Negotiated` (`Captures::prepare_read_back`).
   - *Targets, frames, and metadata:* Requests queue in `ScreenCasts::waiting` for the share picker
-    (or skip it via `restore_data`, see *Remembered shares*). Targets (`capture::Target`: output,
+    (or skip it via `restore_data`, see *Remembered shares*). Its Share and Remember wait
+    `permissions::ALLOW_DELAY` from when its text is drawn, as the capture prompt's Allow does, so
+    keys typed for an app as it pops up share nothing; Region (which only starts a drag), the
+    arrows, the tabs and Cancel work at once. Targets (`capture::Target`: output,
     region, or window) size via `Pila::capture_geometry` and `Pila::target_area`, rounding region
     pixels down to even numbers (`capture::region_pixels`) for video encoders like `x264`.
     `process_screencasts` in `after_frames` renders damaged frames directly into dmabufs
