@@ -534,6 +534,24 @@ notification.
 
 Run `pila --check-config` to validate your config and XKB keymap without launching Pila.
 
+**Including other files:** `include` (at the top, before any `[table]`) lists files merged under
+your config, such as the `[colors]` a theming tool writes (Noctalia's: see
+[Using Noctalia](#building-your-desktop)):
+
+```toml
+include = ["noctalia-colors.toml", "~/.config/pila/keys.toml"]
+```
+
+Relative paths start from the config file's directory. Tables merge key by key, and your own file's
+values win over an included file's (a later included file's over an earlier one's); anything else,
+such as `autostart` or the `[[window-rule]]` list, comes whole from one file. The `config.toml` Pila
+writes on first start sets every default, `[colors]` included: delete or comment out the keys you
+want an included file to set, or yours stay (Pila warns when your file sets everything an included
+file sets in a table or key, which then changes nothing). A missing file is
+skipped, and an included file can't include others. Saving an included file reloads too, without
+the "Config reloaded" notification (errors and warnings are still shown), so a tool
+can rewrite it as often as it likes. `pila --check-config` checks included files as well.
+
 **Keybindings:** Add, replace, or remove bindings under `[bindings]`:
 
 ```toml

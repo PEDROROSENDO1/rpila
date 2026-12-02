@@ -5,6 +5,7 @@
 # change it: a line that stops working here is a user's config that stops working. Renaming
 # something keeps the old name working (see CONTRIBUTING.md, "Compatibility").
 
+include = ["colors.toml"]  # not there: skipped
 mod = "super"
 terminal = "kitty"
 launcher = "fuzzel"

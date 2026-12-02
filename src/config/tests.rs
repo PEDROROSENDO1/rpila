@@ -1366,7 +1366,8 @@ fn every_default_comes_from_the_example() {
     // setting, an error, rather than falling back to a value in the code.
     // Not the bindings, gestures and environment variables (taking one
     // out takes it away), nor
-    // `launcher` and `autostart`, which may be unset (none, nothing), nor
+    // `launcher`, `autostart` and `include`, which may be unset (none,
+    // nothing), nor
     // the devices' options (unset, libinput's for the device).
     let lines: Vec<&str> = EXAMPLE.lines().collect();
     let mut table = String::new();
@@ -1387,7 +1388,7 @@ fn every_default_comes_from_the_example() {
             "input.mouse",
         ]
         .contains(&table.as_str())
-            || (table.is_empty() && ["launcher", "autostart"].contains(&key));
+            || (table.is_empty() && ["launcher", "autostart", "include"].contains(&key));
         if line.starts_with('#') || free {
             continue;
         }
@@ -1683,4 +1684,199 @@ fn mistakes_are_reported() {
     assert!(err("[input.mouse]\naccel-speed = 2.0").contains("outside"));
     assert!(err("[input.touchpad]\nclick-method = \"tap\"").contains("unknown variant"));
     assert!(err("[input.touchpad]\nnatural = true").contains("unknown field"));
+}
+
+/// `include`'s files in a fresh directory: the config file's text and each
+/// included one's, by name.
+fn read_with_includes(
+    name: &str,
+    config: &str,
+    included: &[(&str, &str)],
+) -> Result<Config, String> {
+    let dir = TempDir::new(name);
+    let path = dir.0.join("config.toml");
+    std::fs::write(&path, config).unwrap();
+    for (file, text) in included {
+        std::fs::write(dir.0.join(file), text).unwrap();
+    }
+    Config::read(Some(&path), ModKey::Alt)
+}
+
+#[test]
+fn included_tables_merge_and_the_config_file_wins() {
+    let config = read_with_includes(
+        "include-merge",
+        "include = [\"colors.toml\"]\nterminal = \"foot\"\n[colors]\nbar = \"#00ff00\"\n",
+        &[(
+            "colors.toml",
+            "terminal = \"xterm\"\n[colors]\nbar = \"#ff0000\"\nicon = \"#0000ff\"\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        config.terminal.as_deref(),
+        Some("foot"),
+        "the config file's"
+    );
+    assert_eq!(config.colors.bar, [0.0, 1.0, 0.0, 1.0], "the config file's");
+    assert_eq!(config.colors.icon, [0.0, 0.0, 1.0], "the included file's");
+    // The rest of [colors] is the example's.
+    assert_eq!(config.colors.hover, Config::default().colors.hover);
+    assert!(config.includes[0].ends_with("colors.toml"));
+}
+
+#[test]
+fn a_list_comes_whole_from_one_file_and_later_includes_win() {
+    let config = read_with_includes(
+        "include-lists",
+        "include = [\"a.toml\", \"b.toml\"]\nautostart = [\"mako\"]\n",
+        &[
+            (
+                "a.toml",
+                "autostart = [\"waybar\", \"swaybg\"]\nlauncher = \"fuzzel\"\n",
+            ),
+            ("b.toml", "launcher = \"wofi\"\n"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.autostart, ["mako"]);
+    assert_eq!(config.launcher.as_deref(), Some("wofi"));
+}
+
+#[test]
+fn bindings_come_from_every_file() {
+    let config = read_with_includes(
+        "include-bindings",
+        "include = [\"keys.toml\"]\n[bindings]\n\"Mod+F11\" = \"spawn foot\"\n",
+        &[("keys.toml", "[bindings]\n\"Mod+F12\" = \"spawn xterm\"\n")],
+    )
+    .unwrap();
+    assert_eq!(config.bindings.len(), Config::default().bindings.len() + 2);
+}
+
+#[test]
+fn a_missing_include_is_skipped_but_kept_to_watch() {
+    let config = read_with_includes(
+        "include-missing",
+        "include = [\"noctalia-colors.toml\"]\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.colors.bar, Config::default().colors.bar);
+    assert_eq!(config.includes.len(), 1);
+    assert!(config.includes[0].ends_with("noctalia-colors.toml"));
+}
+
+#[test]
+fn include_paths_are_relative_to_the_config_or_home() {
+    let dir = Path::new("/etc/pila");
+    assert_eq!(
+        resolve_include(dir, "a.toml"),
+        Path::new("/etc/pila/a.toml")
+    );
+    assert_eq!(
+        resolve_include(dir, "/tmp/a.toml"),
+        Path::new("/tmp/a.toml")
+    );
+    if let Some(home) = std::env::var_os("HOME") {
+        assert_eq!(
+            resolve_include(dir, "~/a.toml"),
+            Path::new(&home).join("a.toml")
+        );
+    }
+    assert_eq!(config_dir(Some(Path::new("config.toml"))), Path::new("."));
+}
+
+#[test]
+fn an_included_file_includes_nothing() {
+    let err = read_with_includes(
+        "include-nested",
+        "include = [\"a.toml\"]\n",
+        &[("a.toml", "include = [\"b.toml\"]\n"), ("b.toml", "")],
+    )
+    .unwrap_err();
+    assert!(err.contains("a.toml: include:"), "{err}");
+}
+
+#[test]
+fn an_error_in_an_included_file_says_which_and_where() {
+    let err = read_with_includes(
+        "include-error",
+        "include = [\"colors.toml\"]\n",
+        &[("colors.toml", "[colors]\n\nbar = 5\n")],
+    )
+    .unwrap_err();
+    assert!(err.contains("colors.toml: line 3"), "{err}");
+    let err = read_with_includes(
+        "include-bad-color",
+        "include = [\"colors.toml\"]\n",
+        &[("colors.toml", "[colors]\nbar = \"red\"\n")],
+    )
+    .unwrap_err();
+    assert!(err.contains("colors.bar"), "{err}");
+}
+
+#[test]
+fn the_watch_follows_include_as_far_as_it_reads() {
+    let dir = TempDir::new("include-paths");
+    let path = dir.0.join("config.toml");
+    // Invalid otherwise (an unknown key), `include` still counts.
+    std::fs::write(&path, "include = [\"a.toml\"]\nnot-a-key = 1\n").unwrap();
+    assert_eq!(Config::include_paths(&path), [dir.0.join("a.toml")]);
+    std::fs::write(&path, "include = 5\n").unwrap();
+    assert!(Config::include_paths(&path).is_empty());
+}
+
+/// The `config.toml` Pila writes on first start (the example) sets every
+/// color: an `include` added to it changes none, and that's said.
+#[test]
+fn an_include_the_config_file_overrides_whole_is_a_warning() {
+    let config = EXAMPLE.replace("\ninclude = []\n", "\ninclude = [\"colors.toml\"]\n");
+    assert_ne!(config, EXAMPLE);
+    let read = read_with_includes(
+        "include-overridden",
+        &config,
+        &[(
+            "colors.toml",
+            "[colors]\nbar = \"#102030\"\nicon = \"#ffffff\"\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        read.colors.bar,
+        Config::default().colors.bar,
+        "the config file's"
+    );
+    let warning = read.warnings.join("\n");
+    assert!(
+        warning.contains("colors.toml") && warning.contains("[colors]"),
+        "{warning}"
+    );
+}
+
+/// An included file's table the config file sets only part of, or a key it
+/// leaves alone, is no warning.
+#[test]
+fn an_include_the_config_file_overrides_in_part_is_no_warning() {
+    let read = read_with_includes(
+        "include-partly",
+        "include = [\"colors.toml\"]\nterminal = \"foot\"\n[colors]\nbar = \"#00ff00\"\n",
+        &[(
+            "colors.toml",
+            "launcher = \"wofi\"\n[colors]\nbar = \"#102030\"\nicon = \"#ffffff\"\n",
+        )],
+    )
+    .unwrap();
+    assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    let read = read_with_includes(
+        "include-scalar",
+        "include = [\"a.toml\"]\nterminal = \"foot\"\n",
+        &[("a.toml", "terminal = \"xterm\"\n")],
+    )
+    .unwrap();
+    assert!(
+        read.warnings.join("").contains("`terminal`"),
+        "{:?}",
+        read.warnings
+    );
 }

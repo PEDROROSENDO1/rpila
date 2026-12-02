@@ -13,6 +13,17 @@
 # invalid file at startup falls back to defaults. Run `pila --check-config` to
 # validate your config and XKB keymap without starting Pila.
 
+# Other files merged under this one, such as the [colors] a theming tool writes
+# (Noctalia's template: "Using Noctalia" in the manual). Paths are relative to
+# this file's directory, or start with ~/. Tables merge key by key and this
+# file's values win, so comment out the lines here an included file should set
+# (such as the [colors] below); anything else, a list such as autostart or the
+# window rules, comes whole from one file. A missing file is skipped, and an
+# included file can't include others. Saving an included file reloads too,
+# quietly.
+# include = ["noctalia-colors.toml"]  # e.g.
+include = []
+
 # Modifier key for "Mod+..." bindings and Mod+drag (Mod+left drag moves a
 # window; Mod+right drag resizes from the nearest corner): "alt", "super", or
 # "ctrl". Defaults to "super" on a TTY and "alt" when nested (so host desktops

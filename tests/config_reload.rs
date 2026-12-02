@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::*;
+use common::{client::Decorations, *};
 
 const BAR: i64 = 28;
 
@@ -538,4 +538,77 @@ fn num_lock_stays_on_when_the_keymap_changes() {
     client.wait("Num Lock on with the new keymap", |s| {
         num_lock_on(s) == Some(true)
     });
+}
+
+/// How many "Config reloaded" notifications `pila` has sent.
+fn reload_notices(pila: &TestPila) -> usize {
+    pila.log().matches("summary=\"Config reloaded\"").count()
+}
+
+/// A file the config includes (a theme tool's colors, Noctalia's): written
+/// after Pila started, rewritten, then another one named instead, in a
+/// directory of its own. Each is applied and drawn as it's written, without a
+/// "Config reloaded" notification: the tool rewrites it on its own.
+#[test]
+fn an_included_file_applies_as_it_is_written_quietly() {
+    let mut pila = TestPila::with_config("include = [\"colors.toml\"]\n");
+    pila.wait_log("watching the config for changes");
+    let client = pila.client();
+    client
+        .window("a")
+        .size(400, 300)
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("a");
+    pila.settle();
+    let (x, y, _, _) = rect(&pila.window("a")["geometry"]);
+    let (bar_x, bar_y) = ((x + 4) as f64, (y - BAR / 2) as f64);
+    let bar_is = |pila: &mut TestPila, rgb: [u8; 3], what: &str| {
+        pila.wait_pixel_is(bar_x, bar_y, what, |px| {
+            px[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1)
+        });
+    };
+    let config_dir = pila.config_path.parent().unwrap().to_path_buf();
+    let notices = reload_notices(&pila);
+
+    // Written for the first time, as a tool writes it: in place.
+    std::fs::write(
+        config_dir.join("colors.toml"),
+        "[colors]\nbar = \"#102030\"\n",
+    )
+    .unwrap();
+    bar_is(&mut pila, [16, 32, 48], "the included bar color");
+    // Rewritten, as editors and tools that replace a file do.
+    let tmp = config_dir.join("colors.toml.tmp");
+    std::fs::write(&tmp, "[colors]\nbar = \"#304050\"\n").unwrap();
+    std::fs::rename(&tmp, config_dir.join("colors.toml")).unwrap();
+    bar_is(&mut pila, [48, 64, 80], "the rewritten bar color");
+    assert_eq!(reload_notices(&pila), notices, "{}", pila.log_tail());
+
+    // Another file, in another directory: the config's change says so.
+    let theme = pila.dir.join("theme");
+    std::fs::create_dir_all(&theme).unwrap();
+    let other = theme.join("colors.toml");
+    pila.write_config(&format!("include = [{:?}]\n", other.display().to_string()));
+    let started = std::time::Instant::now();
+    while reload_notices(&pila) == notices {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "no notice:\n{}",
+            pila.log_tail()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&other, "[colors]\nbar = \"#506070\"\n").unwrap();
+    bar_is(&mut pila, [80, 96, 112], "the other file's bar color");
+    // The first one isn't followed any more.
+    let before = reloads(&pila);
+    std::fs::write(
+        config_dir.join("colors.toml"),
+        "[colors]\nbar = \"#ffffff\"\n",
+    )
+    .unwrap();
+    // Longer than a reload takes to settle (250 ms).
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(reloads(&pila), before, "{}", pila.log_tail());
 }

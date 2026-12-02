@@ -65,12 +65,26 @@ Key flows and invariants:
     false` keeps only user entries). Valid files with likely mistakes (such as duplicate
     `[[output]]` entries, where `Config::output` uses the first) record `Config::warnings`, printed
     by `--check-config` and shown in notifications.
+  - *Includes:* `include` names files merged under the config (`config::with_includes`, called by
+    `Config::read`): each is checked as a `ConfigFile` on its own first, so an error names the
+    file and line, then the `toml::Table`s merge (`config::merge_tables`: tables key by key, the
+    config file over the includes, a later include over an earlier one; arrays whole) and the
+    result goes through `Config::from_file` like a single file. Paths are relative to the config's
+    directory or `~/` (`config::resolve_include`); a missing one is skipped but kept in
+    `Config::includes`; an included file with `include` is an error. A top-level entry of an
+    included file the config file sets all of (`config::overridden`: the generated config sets
+    every default) is a `Config::warnings` entry, since it can change nothing.
   - *Live reload and notifications:* `config_reload.rs` watches the config directory via `inotify`
     with a 250 ms settle timer before calling `Config::read`; invalid edits keep the active config
     and notify. Symlink targets' parent directories are watched too (`ConfigWatch::follow_target`,
     updated when the symlink changes for `stow`/`home-manager`), `IN_Q_OVERFLOW` triggers a reload,
     and permanent read errors stop the watch once (`on_ready`) so the level-triggered fd cannot
-    spin. Notifications (`send_notification`, also logged) go over D-Bus via `Notifier::send`
+    spin. Included files' directories are watched too (`ConfigWatch::watch_includes`, from
+    `Config::include_paths`, which reads `include` even from an otherwise invalid file), and
+    synced after every reload attempt; the watch lives in `Pila::config_watch` with its own dup of
+    the inotify fd for that. A reload only included files asked for (`schedule_config_reload`'s
+    `loud` false) sends no "Config reloaded" notification, only errors and warnings: a theming
+    tool rewrites them on its own. Notifications (`send_notification`, also logged) go over D-Bus via `Notifier::send`
     (`notifications.rs`) on a dedicated thread using `[environment]`'s `DBUS_SESSION_BUS_ADDRESS`
     (or Pila's), logging once if no bus/daemon is present and retrying on later notifications.
   - *Applying changes:* `apply_config` updates keyboard (`set_xkb_config`, re-enabling Num Lock via

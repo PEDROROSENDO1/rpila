@@ -31,6 +31,12 @@
 //!
 //! Nested, Alt is the default because a host desktop such as GNOME grabs
 //! Super while pila runs inside it.
+//!
+//! `include` names other files merged under the config file (`with_includes`):
+//! a theme a tool writes, such as Noctalia's `[colors]`. Tables merge key by
+//! key, the config file's values winning; an included file includes nothing
+//! itself, and one that isn't there (yet) is skipped. The reload watches them
+//! too (`Config::include_paths`, `config_reload.rs`).
 
 mod bindings;
 mod input;
@@ -232,6 +238,8 @@ fn in_range<T: PartialOrd + std::fmt::Display>(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct ConfigFile {
+    /// Files merged under this one (`with_includes`).
+    include: Option<Vec<String>>,
     #[serde(rename = "mod")]
     mod_key: Option<String>,
     terminal: Option<String>,
@@ -635,6 +643,9 @@ pub struct Config {
     /// `[environment]`: variables for everything Pila starts, set (`Some`)
     /// or removed (`None`), before Pila's own (`PILA_ENV`).
     pub environment: Vec<(String, Option<String>)>,
+    /// The files `include` names, resolved (missing ones too): set by
+    /// `read`, empty for a config parsed from text alone.
+    pub includes: Vec<PathBuf>,
 }
 
 /// Terminals tried in order when `terminal` isn't set.
@@ -761,6 +772,134 @@ pub fn config_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
 }
 
+/// The directory a config's relative `include` paths start from: the config
+/// file's (`--config foo.toml`: the current one).
+fn config_dir(path: Option<&Path>) -> PathBuf {
+    path.and_then(Path::parent)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
+/// An `include` entry as a path: `~/` is the home directory, and a relative
+/// path is in `dir`, the config's directory.
+fn resolve_include(dir: &Path, name: &str) -> PathBuf {
+    if let Some(rest) = name.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    dir.join(name)
+}
+
+/// A config file merged with what it includes (`with_includes`).
+struct WithIncludes {
+    file: ConfigFile,
+    /// The included files' paths, missing ones too: they may come later.
+    paths: Vec<PathBuf>,
+    /// What an included file sets that the config file sets all of too
+    /// (`overridden`).
+    warnings: Vec<String>,
+}
+
+/// The config file `text` (at `path`) merged over the files its `include`
+/// names, in order. Tables merge key by key; any other value, an array too,
+/// is the config file's if it has one, else the last included file's. Each
+/// file is checked on its own first, for errors that say where they are.
+fn with_includes(text: &str, path: Option<&Path>) -> Result<WithIncludes, String> {
+    let file: ConfigFile = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+    let names = file.include.clone().unwrap_or_default();
+    if names.is_empty() {
+        return Ok(WithIncludes {
+            file,
+            paths: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+    let dir = config_dir(path);
+    let main: toml::Table = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+    let mut merged = toml::Table::new();
+    let mut paths = Vec::new();
+    let mut warnings = Vec::new();
+    for name in &names {
+        let included = resolve_include(&dir, name);
+        let shown = included.display().to_string();
+        paths.push(included.clone());
+        let text = match std::fs::read_to_string(&included) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                info!(path = %shown, "included config file not there (yet); skipped");
+                continue;
+            }
+            Err(err) => return Err(format!("include: can't read {shown}: {err}")),
+        };
+        info!(path = %shown, "loading included config");
+        let checked: ConfigFile =
+            toml::from_str(&text).map_err(|err| format!("{shown}: {}", toml_error(&text, &err)))?;
+        if checked.include.is_some() {
+            return Err(format!(
+                "{shown}: include: an included file can't include others"
+            ));
+        }
+        let table: toml::Table =
+            toml::from_str(&text).map_err(|err| format!("{shown}: {}", toml_error(&text, &err)))?;
+        for key in overridden(&table, &main) {
+            warnings.push(format!(
+                "{shown}: the config file sets everything it sets in {key}, and the config file \
+                 wins: comment those lines out there for the included file to apply"
+            ));
+        }
+        merge_tables(&mut merged, table);
+    }
+    merge_tables(&mut merged, main);
+    let file = toml::Value::Table(merged)
+        .try_into::<ConfigFile>()
+        .map_err(|err| format!("with what it includes: {}", err.message().trim()))?;
+    Ok(WithIncludes {
+        file,
+        paths,
+        warnings,
+    })
+}
+
+/// The top-level entries of an included file (`[colors]`, `terminal`) that
+/// the config file `main` overrides whole: every value it sets, `main` sets
+/// too. The `config.toml` Pila writes on first start sets every default, so
+/// an `include` added to it does nothing until its lines are commented out.
+fn overridden(included: &toml::Table, main: &toml::Table) -> Vec<String> {
+    /// Whether every value `value` holds is set in `main`'s `value`.
+    fn covered(value: &toml::Value, main: Option<&toml::Value>) -> bool {
+        match (value, main) {
+            (toml::Value::Table(table), Some(toml::Value::Table(main))) => table
+                .iter()
+                .all(|(key, value)| covered(value, main.get(key))),
+            (toml::Value::Table(_), _) => false,
+            (_, main) => main.is_some(),
+        }
+    }
+    included
+        .iter()
+        .filter(|(_, value)| !matches!(value, toml::Value::Table(t) if t.is_empty()))
+        .filter(|(key, value)| covered(value, main.get(*key)))
+        .map(|(key, value)| match value {
+            toml::Value::Table(_) => format!("[{key}]"),
+            _ => format!("`{key}`"),
+        })
+        .collect()
+}
+
+/// `over` merged into `base`: tables key by key, anything else `over`'s.
+fn merge_tables(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => merge_tables(base, over),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
 impl Config {
     /// The config file pila reads without `--config`.
     pub fn default_path() -> Option<PathBuf> {
@@ -772,8 +911,9 @@ impl Config {
         explicit.map(Path::to_path_buf).or_else(Self::default_path)
     }
 
-    /// Read `path` and apply `PILA_*` overrides. A missing file means the
-    /// defaults; an unreadable or invalid one is an error.
+    /// Read `path`, the files its `include` names merged under it, and apply
+    /// `PILA_*` overrides. A missing file means the defaults; an unreadable
+    /// or invalid one is an error.
     pub fn read(path: Option<&Path>, default_mod: ModKey) -> Result<Self, String> {
         let text = match path {
             Some(path) => match std::fs::read_to_string(path) {
@@ -789,7 +929,32 @@ impl Config {
         if text.is_empty() {
             info!("no config file; using the defaults (see config.example.toml)");
         }
-        Self::parse(&text, &env_override, default_mod)
+        let merged = with_includes(&text, path)?;
+        let mut config = Self::from_file(merged.file, EXAMPLE, &env_override, default_mod)?;
+        config.includes = merged.paths;
+        config.warnings.extend(merged.warnings);
+        Ok(config)
+    }
+
+    /// The files the config at `path` includes, resolved, as far as `include`
+    /// can be read from it: what the reload watches, an invalid config's too
+    /// (fixing an included file then reloads).
+    pub fn include_paths(path: &Path) -> Vec<PathBuf> {
+        /// `include` alone, whatever else the file holds.
+        #[derive(Deserialize)]
+        struct IncludeOnly {
+            #[serde(default)]
+            include: Vec<String>,
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(file) = toml::from_str::<IncludeOnly>(&text) else {
+            return Vec::new();
+        };
+        let dir = config_dir(Some(path));
+        let names = file.include.iter();
+        names.map(|name| resolve_include(&dir, name)).collect()
     }
 
     /// `read` at startup: an invalid file is logged and ignored, since a typo
@@ -831,6 +996,17 @@ impl Config {
         default_mod: ModKey,
     ) -> Result<Self, String> {
         let file: ConfigFile = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+        Self::from_file(file, example, env, default_mod)
+    }
+
+    /// `parse_with` for a file already parsed (and merged with what it
+    /// includes: `with_includes`).
+    fn from_file(
+        file: ConfigFile,
+        example: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+        default_mod: ModKey,
+    ) -> Result<Self, String> {
         let example: ConfigFile = toml::from_str(example).map_err(|err| {
             format!(
                 "the built-in config.example.toml: {}",
@@ -1068,6 +1244,7 @@ impl Config {
             layer_rules: file.layer_rules,
             warnings,
             environment,
+            includes: Vec::new(),
         })
     }
 

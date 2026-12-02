@@ -14,6 +14,11 @@
   `[permissions] enforce = true` (its lock screen takes a picture as it locks). The cheatsheet
   shows its lock key. "Using Noctalia" in the manual covers screen-off, logout and what it doesn't
   do on Pila yet.
+- **Added:** `include` merges other files under the config, such as the `[colors]` a theming tool
+  writes: tables key by key, the config file's values winning. Saving an included file reloads
+  quietly (no "Config reloaded" notification, only problems are shown). A warning says when the
+  config file sets everything an included file sets in a table or key (as the generated
+  `config.toml`, which sets every default, does for `[colors]`).
 - **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
   that asked is still connected, even if it gives up its request: a shell that times out a
   screenshot after a second took the prompt away before it could be answered. The answer counts

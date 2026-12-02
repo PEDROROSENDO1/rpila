@@ -9,6 +9,12 @@
 //! lost. An invalid file is reported (log and a desktop notification) and
 //! the running config stays.
 //!
+//! The files the config includes are watched the same way, in their own
+//! directories (one written later, as a theme tool's first one, counts too),
+//! and followed after each reload as `include` changes
+//! (`ConfigWatch::watch_includes`). A reload that only they asked for doesn't
+//! say so, but for a problem: Noctalia rewrites its colors at each wallpaper.
+//!
 //! What applies live: bindings, Mod, terminal and launcher (read when used),
 //! the keyboard (keymap and repeat), `[input]` on connected devices, and
 //! `[[output]]` (mode, scale and position on a TTY; the nested output's
@@ -19,7 +25,7 @@ use std::{
     ffi::OsString,
     mem::MaybeUninit,
     os::{
-        fd::{AsFd, BorrowedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
     path::PathBuf,
@@ -80,30 +86,47 @@ impl Pila {
                 return;
             }
         };
+        // A second fd on the same inotify instance, for adding and removing
+        // watches outside the event source (`watch_includes`).
+        let own_fd = match fd.try_clone() {
+            Ok(own_fd) => own_fd,
+            Err(err) => {
+                warn!(?err, "can't watch the config file");
+                return;
+            }
+        };
         let mut watch = ConfigWatch {
+            fd: own_fd,
             path: path.clone(),
             file: file.to_owned(),
             dir_wd,
             target: None,
+            includes: Vec::new(),
         };
-        watch.follow_target(fd.as_fd());
+        watch.follow_target();
+        watch.watch_includes();
         let source = Generic::new(fd, Interest::READ, Mode::Level);
         let inserted = self.loop_handle.insert_source(source, move |_, fd, state| {
-            Ok(on_ready(
-                fd.as_fd(),
-                &mut watch,
-                state,
-                Pila::schedule_config_reload,
-            ))
+            let Some(mut watch) = state.config_watch.take() else {
+                return Ok(PostAction::Remove);
+            };
+            let post = on_ready(fd.as_fd(), &mut watch, state, Pila::schedule_config_reload);
+            state.config_watch = Some(watch);
+            Ok(post)
         });
         match inserted {
-            Ok(_) => info!(path = %path.display(), "watching the config for changes"),
+            Ok(_) => {
+                info!(path = %path.display(), "watching the config for changes");
+                self.config_watch = Some(watch);
+            }
             Err(err) => warn!(?err, "can't watch the config file"),
         }
     }
 
-    /// Reload once the file has settled.
-    fn schedule_config_reload(&mut self) {
+    /// Reload once the files have settled; `loud` if the config file itself
+    /// changed (or may have), not only what it includes.
+    fn schedule_config_reload(&mut self, loud: bool) {
+        self.config_reload_loud |= loud;
         if self.config_reload_pending {
             return;
         }
@@ -111,7 +134,8 @@ impl Pila {
         let timer = Timer::from_duration(SETTLE);
         let inserted = self.loop_handle.insert_source(timer, |_, _, state| {
             state.config_reload_pending = false;
-            state.reload_config();
+            let loud = std::mem::take(&mut state.config_reload_loud);
+            state.reload_config(loud);
             TimeoutAction::Drop
         });
         if let Err(err) = inserted {
@@ -120,16 +144,24 @@ impl Pila {
         }
     }
 
-    /// Read the config again and apply what changed.
-    pub fn reload_config(&mut self) {
+    /// Read the config again and apply what changed. Unless `loud`, only a
+    /// problem is told (a desktop notification).
+    pub fn reload_config(&mut self, loud: bool) {
         let path = self.config_path.clone();
-        match Config::read(path.as_deref(), self.config.default_mod) {
+        let read = Config::read(path.as_deref(), self.config.default_mod);
+        // The includes the file names now, whether it's valid or not.
+        if let Some(watch) = self.config_watch.as_mut() {
+            watch.watch_includes();
+        }
+        match read {
             Ok(config) => {
                 let warnings = config.warnings.join("\n");
                 self.apply_config(config);
                 info!("config reloaded");
                 if warnings.is_empty() {
-                    self.notify(tr("Config reloaded"), "");
+                    if loud {
+                        self.notify(tr("Config reloaded"), "");
+                    }
                 } else {
                     warn!(%warnings, "config warning");
                     self.notify_error(tr("Config reloaded with a warning"), &warnings);
@@ -333,9 +365,12 @@ impl Pila {
     }
 }
 
-/// What the watch on the config follows: the file in its directory and, for
-/// a symlink, the file it points to, in that one's directory.
-struct ConfigWatch {
+/// What the watch on the config follows: the file in its directory, for a
+/// symlink the file it points to, in that one's directory, and the files it
+/// includes, in theirs.
+pub(crate) struct ConfigWatch {
+    /// The inotify instance the event source reads.
+    fd: OwnedFd,
     path: PathBuf,
     /// The config's file name, in the directory watched as `dir_wd`.
     file: OsString,
@@ -343,6 +378,9 @@ struct ConfigWatch {
     /// A symlinked config's target: its directory, that one's watch and the
     /// target's file name.
     target: Option<(PathBuf, i32, OsString)>,
+    /// The included files: each one's directory's watch and its file name
+    /// (inotify gives a directory watched twice the same watch).
+    includes: Vec<(i32, OsString)>,
 }
 
 /// The changes that can touch the config: written, moved or linked in
@@ -359,7 +397,8 @@ impl ConfigWatch {
     /// (dotfiles managers keep it elsewhere, and point the link elsewhere
     /// again on each change: stow, home-manager), and stop watching the one
     /// it pointed to before.
-    fn follow_target(&mut self, fd: BorrowedFd<'_>) {
+    fn follow_target(&mut self) {
+        let fd = self.fd.as_fd();
         let is_link = self.path.is_symlink();
         let target = is_link
             .then(|| std::fs::canonicalize(&self.path).ok())
@@ -386,30 +425,63 @@ impl ConfigWatch {
                 }
             }
         });
+        self.target = new;
         if let Some((_, old_wd, _)) = old {
-            let still_used =
-                old_wd == self.dir_wd || new.as_ref().is_some_and(|(_, wd, _)| *wd == old_wd);
-            if !still_used {
-                let _ = inotify::remove_watch(fd, old_wd);
+            self.unwatch_unused(old_wd);
+        }
+    }
+
+    /// Watch the directories of the files the config includes now (as far as
+    /// it can be read: `Config::include_paths`), and stop watching those only
+    /// the ones it no longer includes were in.
+    pub(crate) fn watch_includes(&mut self) {
+        let fd = self.fd.as_fd();
+        let mut includes = Vec::new();
+        for path in Config::include_paths(&self.path) {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            match inotify::add_watch(fd, dir, watch_flags()) {
+                Ok(wd) => includes.push((wd, name.to_owned())),
+                Err(err) => {
+                    info!(dir = %dir.display(), ?err, "not watching an included config file");
+                }
             }
         }
-        self.target = new;
+        let old = std::mem::replace(&mut self.includes, includes);
+        for (wd, _) in old {
+            self.unwatch_unused(wd);
+        }
+    }
+
+    /// Stop watching `wd` if nothing followed is in that directory now.
+    fn unwatch_unused(&self, wd: i32) {
+        let used = wd == self.dir_wd
+            || self
+                .target
+                .as_ref()
+                .is_some_and(|(_, target, _)| *target == wd)
+            || self.includes.iter().any(|(include, _)| *include == wd);
+        if !used {
+            let _ = inotify::remove_watch(self.fd.as_fd(), wd);
+        }
     }
 }
 
 /// Read the inotify events waiting on `fd` and schedule a reload with
-/// `reload` if one touches the config. A read that fails for good (not a
-/// wait or an interruption) would wake the loop again and again, the fd
-/// staying readable: the watch stops then, said once.
+/// `reload` if one touches the config or what it includes (`true` if the
+/// config file itself). A read that fails for good (not a wait or an
+/// interruption) would wake the loop again and again, the fd staying
+/// readable: the watch stops then, said once.
 fn on_ready<D>(
     fd: BorrowedFd<'_>,
     watch: &mut ConfigWatch,
     data: &mut D,
-    reload: impl FnOnce(&mut D),
+    reload: impl FnOnce(&mut D, bool),
 ) -> PostAction {
     let events = read_events(fd, watch);
-    if events.changed {
-        reload(data);
+    if events.changed || events.included {
+        reload(data, events.changed);
     }
     match events.failed {
         Some(err) => {
@@ -427,6 +499,8 @@ fn on_ready<D>(
 struct Events {
     /// One touched the config (or some were lost: it may have).
     changed: bool,
+    /// One touched a file the config includes.
+    included: bool,
     /// The read failed for good.
     failed: Option<Errno>,
 }
@@ -437,6 +511,7 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
     let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
     let mut reader = inotify::Reader::new(fd, &mut buf);
     let mut changed = false;
+    let mut included = false;
     let mut link_changed = false;
     let mut failed = None;
     loop {
@@ -462,6 +537,12 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
                     .is_some_and(|(_, wd, target)| event.wd() == *wd && name == target.as_bytes())
                 {
                     changed = true;
+                } else if watch
+                    .includes
+                    .iter()
+                    .any(|(wd, include)| event.wd() == *wd && name == include.as_bytes())
+                {
+                    included = true;
                 }
             }
             Err(Errno::WOULDBLOCK | Errno::INTR) => break,
@@ -472,9 +553,13 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
         }
     }
     if link_changed && failed.is_none() {
-        watch.follow_target(fd);
+        watch.follow_target();
     }
-    Events { changed, failed }
+    Events {
+        changed,
+        included,
+        failed,
+    }
 }
 
 #[cfg(test)]
@@ -499,10 +584,12 @@ mod tests {
         drop(theirs);
         let mut event_loop: EventLoop<(usize, usize)> = EventLoop::try_new().unwrap();
         let mut watch = ConfigWatch {
+            fd: std::os::fd::OwnedFd::from(ours.try_clone().unwrap()),
             path: "/nonexistent/config.toml".into(),
             file: "config.toml".into(),
             dir_wd: 1,
             target: None,
+            includes: Vec::new(),
         };
         let source = Generic::new(
             std::os::fd::OwnedFd::from(ours),
@@ -513,7 +600,7 @@ mod tests {
             .handle()
             .insert_source(source, move |_, fd, (calls, reloads)| {
                 *calls += 1;
-                Ok(on_ready(fd.as_fd(), &mut watch, reloads, |r| *r += 1))
+                Ok(on_ready(fd.as_fd(), &mut watch, reloads, |r, _| *r += 1))
             })
             .unwrap();
         let mut counts = (0, 0);
