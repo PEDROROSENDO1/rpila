@@ -344,14 +344,17 @@ impl Pila {
         }
         let app_key = self.app_shortcuts.sessions[index].app.clone();
         // The file may have been written by anything: a key no app could be
-        // given isn't remembered, and the app is asked again.
-        let remembered: Option<HashMap<String, String>> = (!app_key.is_empty())
+        // given isn't remembered, and the app is asked again. Each id's
+        // keys, read once (`None`: left unset).
+        let remembered: Option<HashMap<String, Option<KeyCombo>>> = (!app_key.is_empty())
             .then(|| self.app_shortcuts.store.as_ref()?.get(&app_key))
             .flatten()
             .map(|r| {
                 r.iter()
-                    .filter(|(_, text)| text.is_empty() || remembered_keys(text).is_some())
-                    .map(|(id, text)| (id.clone(), text.clone()))
+                    .filter_map(|(id, text)| {
+                        let keys = remembered_keys(text);
+                        (text.is_empty() || keys.is_some()).then(|| (id.clone(), keys))
+                    })
                     .collect()
             });
         let remembered = remembered.as_ref();
@@ -359,7 +362,7 @@ impl Pila {
             .iter()
             .map(|asked| {
                 let keys = match remembered.and_then(|r| r.get(&asked.id)) {
-                    Some(text) => remembered_keys(text),
+                    Some(keys) => *keys,
                     None => asked
                         .preferred
                         .as_deref()
