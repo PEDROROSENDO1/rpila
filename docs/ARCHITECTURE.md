@@ -1140,6 +1140,10 @@ Key flows and invariants:
   unfocused, no animation) and `always-on-top`/`all-workspaces` (`stacking.rs`) in
   `place_new_window`; live, like `animations`: `title-bar =
   false` (`decoration::bar_hidden`: no bar drawn nor laid out, the window stays SSD),
+  `title-bar = true` (`decoration::bar_forced`: an xdg toplevel is SSD whatever it asked;
+  one with a decoration object is told server-side and goes back to the mode it asked for
+  when the rule goes, `Pila::apply_title_bar_rule`; one without draws its own decorations
+  under Pila's bar),
   `corner-radius` (over the global one, in `scene_window`) and `opacity`
   (`SceneWindow::alpha`, passed to every element of the window, title bar and flash
   included; Smithay's elements drop their opaque regions below 1), `blur`,
@@ -1845,8 +1849,9 @@ Key flows and invariants:
   none beside a shorter output.
 - **Decorations** (`decoration.rs`): Pila prefers server-side and honors client requests
   (`handlers/xdg_shell.rs`); clients that don't bind xdg-decoration (GTK, weston) draw
-  their own. A decorated window's `Space` location is still its geometry origin; the title
-  bar (`TITLE_BAR_HEIGHT`) sits above it and an invisible resize border surrounds both.
+  their own, and get Pila's bar too only by a `title-bar = true` rule. A decorated window's
+  `Space` location is still its geometry origin; the title bar (`TITLE_BAR_HEIGHT`) sits
+  above it and an invisible resize border surrounds both.
   Hit testing goes through `Pila::under` (`scene.rs`), which for a window returns a `Hit` (client
   surface or `Decoration`) front to back; `surface_under` (pointer focus) ignores
   decorations. Layout (placement, maximize) uses the *pending* decoration mode via

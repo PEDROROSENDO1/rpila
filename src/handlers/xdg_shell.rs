@@ -290,8 +290,10 @@ impl XdgShellHandler for Pila {
 // zxdg_decoration_manager_v1
 //
 // pila draws title bars (see `decoration.rs`), so it prefers server-side
-// decorations but honors a client that asks to draw its own. Clients that
-// never bind xdg-decoration (e.g. GTK) always draw their own.
+// decorations but honors a client that asks to draw its own, unless a rule
+// puts pila's title bar on it (`title-bar = true`). Clients that never bind
+// xdg-decoration (e.g. GTK) draw their own, and get pila's above it only by
+// that rule.
 
 impl XdgDecorationHandler for Pila {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
@@ -300,10 +302,20 @@ impl XdgDecorationHandler for Pila {
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_requested_mode(&toplevel, Some(mode));
+        let forced = self
+            .window_for_surface(toplevel.wl_surface())
+            .is_some_and(|window| crate::decoration::bar_forced(&window));
+        let mode = if forced {
+            DecorationMode::ServerSide
+        } else {
+            mode
+        };
         set_decoration_mode(&toplevel, mode);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        set_requested_mode(&toplevel, None);
         set_decoration_mode(&toplevel, DecorationMode::ServerSide);
     }
 
@@ -339,6 +351,51 @@ fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
     // The protocol requires a configure in response, even if the mode is unchanged.
     if toplevel.is_initial_configure_sent() {
         toplevel.send_configure();
+    }
+}
+
+/// The mode a client last asked for (`request_mode`; None once it unsets it),
+/// to go back to when a rule that overrode it (`title-bar = true`) goes.
+struct RequestedDecoration(std::sync::Mutex<Option<DecorationMode>>);
+
+fn set_requested_mode(toplevel: &ToplevelSurface, mode: Option<DecorationMode>) {
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        *states
+            .data_map
+            .get_or_insert_threadsafe(|| RequestedDecoration(std::sync::Mutex::new(None)))
+            .0
+            .locked() = mode;
+    });
+}
+
+impl Pila {
+    /// Tell a window that binds xdg-decoration the mode its rules want: a
+    /// rule's title bar (`title-bar = true`) is server-side whatever it asked
+    /// for; without one, what it asked for (server-side if nothing). Before
+    /// its initial configure (`apply_initial_rules`: a request comes before
+    /// its rules are known) and when its rules change.
+    pub(crate) fn apply_title_bar_rule(&mut self, window: &Window) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        // None: no decoration object, the rule acts on pila's side alone.
+        let Some(current) = toplevel.with_pending_state(|state| state.decoration_mode) else {
+            return;
+        };
+        let wanted = if crate::decoration::bar_forced(window) {
+            DecorationMode::ServerSide
+        } else {
+            smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<RequestedDecoration>()
+                    .and_then(|requested| *requested.0.locked())
+            })
+            .unwrap_or(DecorationMode::ServerSide)
+        };
+        if current != wanted {
+            set_decoration_mode(toplevel, wanted);
+        }
     }
 }
 

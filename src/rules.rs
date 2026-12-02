@@ -400,6 +400,7 @@ impl Pila {
     /// is handled when it's mapped, `place_new_window`.)
     pub fn apply_initial_rules(&mut self, window: &Window) {
         let props = self.resolve_window_rules(window);
+        self.apply_title_bar_rule(window);
         let app_id = crate::foreign_toplevel::app_id(window);
         if let (Some((w, h)), Some(toplevel)) = (props.size, window.toplevel()) {
             debug!(target: "pila::rules", app_id, w, h, "initial size");
@@ -500,6 +501,7 @@ impl Pila {
             return;
         }
         if before.is_some_and(|before| before.title_bar != after.title_bar) {
+            self.apply_title_bar_rule(window);
             // A title bar shown or hidden changes where filled windows go.
             self.refit_to_usable_area();
         }
@@ -518,6 +520,7 @@ impl Pila {
             .collect();
         for window in &windows {
             self.resolve_window_rules(window);
+            self.apply_title_bar_rule(window);
         }
         let layers: Vec<LayerSurface> = self
             .space

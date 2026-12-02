@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::client::Decorations;
+use common::client::{states, Decorations};
 use common::*;
 use wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
 use wayland_protocols_wlr::output_power_management::v1::client::{
@@ -84,6 +84,108 @@ fn title_bar_false_draws_no_bar_on_a_server_side_window() {
     assert_eq!(rect(&w["geometry"]), (440, 250, 400, 300));
     client.wait("decoration mode", |s| s.windows[a.0].server_side.is_some());
     assert_eq!(client.with_window(a, |w| w.server_side), Some(true));
+}
+
+/// `title-bar = true` on a window that draws its own decorations and never
+/// binds xdg-decoration (as some shells' settings windows): Pila's title bar,
+/// its buttons and its border, to maximize and resize it with the mouse.
+#[test]
+fn title_bar_true_decorates_a_window_that_draws_its_own() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"own\"\ntitle-bar = true\n");
+    let client = pila.client();
+    let a = client
+        .window("own")
+        .size(400, 300)
+        .decorations(Decorations::Client)
+        .create();
+    let w = pila.wait_window("own");
+    assert_eq!(w["ssd"], true);
+    assert_eq!(w["title_bar"], true);
+    // Centered with room for its bar.
+    let (x, y, w, h) = rect(&w["geometry"]);
+    assert_eq!((x, y, w, h), (440, 264, 400, 300));
+    pila.settle();
+    client.roundtrip();
+    // Its left border resizes it.
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.wait("a resize cursor", |s| s["pointer"]["cursor"] == "w-resize");
+    pila.press("left");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(-50.0, 0.0);
+    client.wait_configure(a, "wider", |c| c.size == (450, 300));
+    pila.release("left");
+    pila.wait("resized leftwards", |s| {
+        rect(&window_in(s, "own").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+    });
+    // Its maximize button maximizes it below the bar.
+    pila.click_at((x - 50 + w + 50 - 36 - 18) as f64, (y - BAR / 2) as f64);
+    client.wait_configure(a, "maximized", |c| {
+        c.has(states::MAXIMIZED) && c.size == (1280, 800 - BAR as i32)
+    });
+    pila.wait("maximized below the bar", |s| {
+        rect(&window_in(s, "own").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+    });
+}
+
+/// `title-bar = true` on a window that asks for client-side decorations: Pila
+/// answers server-side, so the client draws none of its own under the bar.
+#[test]
+fn title_bar_true_overrides_a_request_for_client_side() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"ask\"\ntitle-bar = true\n");
+    let client = pila.client();
+    let a = client
+        .window("ask")
+        .size(400, 300)
+        .decorations(Decorations::AskClient)
+        .create();
+    let w = pila.wait_window("ask");
+    assert_eq!(w["title_bar"], true);
+    client.wait("decoration mode", |s| s.windows[a.0].server_side.is_some());
+    assert_eq!(client.with_window(a, |w| w.server_side), Some(true));
+}
+
+/// `title-bar = true` added by a reload decorates a window already open that
+/// draws its own, and taken away leaves it as it was.
+#[test]
+fn title_bar_true_by_reload_comes_and_goes() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client
+        .window("own")
+        .size(400, 300)
+        .decorations(Decorations::Client)
+        .create();
+    let w = pila.wait_window("own");
+    assert_eq!(w["title_bar"], false);
+    pila.write_config("[[window-rule]]\napp-id = \"own\"\ntitle-bar = true\n");
+    pila.wait("Pila's title bar", |s| {
+        window_in(s, "own").is_some_and(|w| w["title_bar"] == true && w["ssd"] == true)
+    });
+    pila.write_config("");
+    pila.wait("its own again", |s| {
+        window_in(s, "own").is_some_and(|w| w["title_bar"] == false && w["ssd"] == false)
+    });
+}
+
+/// A window that asked for client-side decorations gets them back when the
+/// rule that put Pila's title bar on it goes.
+#[test]
+fn title_bar_true_gone_gives_back_client_side() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"ask\"\ntitle-bar = true\n");
+    let client = pila.client();
+    let a = client
+        .window("ask")
+        .decorations(Decorations::AskClient)
+        .create();
+    pila.wait_window("ask");
+    client.wait("server side", |s| s.windows[a.0].server_side == Some(true));
+    pila.write_config("");
+    client.wait("client side again", |s| {
+        s.windows[a.0].server_side == Some(false)
+    });
+    pila.wait("no title bar", |s| {
+        window_in(s, "ask").is_some_and(|w| w["title_bar"] == false && w["ssd"] == false)
+    });
 }
 
 #[test]

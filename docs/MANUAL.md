@@ -1150,6 +1150,10 @@ pila msg idle-inhibitors                  # list apps currently keeping the scre
 pila msg --json subscribe                 # stream every change: windows, workspaces, outputs, ...
 ```
 
+`title-bar = false` hides Pila's title bar; `title-bar = true` puts it on a window that draws its
+own decorations, for an app whose window can't be resized or maximized with the mouse otherwise
+(its own header then sits below Pila's bar).
+
 Always pass `--json` in scripts; plain-text formatting is for human reading and may change. Bars and
 daemons should use `subscribe` instead of polling. Full socket and schema details are in
 [IPC.md](https://github.com/igalmarino/pila/blob/main/docs/IPC.md).

@@ -83,9 +83,10 @@ pub fn is_ssd(window: &Window) -> bool {
     if let Some(x11) = window.x11_surface() {
         return !x11.is_decorated() && !x11.is_override_redirect();
     }
-    window.toplevel().is_some_and(|t| {
-        t.with_pending_state(|state| state.decoration_mode == Some(DecorationMode::ServerSide))
-    })
+    bar_forced(window)
+        || window.toplevel().is_some_and(|t| {
+            t.with_pending_state(|state| state.decoration_mode == Some(DecorationMode::ServerSide))
+        })
 }
 
 /// Whether a window rule hides pila's title bar (`title-bar = false`): the
@@ -94,8 +95,17 @@ fn bar_hidden(window: &Window) -> bool {
     crate::rules::with_window_props(window, |props| props.title_bar == Some(false))
 }
 
-/// Whether a title bar is drawn: the client acked server-side decorations,
-/// isn't fullscreen and no rule hides it.
+/// Whether a window rule puts pila's title bar on a Wayland window
+/// (`title-bar = true`) whatever it asked for: one that binds xdg-decoration
+/// is told server-side (`Pila::apply_title_bar_rule`), one that doesn't
+/// draws its own and gets pila's above it.
+pub fn bar_forced(window: &Window) -> bool {
+    window.toplevel().is_some()
+        && crate::rules::with_window_props(window, |props| props.title_bar == Some(true))
+}
+
+/// Whether a title bar is drawn: the client acked server-side decorations (or
+/// a rule puts one on it), isn't fullscreen and no rule hides it.
 pub fn has_title_bar(window: &Window) -> bool {
     if bar_hidden(window) {
         return false;
@@ -103,10 +113,11 @@ pub fn has_title_bar(window: &Window) -> bool {
     if let Some(x11) = window.x11_surface() {
         return is_ssd(window) && !x11.is_fullscreen();
     }
+    let forced = bar_forced(window);
     window.toplevel().is_some_and(|t| {
         t.with_committed_state(|state| {
             state.is_some_and(|state| {
-                state.decoration_mode == Some(DecorationMode::ServerSide)
+                (forced || state.decoration_mode == Some(DecorationMode::ServerSide))
                     && !state.states.contains(xdg_toplevel::State::Fullscreen)
             })
         })

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Added:** `title-bar = true` in a `[[window-rule]]` puts Pila's title bar, with its buttons and
+  resize border, on a window that draws its own decorations, for an app whose window can't
+  otherwise be resized or maximized with the mouse. An app that asked to draw its own is told
+  Pila draws them, and gets its own back when the rule goes.
 - **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
   that asked is still connected, even if it gives up its request: a shell that times out a
   screenshot after a second took the prompt away before it could be answered. The answer counts
