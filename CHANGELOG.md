@@ -11,6 +11,8 @@
   picker popped up could share the screen.
 - **Fixed:** A saved config that denies both the program a capture prompt asks about and one
   waiting its turn no longer brings up the second prompt, whose Allow let that program capture.
+- **Fixed:** A cursor theme or size changed by a config reload is drawn as soon as it's read:
+  until the pointer moved or something redrew, the built-in arrow stayed.
 - **Fixed:** An app's global shortcuts are bounded: descriptions are cut to 200 characters, and
   more than 64 shortcuts at once, or an id longer than 256 bytes, are refused. An app could make
   the shortcuts panel copy megabytes of text on every frame.

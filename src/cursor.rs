@@ -198,8 +198,14 @@ impl MagnifiedCursor {
 
 impl CursorTheme {
     /// The theme `config` names, else `XCURSOR_THEME`'s, at the size it
-    /// sets, else `XCURSOR_SIZE`'s; read on a thread of its own.
-    pub fn load(config: &crate::config::CursorConfig) -> Self {
+    /// sets, else `XCURSOR_SIZE`'s; read on a thread of its own, which
+    /// pings `loaded_ping` when it's done (`Pila::cursor_loaded`, which
+    /// redraws the pointer's outputs: until then the built-in arrow is
+    /// drawn).
+    pub fn load(
+        config: &crate::config::CursorConfig,
+        loaded_ping: smithay::reexports::calloop::ping::Ping,
+    ) -> Self {
         let name = config
             .theme
             .clone()
@@ -220,6 +226,7 @@ impl CursorTheme {
                 let start = std::time::Instant::now();
                 let _ = result.set(read_theme(&theme, size));
                 debug!(elapsed = ?start.elapsed(), theme, "cursor theme loaded");
+                loaded_ping.ping();
             });
         if let Err(err) = spawned {
             warn!(?err, "can't load the cursor theme; using a built-in arrow");

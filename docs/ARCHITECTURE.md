@@ -293,7 +293,8 @@ Key flows and invariants:
   changes them loads a new `CursorTheme` and exports them again (`apply_config`). A thread reads the xcursor theme at
   startup, every shape at every nominal size up to `LARGEST_IMAGE` times the size, and
   until then the built-in arrow stands in (one buffer, kept: a new one each frame would be
-  damage), so no frame reads a file. `get` picks the image for a buffer scale, `get_magnified`
+  damage), so no frame reads a file; when it's done it pings `Pila::cursor_loaded`, which redraws
+  the pointer's outputs (a reload's own redraw comes before the theme is read). `get` picks the image for a buffer scale, `get_magnified`
   the smallest at least as large as a magnified cursor shows.
 - **Shake to find** (`shake_cursor.rs`, `[cursor]`): every pointer motion that moves Pila's
   pointer (`Pila::pointer_motion`, not a locked pointer nor a warp) goes to `ShakeDetector`,

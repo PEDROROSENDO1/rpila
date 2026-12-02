@@ -214,7 +214,8 @@ impl Pila {
         let cursor_changed = (&old.cursor.theme, old.cursor.size)
             != (&self.config.cursor.theme, self.config.cursor.size);
         if cursor_changed {
-            self.cursor_theme = crate::cursor::CursorTheme::load(&self.config.cursor);
+            self.cursor_theme =
+                crate::cursor::CursorTheme::load(&self.config.cursor, self.cursor_loaded.clone());
         }
         // What Pila starts from now on gets it (`session_env`); on bare
         // metal, the bus and systemd too.

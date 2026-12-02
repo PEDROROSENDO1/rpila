@@ -75,6 +75,9 @@ pub struct Pila {
     /// one inserted outside an event source (e.g. from `after_frames`)
     /// would otherwise wait for the next unrelated event (`queue_redraw`).
     pub wake: smithay::reexports::calloop::ping::Ping,
+    /// Pinged by the thread reading the cursor theme when it's done
+    /// (`CursorTheme::load`): the pointer's outputs are redrawn with it.
+    pub cursor_loaded: smithay::reexports::calloop::ping::Ping,
     pub config: Config,
 
     /// Xwayland and its window manager (`xwayland.rs`).
@@ -418,6 +421,23 @@ impl Pila {
         loop_handle
             .insert_source(wake_source, |_, _, _| {})
             .expect("failed to insert the wake source");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
+        let (cursor_loaded, cursor_loaded_source) =
+            smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
+        loop_handle
+            .insert_source(cursor_loaded_source, |_, _, state: &mut Pila| {
+                // The arrow drawn meanwhile becomes the theme's cursor.
+                let at = state.pointer_location();
+                state.queue_redraw_pointer(at, at, crate::redraw::Content::Sure);
+            })
+            .expect("failed to insert the cursor theme's source");
         let globals = protocols::init_globals(&dh, &loop_handle, &primary_selection_state);
         crate::capture::init_globals(&dh);
         crate::screencopy::init_global(&dh);
@@ -472,7 +492,7 @@ impl Pila {
         seat.add_pointer();
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
-        let cursor_theme = crate::cursor::CursorTheme::load(&config.cursor);
+        let cursor_theme = crate::cursor::CursorTheme::load(&config.cursor, cursor_loaded.clone());
         let loop_signal = event_loop.get_signal();
 
         Self {
@@ -484,6 +504,7 @@ impl Pila {
             loop_signal,
             loop_handle,
             wake,
+            cursor_loaded,
             config,
             protocols: Protocols {
                 compositor: compositor_state,
