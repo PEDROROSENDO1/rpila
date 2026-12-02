@@ -237,7 +237,8 @@ verified by running `scripts/check` on real hardware.
 Version 0.6.1 introduced late rendering: drawing each frame as close to the monitor refresh as
 safely possible rather than right after the previous vblank, so recent client commits still make
 that refresh. On my laptop, redraw-to-scanout latency dropped from 25.8 ms to 21.3 ms on the
-internal screen and from 28.5 ms to 21.7 ms on the external monitor. Getting there took about
+internal screen and from 28.5 ms to 21.7 ms on the external monitor; on 0.10.1 (2026-12-01, laptop
+screen, on AC power) it was 22.8 ms against 27.5 ms without it. Getting there took about
 fifteen TTY runs of `scripts/check`, half of which failed, and what shipped was not the first
 version that passed:
 

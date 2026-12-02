@@ -145,7 +145,8 @@ Pila doesn't redraw.
   output for two seconds. On the development laptop, when it came in 0.6.1, it cut redraw-to-vblank
   latency from 25.8 ms to 21.3 ms on the internal panel and from 28.5 ms to 21.7 ms on the external
   monitor with zero dropped refreshes (both plugged in with two monitors and on battery with one).
-  Disable with `render-late = false`.
+  On 0.10.1 (2026-12-01, laptop screen, on AC power) it's 22.8 ms with it against 27.5 ms
+  without. Disable with `render-late = false`.
 - **Measured continuously:** `RUST_LOG=pila::frames=debug` logs per-output stats every 5 seconds:
   frame count, mean and worst CPU time, kernel-timestamped GPU time (via native fences without
   blocking), missed refreshes, idle redraws, and direct-scanout counts. On bare metal, missed
