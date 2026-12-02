@@ -117,6 +117,27 @@ fn ask(path: &std::path::Path, request: &Value) -> Result<(String, BufReader<Uni
     Ok((line, reader))
 }
 
+/// Send `request` to the session's pila and read its answer: the line as
+/// pila wrote it, parsed, and the connection (for a subscription's events).
+/// What went wrong is said on stderr, and its exit code is the error.
+fn answered(request: &Value) -> Result<(String, Value, BufReader<UnixStream>), i32> {
+    let (line, reader) = socket_path()
+        .and_then(|path| ask(&path, request))
+        .map_err(|err| {
+            eprintln!("pila msg: {err}");
+            EXIT_NO_PILA
+        })?;
+    let answer: Value = serde_json::from_str(&line).map_err(|err| {
+        eprintln!("pila msg: a bad answer from pila: {err}");
+        EXIT_NO_PILA
+    })?;
+    if answer["ok"] != true {
+        eprintln!("pila msg: {}", plain(&answer["error"]));
+        return Err(EXIT_REFUSED);
+    }
+    Ok((line, answer, reader))
+}
+
 /// A line of JSON from pila, safe to print on a terminal: JSON escapes the
 /// controls below U+0020 only, and DEL and the C1 controls (U+0080 to
 /// U+009F, CSI among them) would reach it as they are. They can only be in
@@ -441,24 +462,10 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
-    let (line, reader) = match socket_path().and_then(|path| ask(&path, &request)) {
-        Ok(answer) => answer,
-        Err(err) => {
-            eprintln!("pila msg: {err}");
-            return EXIT_NO_PILA;
-        }
+    let (line, answer, reader) = match answered(&request) {
+        Ok(answered) => answered,
+        Err(code) => return code,
     };
-    let answer: Value = match serde_json::from_str(&line) {
-        Ok(answer) => answer,
-        Err(err) => {
-            eprintln!("pila msg: a bad answer from pila: {err}");
-            return EXIT_NO_PILA;
-        }
-    };
-    if answer["ok"] != true {
-        eprintln!("pila msg: {}", plain(&answer["error"]));
-        return EXIT_REFUSED;
-    }
     if request["request"] == "subscribe" {
         return follow(reader, json_output);
     }
@@ -486,18 +493,10 @@ fn waybar(args: &[String]) -> i32 {
         return EXIT_USAGE;
     }
     let request = json!({ "request": "subscribe", "events": ["captures"] });
-    let (line, reader) = match socket_path().and_then(|path| ask(&path, &request)) {
-        Ok(answer) => answer,
-        Err(err) => {
-            eprintln!("pila msg: {err}");
-            return EXIT_NO_PILA;
-        }
+    let reader = match answered(&request) {
+        Ok((_, _, reader)) => reader,
+        Err(code) => return code,
     };
-    let answer: Value = serde_json::from_str(&line).unwrap_or_default();
-    if answer["ok"] != true {
-        eprintln!("pila msg: {}", plain(&answer["error"]));
-        return EXIT_REFUSED;
-    }
     each_event(reader, |line| {
         let event: Value = serde_json::from_str(line).unwrap_or_default();
         if event["event"] != "captures" {
