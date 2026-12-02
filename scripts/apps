@@ -50,20 +50,35 @@ widget factory (if installed):
     staying open; Escape closes it;
   - the pointer pushed into the top-left corner opens it, and again closes it.
 
+And Noctalia as the desktop shell (noctalia, skipped where it isn't
+installed), on two outputs, with resources/noctalia.toml and
+`[permissions] enforce = true`:
+
+  - its bar and wallpaper on every output; Pila's layer animation off for its
+    surfaces (the preset's layer rule);
+  - Super+d opens its launcher with the keyboard, Escape gives it back;
+    Super+s opens its control center;
+  - Super+comma opens its settings window with Pila's title bar (the preset's
+    window rule), whose maximize button maximizes it;
+  - a notification shows (notify-send, if installed); its clipboard-copy
+    reaches the clipboard; its workspace-switch moves Pila's workspace;
+  - Super+Ctrl+s saves a screenshot, and Super+l locks the session, neither
+    with a capture prompt (the preset's allow rule).
+
 Then it judges Pila's log (no panic, no client disconnected for a protocol
 error) and prints PASS/FAIL per check; exits 1 if any failed.
 
   scripts/apps                       every app that's installed
   scripts/apps gtk4 foot ...         some of them (gtk4, foot, kitty,
                                      weston-terminal, xterm, switcher, overview,
-                                     fcitx5-foot, fcitx5-gtk4)
+                                     fcitx5-foot, fcitx5-gtk4, noctalia)
 
 Results go to pila-apps/<app>/: Pila's log (pila.log), the app's
 (app.log) and a screenshot at the end (grim, if installed). Uses
 target/release/pila, or PILA_BIN. Needs python3 and dbus-run-session
 (package dbus); xterm needs Xwayland; fcitx5-gtk4 reads the text back with
-wl-paste (package wl-clipboard); switcher and overview need foot. Standard
-library only.
+wl-paste (package wl-clipboard), and noctalia too; switcher and overview
+need foot. Standard library only.
 """
 
 import json
@@ -97,6 +112,11 @@ IME_APPS = {
 # The switcher's tiles' size, the spacing between them and the padding
 # around them all (`src/switcher_view.rs`).
 SWITCHER_TILE, SWITCHER_SPACING, SWITCHER_PADDING = (200, 157), 4, 12
+
+# Noctalia's settings window.
+NOCTALIA_SETTINGS = "dev.noctalia.Noctalia"
+# Runs on more than one output.
+OUTPUTS = {"noctalia": "eDP-1:1920x1080@60,DP-1:1920x1080@60"}
 # fcitx5's settings for the run: Rime as the input method, on from the start,
 # with the one schema the run types in (deploying every schema takes minutes).
 FCITX5_PROFILE = """[Groups/0]
@@ -526,11 +546,164 @@ class Workload:
                    opened is not None and closed is not None)
         return self.finish()
 
+    # --- Noctalia, with the preset ---
+
+    def noctalia(self, *args, timeout=15):
+        """`noctalia msg ...`, its answer kept in steps.log: whether it worked."""
+        try:
+            done = subprocess.run(["noctalia", "msg", *args], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.log.write(f"$ noctalia msg {' '.join(args)}\n(no answer within {timeout} s)\n")
+            return False
+        self.log.write(f"$ noctalia msg {' '.join(args)}\n{done.stdout}{done.stderr}(exit {done.returncode})\n")
+        return done.returncode == 0
+
+    def layers(self, state, prefix):
+        return [layer for layer in state["layers"] if layer["namespace"].startswith(prefix)]
+
+    def noctalia_window(self, state):
+        return next((w for w in state["windows"] if w["app_id"] == NOCTALIA_SETTINGS and w["mapped"]), None)
+
+    def no_prompt(self, label):
+        """No capture prompt comes up within 2 s: the preset's allow rule."""
+        prompt = self.wait(lambda s: s["capture_permission"]["shown"] is not None, 2)
+        self.check(f"{label}, with no capture prompt", prompt is None,
+                   f"a prompt for {prompt and prompt['capture_permission']['shown']['executable']}")
+
+    def run_noctalia(self):
+        """Noctalia with resources/noctalia.toml (module docs)."""
+        self.mark(f"{self.app} begin")
+        home = os.environ["HOME"]
+        self.move(960, 540)
+        shell = subprocess.Popen(["noctalia"], stdout=open(os.path.join(self.out, "noctalia.log"), "w"),
+                                 stderr=subprocess.STDOUT)
+        end = time.monotonic() + 30
+        while not self.noctalia("status", timeout=5) and time.monotonic() < end and shell.poll() is None:
+            time.sleep(0.5)
+        if not self.check("Noctalia starts and answers on its socket", self.noctalia("status"),
+                          "no answer within 30 s; see noctalia.log"):
+            return self.finish()
+        outputs = {o["name"] for o in self.state()["outputs"]}
+        for prefix, what in [("noctalia-bar", "its bar"), ("noctalia-wallpaper", "its wallpaper")]:
+            state = self.wait(lambda s: {layer["output"] for layer in self.layers(s, prefix)} == outputs, 10)
+            self.check(f"{what} is on every output", state is not None,
+                       f"on {sorted({layer['output'] for layer in self.layers(self.state(), prefix)})}")
+        time.sleep(1.0)
+        self.shot("start")
+
+        # The launcher, through Pila's binding: it has the keyboard, Escape
+        # gives it back.
+        self.ctl(cmd="combo", keys="Super+d")
+        state = self.wait(lambda s: (s["keyboard_focus_layer"] or "").startswith("noctalia"), 5)
+        if self.check("Super+d opens Noctalia's launcher, with the keyboard", state is not None,
+                      f"keyboard on {self.state()['keyboard_focus_layer']}"):
+            time.sleep(0.5)
+            self.shot("launcher")
+            self.tap("Escape")
+            state = self.wait(lambda s: s["keyboard_focus_layer"] is None, 5)
+            self.check("Escape closes it and gives the keyboard back", state is not None,
+                       f"keyboard on {self.state()['keyboard_focus_layer']}")
+
+        self.ctl(cmd="combo", keys="Super+s")
+        state = self.wait(lambda s: any(layer["namespace"] in ("noctalia-panel", "noctalia-attached-panel")
+                                        for layer in s["layers"]), 5)
+        self.check("Super+s opens its control center", state is not None)
+        time.sleep(0.5)
+        self.shot("control-center")
+        self.ctl(cmd="combo", keys="Super+s")
+        time.sleep(1.0)
+
+        # Its settings window, with Pila's title bar: its maximize button
+        # maximizes it.
+        self.ctl(cmd="combo", keys="Super+comma")
+        state = self.wait(lambda s: self.noctalia_window(s) is not None
+                          and self.noctalia_window(s)["geometry"]["w"] > 0, 10)
+        if self.check("Super+comma opens its settings window", state is not None, "none within 10 s"):
+            time.sleep(1.0)
+            window = self.noctalia_window(self.state())
+            self.check("the settings window has Pila's title bar (the preset's rule)", window["title_bar"],
+                       f"{window}")
+            g = window["geometry"]
+            self.move(g["x"] + g["w"] - 54, g["y"] - BAR // 2)
+            time.sleep(0.2)
+            self.ctl(cmd="button", button="left", state="click")
+            state = self.wait(lambda s: self.noctalia_window(s)["maximized"], 3)
+            now = self.state()
+            self.check("its maximize button maximizes it, no grab left",
+                       state is not None and not now["pointer"]["grabbed"],
+                       f"{self.noctalia_window(now)}, grab {now['pointer']['grab']}")
+            self.shot("settings")
+            self.ctl(cmd="combo", keys="Super+comma")
+            self.wait(lambda s: self.noctalia_window(s) is None, 5)
+        self.move(960, 540)
+
+        if shutil.which("notify-send"):
+            subprocess.run(["notify-send", "Pila", "a notification"], check=False, timeout=10)
+            state = self.wait(lambda s: self.layers(s, "noctalia-notification"), 5)
+            self.check("a notification shows (Noctalia serves notifications)", state is not None)
+            time.sleep(0.5)
+            self.shot("notification")
+
+        # Its clipboard history reads Pila's clipboard (ext-data-control).
+        self.noctalia("clipboard-copy", "pila-apps")
+        got = ""
+        end = time.monotonic() + 5
+        while time.monotonic() < end and got != "pila-apps":
+            try:
+                got = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=5).stdout
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(0.2)
+        self.check("its clipboard-copy reaches the clipboard (ext-data-control)", got == "pila-apps",
+                   f"wl-paste has {got!r}")
+
+        self.noctalia("workspace-switch", "next")
+        state = self.wait(lambda s: s["workspace"] == 2, 5)
+        self.check("its workspace-switch moves Pila's workspace (ext-workspace)", state is not None,
+                   f"on workspace {self.state()['workspace']}")
+        self.noctalia("workspace-switch", "prev")
+        self.wait(lambda s: s["workspace"] == 1, 5)
+
+        # A screenshot through Pila's binding: a PNG, and no capture prompt
+        # (the preset's allow rule: enforce is on).
+        started = time.time()
+        self.ctl(cmd="combo", keys="Super+Control_L+s")
+        png = None
+        end = time.monotonic() + 10
+        while png is None and time.monotonic() < end:
+            for root, _, files in os.walk(home):
+                for name in files:
+                    path = os.path.join(root, name)
+                    if (name.lower().endswith(".png") and "screenshot" in path.lower()
+                            and os.path.getmtime(path) >= started):
+                        png = path
+            time.sleep(0.3)
+        # A prompt would hold the capture: whether one came says why.
+        self.check("Super+Ctrl+s saves a screenshot", png is not None, f"no new screenshot PNG in {home}")
+        self.no_prompt("it captures")
+
+        self.check("Noctalia kept running", shell.poll() is None, f"it exited {shell.returncode}")
+        # Last: there's no unlocking without a password. Its lock screen
+        # captures the desktop as it locks.
+        self.ctl(cmd="combo", keys="Super+l")
+        state = self.wait(lambda s: s["locked"], 10)
+        if self.check("Super+l locks the session with Noctalia's lock screen", state is not None):
+            self.no_prompt("its lock screen locks")
+            time.sleep(1.0)
+            self.shot("locked")
+        return self.finish()
+
+    def shot(self, name):
+        if shutil.which("grim"):
+            subprocess.run(["grim", os.path.join(self.out, f"{name}.png")], check=False, timeout=10)
+
     def run(self):
         if self.app == "switcher":
             return self.run_switcher()
         if self.app == "overview":
             return self.run_overview()
+        if self.app == "noctalia":
+            return self.run_noctalia()
         if self.app in IME_APPS:
             return self.run_ime()
         command, _ = APPS[self.app]
@@ -636,6 +809,11 @@ def judge(app, out):
     result(not errors, "no client was disconnected for a protocol error")
     for line in errors[:3]:
         print(f"      {line.strip()[:160]}")
+    if app == "noctalia":
+        # The preset's layer rule: Noctalia animates its own surfaces.
+        ins = [line for line in log.splitlines() if 'what="layer-in" id="noctalia-' in line]
+        result(ins and all("off by rule" in line for line in ins),
+               "Pila's layer animation is off for Noctalia's surfaces (the preset's layer rule)")
     for line in log.splitlines():
         if "apps: window " in line:
             print(f"      {line.split('apps: ', 1)[1]}")
@@ -659,6 +837,11 @@ def missing_for(app):
         return "" if shutil.which(command[0]) else f"{command[0]} not installed"
     if app in ("switcher", "overview"):
         return "" if shutil.which("foot") else "foot not installed"
+    if app == "noctalia":
+        for tool in ("noctalia", "wl-paste"):
+            if not shutil.which(tool):
+                return f"{tool} not installed"
+        return ""
     command, how = IME_APPS[app]
     tools = [command("")[0], "fcitx5"]
     tools += ["wl-paste"] if how == "clipboard" else []
@@ -677,7 +860,7 @@ def main(argv):
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
-    names = list(APPS) + ["switcher", "overview"] + list(IME_APPS)
+    names = list(APPS) + ["switcher", "overview"] + list(IME_APPS) + ["noctalia"]
     unknown = [a for a in argv if a not in names]
     if unknown:
         print(f"unknown app {unknown[0]!r}: one of {', '.join(names)}", file=sys.stderr)
@@ -708,6 +891,14 @@ def main(argv):
         config = os.path.join(sealed, "config.toml")
         with open(config, "w") as f:
             f.write('# Written by scripts/apps.\nmod = "super"\n')
+            if app == "noctalia":
+                # The preset as a user copies it, with captures that ask
+                # first; grim, taking the screenshots to look at, let through.
+                f.write(open(os.path.join(repo, "resources/noctalia.toml")).read())
+                f.write("\n[permissions]\nenforce = true\n")
+                if shutil.which("grim"):
+                    f.write(f'\n[[permission]]\nexecutable = "{os.path.realpath(shutil.which("grim"))}"\n'
+                            'access = "allow"\n')
         env = {k: v for k, v in os.environ.items()
                if k not in ("WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "PILA_SOCKET",
                             "NIRI_SOCKET", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE",
@@ -724,7 +915,7 @@ def main(argv):
         with open(os.path.join(out, "pila.log"), "w") as log:
             try:
                 subprocess.run(["timeout", "180", "dbus-run-session", "--", pila, "--backend", "headless",
-                                "--headless-outputs", "eDP-1:1920x1080@60", "--config", config,
+                                "--headless-outputs", OUTPUTS.get(app, "eDP-1:1920x1080@60"), "--config", config,
                                 "-c", workload],
                                env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
             finally:

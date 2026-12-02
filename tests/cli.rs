@@ -71,6 +71,16 @@ fn check_config_accepts_a_valid_file() {
     assert!(String::from_utf8_lossy(&out.stdout).contains(": OK"));
 }
 
+/// The Noctalia preset installed next to config.example.toml is a valid
+/// config as it stands (the keymap checked too).
+#[test]
+fn check_config_accepts_the_noctalia_preset() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/noctalia.toml");
+    let out = pila(&["--check-config", "--config", path]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(": OK"));
+}
+
 #[test]
 fn check_config_refuses_an_invalid_file_and_says_why() {
     let path = temp_config("invalid", "workspaces = 99\n");

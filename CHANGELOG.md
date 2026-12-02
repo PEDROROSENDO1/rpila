@@ -6,12 +6,23 @@
   resize border, on a window that draws its own decorations, for an app whose window can't
   otherwise be resized or maximized with the mouse. An app that asked to draw its own is told
   Pila draws them, and gets its own back when the rule goes.
+- **Added:** Noctalia is supported as a whole desktop shell: a preset to copy to
+  `~/.config/pila/config.toml`, installed as `/usr/share/doc/pila/noctalia.toml`, starts it in
+  place of the default tools, binds its launcher, lock screen, screenshots, control center,
+  clipboard history, settings and on-screen display keys, turns Pila's layer animations off for
+  its panels, gives its settings window Pila's title bar, and lets it capture unasked under
+  `[permissions] enforce = true` (its lock screen takes a picture as it locks). The cheatsheet
+  shows its lock key. "Using Noctalia" in the manual covers screen-off, logout and what it doesn't
+  do on Pila yet.
 - **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
   that asked is still connected, even if it gives up its request: a shell that times out a
   screenshot after a second took the prompt away before it could be answered. The answer counts
   for its next request (the screenshot taken again). The prompt closes once that program quits.
 - **Fixed:** A capture prompt closed by a `deny` rule reloaded no longer counts as the user's Deny:
   once the rule is gone, the program is asked again on the same connection.
+- **Fixed:** A window maximized, snapped or moved by a key right after a resize from its left or top
+  edge, before the app had drawn the resize's last size, no longer ends up shifted sideways (or
+  up) by that resize.
 
 ## 0.10.2 (2026-12-02)
 
@@ -24,9 +35,6 @@
 - **Changed:** App screenshots through the portal always show Pila's picker, even when the
   portal's permission store would let the app take one without asking: any program on the session
   bus could ask Pila's portal backend directly for the whole screen, past `[[permission]]` deny
-- **Fixed:** A window maximized, snapped or moved by a key right after a resize from its left or top
-  edge, before the app had drawn the resize's last size, no longer ends up shifted sideways (or
-  up) by that resize.
   rules. With more than one monitor, the picker offers **All screens**, the whole layout as it
   was taken without asking before (tools such as Flameshot ask for it).
 - **Fixed:** With `render-gpu = "auto"` on a machine whose firmware framebuffer (`simpledrm`)

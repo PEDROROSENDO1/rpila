@@ -15,6 +15,9 @@ uses shared-memory buffers uploaded to the GPU on each commit).
 - All scenarios finished without a panic.
 - Animations ran (`starts` on `pila::animation`).
 - `swaybg`'s layer surface mapped, and `waybar`'s surfaces followed their layer rule.
+- When `noctalia` is installed (the `noctalia` scenario: sealed off from a Noctalia of the session
+  with its own `HOME` and runtime directory, its bar up, a notification, the control center and
+  launcher opened and closed), its surfaces followed the preset's `noctalia-*` layer rule.
 - `grim` captured an image, and the capture stream received frames.
 - Bare metal: monitors were identified from EDID.
 - Frame statistics met the performance budget:
@@ -61,7 +64,7 @@ rendering load; visual checks stay with the user.
 
 # scripts/apps
 
-`scripts/apps [gtk4|foot|kitty|weston-terminal|xterm|switcher|overview|fcitx5-foot|fcitx5-gtk4 ...]`
+`scripts/apps [gtk4|foot|kitty|weston-terminal|xterm|switcher|overview|fcitx5-foot|fcitx5-gtk4|noctalia ...]`
 runs real applications one at a time inside a sealed headless Pila (temporary `HOME`, runtime
 directory, and private D-Bus session bus, on one 1920x1080 output with
 `PILA_HEADLESS_CHECK_INVARIANTS`) and drives them with real input over the control socket. Results
@@ -102,6 +105,16 @@ stdlib Python.
   leaving a grab. Container CJK fonts (`wqy-microhei`, `noto-fonts-cjk`) keep `candidates.png`
   readable. Run after changing `input_method.rs`, keyboard input, grabs, popup rendering/blur, or
   the Smithay rev.
+- **`noctalia` (`run_noctalia`):** skipped if `noctalia` is missing. Runs Noctalia on two outputs
+  with `resources/noctalia.toml` plus `[permissions] enforce = true` (and an allow rule for `grim`,
+  which takes the screenshots) and checks, mostly through the preset's bindings: its bar and
+  wallpaper on every output; `Super+d` gives its launcher the keyboard and `Escape` takes it back;
+  `Super+s` opens its control center; `Super+comma` opens its settings window with Pila's title
+  bar, whose maximize button maximizes it; `notify-send` shows its notification; its
+  `clipboard-copy` reads back with `wl-paste`; its `workspace-switch` moves Pila's workspace;
+  `Super+Ctrl+s` saves a PNG and `Super+l` locks (last: PAM can't unlock), neither with a capture
+  prompt; and the judge finds Pila's layer animation off by rule for every `noctalia-*` surface.
+  Run after changing the preset, layer rules, decorations or capture permissions.
 
 # scripts/demo-video
 

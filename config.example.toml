@@ -46,7 +46,9 @@ launcher = "fuzzel"
 #
 # Missing programs from these four defaults are skipped quietly (install
 # `pila-desktop` to get them all); missing programs in custom commands trigger
-# a notification. Keep only one active `autostart` key.
+# a notification. Keep only one active `autostart` key. For Noctalia as the
+# whole desktop shell instead of these tools, start from noctalia.toml, next to
+# this file in /usr/share/doc/pila.
 # autostart = [                    # e.g.
 #     "waybar",
 #     "mako",

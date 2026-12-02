@@ -271,3 +271,8 @@ sudo dnf install swaybg kitty waybar fuzzel mako fontawesome-6-free-fonts xdg-de
 
 For customizing or replacing these tools with your own setup or a full desktop shell, see
 [Building your desktop](MANUAL.md#building-your-desktop) in the user manual.
+
+**Noctalia instead.** Noctalia (Arch: `noctalia`) can take the place of all these tools as one
+desktop shell: install it with `pila` alone and copy the preset Pila installs,
+`/usr/share/doc/pila/noctalia.toml`, to `~/.config/pila/config.toml` (see "Using Noctalia" in the
+manual).

@@ -54,7 +54,7 @@
 # Nested there's no base. Programs it uses when installed: kitty or foot
 # (needed), xterm, python3 (minimize, maximize, workspaces, the capture stream, the
 # wallpaper's picture), swaybg (wallpaper), fuzzel (launcher), grim (capture), waybar
-# (layer rule).
+# (layer rule), noctalia (a whole shell, under resources/noctalia.toml's layer rule).
 set -euo pipefail
 
 # In a checkout (scripts/check) or installed (pila-check): see above.
@@ -390,6 +390,57 @@ if [ "${1:-}" = "--workload" ]; then
         mark "layer-rule skip (waybar not installed)"
     fi
 
+    # Noctalia, a whole shell (resources/noctalia.toml): its bar, a panel
+    # with blur behind it and a notification, under the preset's layer rule.
+    # Sealed off from a Noctalia of your session: its own HOME and runtime
+    # directory (where its single-instance lock and IPC socket go), with a
+    # link there to Pila's socket: Noctalia names its own socket after
+    # WAYLAND_DISPLAY, which can't be a full path, too long for one.
+    if command -v noctalia >/dev/null; then
+        shell_dir=$(mktemp -d)
+        mkdir -m 700 "$shell_dir/run"
+        mkdir "$shell_dir/home"
+        case $WAYLAND_DISPLAY in
+            /*) ln -s "$WAYLAND_DISPLAY" "$shell_dir/run/wayland-pila" ;;
+            *) ln -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$shell_dir/run/wayland-pila" ;;
+        esac
+        bus="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+        sealed() {
+            HOME="$shell_dir/home" XDG_RUNTIME_DIR="$shell_dir/run" WAYLAND_DISPLAY=wayland-pila \
+                XDG_CONFIG_HOME="$shell_dir/home/.config" XDG_STATE_HOME="$shell_dir/home/.local/state" \
+                XDG_CACHE_HOME="$shell_dir/home/.cache" XDG_DATA_HOME="$shell_dir/home/.local/share" \
+                DBUS_SESSION_BUS_ADDRESS="$bus" "$@"
+        }
+        sealed noctalia >/dev/null 2>&1 &
+        shell=$!
+        for _ in $(seq 40); do
+            sealed timeout 5 noctalia msg status >/dev/null 2>&1 && break
+            sleep 0.5
+        done
+        if sealed timeout 5 noctalia msg status >/dev/null 2>&1; then
+            mark "noctalia begin"
+            sleep 2
+            if command -v notify-send >/dev/null; then
+                sealed timeout 5 notify-send pila-check "a notification" || true
+            fi
+            sleep 1
+            for panel in control-center launcher; do
+                sealed timeout 5 noctalia msg panel-toggle "$panel" || true
+                sleep 1.5
+                sealed timeout 5 noctalia msg panel-toggle "$panel" || true
+                sleep 1
+            done
+            mark "noctalia end"
+        else
+            mark "noctalia skip (it didn't answer on its socket within 20 s)"
+        fi
+        stop "$shell"
+        rm -rf "$shell_dir"
+        sleep 1
+    else
+        mark "noctalia skip (not installed)"
+    fi
+
     # Adaptive sync (--vrr): still on after the monitors power off and on,
     # which sets their CRTCs up from scratch.
     if [ "${PILA_CHECK_VRR:-}" = 1 ]; then
@@ -561,6 +612,11 @@ PNG
     namespace = "waybar"
     animations = false
 
+    # resources/noctalia.toml's.
+    [[layer-rule]]
+    namespace = "noctalia-*"
+    animations = false
+
     [[window-rule]]
     app-id = "pila-check-glass"
     size = [1000, 700]
@@ -702,6 +758,12 @@ if ran layer-rule; then
     has "$s" "waybar's surfaces match the waybar rule" 'layer rules namespace="waybar"'
     has "$s" "the rule turns Pila's animations off for them" 'off by rule what="layer-in" id="waybar"'
     lacks "$s" "Pila doesn't animate any of them" 'starts what="layer-[a-z]*" id="waybar"'
+fi
+if ran noctalia; then
+    s=$(section noctalia)
+    has "$(cat "$log")" "Noctalia's bar matches the preset's layer rule" 'layer rules namespace="noctalia-bar'
+    has "$s" "the rule turns Pila's animations off for its panels" 'off by rule what="layer-in" id="noctalia-'
+    lacks "$s" "Pila doesn't animate any of its surfaces" 'starts what="layer-[a-z]*" id="noctalia-'
 fi
 
 # Adaptive sync (--vrr; `udev/outputs.rs`, `udev/draw.rs`): on where a monitor

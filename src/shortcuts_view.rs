@@ -324,14 +324,21 @@ const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
         "Pila",
         &[
             (tr_later("Show the desktop"), |a| *a == Action::ShowDesktop),
-            (tr_later("Lock the screen"), |a| {
-                matches!(a, Action::Spawn(command)
-                    if command.split_whitespace().next() == Some("swaylock"))
-            }),
+            (
+                tr_later("Lock the screen"),
+                |a| matches!(a, Action::Spawn(command) if locks(command)),
+            ),
             (tr_later("Quit"), Action::quits),
         ],
     ),
 ];
+
+/// Whether `command` locks the screen: swaylock (the default `Mod+L`) or
+/// Noctalia's lock screen (`resources/noctalia.toml`).
+fn locks(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.first() == Some(&"swaylock") || words == ["noctalia", "msg", "session", "lock"]
+}
 
 /// The modifier `mod_key` is, as the cheatsheet names it.
 fn mod_name(mod_key: ModKey) -> &'static str {
@@ -981,6 +988,21 @@ mod tests {
         assert_eq!(find("Move a window").as_deref(), Some("Super+drag"));
         assert_eq!(find("Lock the screen").as_deref(), Some("Super+L"));
         assert_eq!(find("Quit").as_deref(), Some("Super+Shift+E"));
+    }
+
+    /// The Noctalia preset locks with Noctalia's own lock screen: the
+    /// cheatsheet still names its key.
+    #[test]
+    fn the_noctalia_presets_lock_key_is_on_the_cheatsheet() {
+        let sections = sections(&config(
+            include_str!("../resources/noctalia.toml"),
+            ModKey::Super,
+        ));
+        let all: Vec<&Row> = sections.iter().flat_map(|s| &s.rows).collect();
+        assert_eq!(
+            find(all.iter().copied(), "Lock the screen").as_deref(),
+            Some("Super+L")
+        );
     }
 
     #[test]

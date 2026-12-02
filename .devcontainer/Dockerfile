@@ -38,6 +38,8 @@ ENV TZ="${TZ}" \
 #     share (discussion #17: it exited when Kooha started recording)
 #   - swayidle, ironbar and nwg-panel: desktop tools to try on Pila for the
 #     manual's list of what works ("Building your desktop")
+#   - noctalia: a whole desktop shell, supported with resources/noctalia.toml
+#     (scripts/apps noctalia)
 RUN pacman -Syu --noconfirm --needed \
         git openssh github-cli less vim nano jq ripgrep fd unzip \
         rustup clang mold pkgconf gdb shellcheck cargo-audit cargo-fuzz \
@@ -45,7 +47,7 @@ RUN pacman -Syu --noconfirm --needed \
         mesa libglvnd libdisplay-info pixman \
         foot kitty weston wayland-utils mesa-utils ttf-dejavu gtk4-demos \
         fuzzel waybar otf-font-awesome swaybg mako libnotify swaylock swayidle wl-clipboard wlr-randr \
-        ironbar nwg-panel \
+        ironbar nwg-panel noctalia \
         xorg-xwayland xterm xorg-xeyes xorg-xdpyinfo \
         grim slurp wtype wlopm wlsunset ffmpeg wf-recorder \
         gst-plugin-pipewire gst-plugins-base gst-plugins-good \

@@ -96,7 +96,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   `notify-send` (notifications), `swaylock` (session lock), `wl-copy`/`wl-paste`
   (ext-data-control), `grim` + `slurp` (screenshots: ext-image-copy-capture), `wtype`
   (virtual keyboard), `wlr-randr` (output management), `wlopm` (output power), `wlsunset`
-  (gamma); `kitty` (the default terminal);
+  (gamma); `kitty` (the default terminal); `noctalia` (a whole shell: `resources/noctalia.toml`);
   `fcitx5` with Rime's pinyin (input-method-v2; GTK 4, foot and kitty reach it through
   text-input-v3). X11 (via Xwayland): `xterm`, `xeyes`, `xdpyinfo`.
 - Bare-metal smoke and performance run: `scripts/check --nested` (release build, log in

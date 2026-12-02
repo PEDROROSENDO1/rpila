@@ -1,0 +1,61 @@
+# Pila with Noctalia as the desktop shell: its bar, notifications, wallpaper,
+# launcher, on-screen display, lock screen and idle actions take the place of
+# Pila's default tools (swaybg, waybar, mako, fuzzel, swayidle and swaylock).
+#
+# Install Noctalia (Arch: `pacman -S noctalia`), then copy this file:
+#
+#   cp /usr/share/doc/pila/noctalia.toml ~/.config/pila/config.toml
+#
+# and log in again (autostart runs at login). Everything this file leaves out
+# comes from Pila's defaults, documented in config.example.toml next to it:
+# add your own settings below. "Using Noctalia" in the manual has the rest.
+
+# Mod+D and tapping Mod alone open Noctalia's launcher.
+launcher = "noctalia msg panel-toggle launcher"
+
+# Noctalia alone: running mako, waybar or swaybg too would show a second bar
+# or wallpaper, and two notification daemons can't both serve notifications.
+# Its idle lock and screen-off are off until turned on in its settings
+# (Mod+comma); the manual has the screen-off command for Pila.
+autostart = [
+    "noctalia",
+]
+
+[bindings]
+"Mod+L" = "spawn noctalia msg session lock"                 # lock the screen
+"Mod+Shift+S" = "spawn noctalia msg screenshot-region"
+"Mod+Ctrl+S" = "spawn noctalia msg screenshot-fullscreen"
+"Mod+S" = "spawn noctalia msg panel-toggle control-center"
+"Mod+V" = "spawn noctalia msg panel-toggle clipboard"       # clipboard history
+"Mod+comma" = "spawn noctalia msg settings-toggle"
+# Volume, brightness and media keys through Noctalia, for its on-screen display.
+"XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", repeat = true }
+"XF86AudioLowerVolume" = { action = "spawn noctalia msg volume-down", repeat = true }
+"XF86AudioMute" = "spawn noctalia msg volume-mute"
+"XF86AudioMicMute" = "spawn noctalia msg mic-mute"
+"XF86MonBrightnessUp" = { action = "spawn noctalia msg brightness-up", repeat = true }
+"XF86MonBrightnessDown" = { action = "spawn noctalia msg brightness-down", repeat = true }
+"XF86AudioPlay" = "spawn noctalia msg media toggle"
+"XF86AudioPause" = "spawn noctalia msg media toggle"
+"XF86AudioNext" = "spawn noctalia msg media next"
+"XF86AudioPrev" = "spawn noctalia msg media previous"
+"XF86AudioStop" = "spawn noctalia msg media stop"
+
+# Noctalia animates its own panels, notifications and on-screen display:
+# Pila's layer animation would play on top of it.
+[[layer-rule]]
+namespace = "noctalia-*"
+animations = false
+
+# Its settings window draws its own header, with no resize edges and no
+# maximize button: Pila's title bar gives it both.
+[[window-rule]]
+app-id = "dev.noctalia.Noctalia"
+title-bar = true
+
+# With `[permissions] enforce = true`, Noctalia captures without a prompt: its
+# screenshots, and the picture of the desktop its lock screen takes each time
+# the session locks (a prompt would come up just then).
+[[permission]]
+executable = "/usr/bin/noctalia"
+access = "allow"

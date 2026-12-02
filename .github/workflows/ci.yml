@@ -59,7 +59,7 @@ jobs:
           echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check
           tar xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
           cp -r "$RUNNER_TEMP/stage" stage
-          install -Dm644 -t stage/usr/share/doc/pila README.md config.example.toml docs/MANUAL.md docs/IPC.md
+          install -Dm644 -t stage/usr/share/doc/pila README.md config.example.toml resources/noctalia.toml docs/MANUAL.md docs/IPC.md
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           export VERSION
           for packager in deb rpm; do
@@ -146,7 +146,7 @@ jobs:
           pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
             seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
             pipewire python dbus foot kitty weston gtk4-demos xterm grim wl-clipboard \
-            fcitx5 fcitx5-rime rime-luna-pinyin wqy-microhei
+            fcitx5 fcitx5-rime rime-luna-pinyin wqy-microhei noctalia libnotify
           dbus-uuidgen --ensure=/etc/machine-id
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

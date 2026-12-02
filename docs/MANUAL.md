@@ -12,7 +12,8 @@ traditional desktop. Pila handles windows, title bars, shadows, the window switc
 monitors, and input devices. Everything else (the bar, launcher, notifications, wallpaper, and lock
 screen) is handled by separate Wayland programs (`waybar`, `fuzzel`, `mako`, `swaybg`, `swayidle`,
 and `swaylock` by default when installed). The `pila-desktop` package installs all of these
-together, while `pila` installs only the compositor. Full layer-shell desktop shells work too.
+together, while `pila` installs only the compositor. Full layer-shell desktop shells work too, and
+[Noctalia](#building-your-desktop) has a preset of its own.
 
 This manual covers daily usage and configuration. For a full list of options, see
 [`config.example.toml`](https://github.com/igalmarino/pila/blob/main/config.example.toml) (also
@@ -695,6 +696,50 @@ A few shell tips:
   indicator) won't work until the shell adds Pila support, though Pila's own bindings and
   `pila msg` still work.
 
+**Using Noctalia.** [Noctalia](https://github.com/noctalia-dev/noctalia) is supported as a whole
+desktop shell: its bar, launcher, notifications, wallpaper, on-screen display, lock screen and idle
+actions take the place of the default tools. Install it (Arch: `noctalia`), copy the preset Pila
+ships, and log in again:
+
+```sh
+cp /usr/share/doc/pila/noctalia.toml ~/.config/pila/config.toml
+```
+
+The preset (`resources/noctalia.toml` in the source tree) holds only what changes; everything else
+comes from Pila's defaults, and your own settings go below it. It:
+- starts `noctalia` alone in `autostart` (no `waybar`, `mako`, `swaybg` or `swayidle`: a second
+  notification daemon couldn't serve notifications) and makes `Mod+D` and a tap of `Mod` open
+  Noctalia's launcher;
+- binds `Mod+L` to Noctalia's lock screen, `Mod+Shift+S` and `Mod+Ctrl+S` to its region and
+  full-screen screenshots, `Mod+S` to its control center, `Mod+V` to its clipboard history,
+  `Mod+,` to its settings, and the volume, microphone, brightness and media keys to `noctalia msg`,
+  for its on-screen display;
+- turns Pila's layer animations off for `noctalia-*` (Noctalia animates its own panels);
+- gives Noctalia's settings window (`dev.noctalia.Noctalia`) Pila's title bar with `title-bar =
+  true`, for its resize edges and maximize button (it draws a header of its own without them);
+- lets `/usr/bin/noctalia` capture without asking when `[permissions] enforce = true`: its lock
+  screen takes a picture of the desktop each time the session locks, and a prompt would come up
+  just then.
+
+Noctalia's idle lock and screen-off are off until you turn them on in its settings. Its own
+`screen_off` action runs `wlr-randr --off` with no monitor name, which fails; use a command behavior
+in Noctalia's config instead (any input wakes the monitors; `power-on-monitors` covers resuming
+without input):
+
+```toml
+[idle.behavior.screen-off]
+timeout = 660
+action = "command"
+command = "pila msg action power-off-monitors"
+resume_command = "pila msg action power-on-monitors"
+```
+
+Noctalia's session menu logs out with `loginctl terminate-session`, which ends Pila's session
+under systemd or elogind. What Noctalia doesn't do on Pila yet, since it treats Pila as a generic
+compositor: its keyboard-layout widget shows the layout but can't switch it (bind Pila's
+`switch-layout next` instead), its workspace widget doesn't mark occupied workspaces, and it has no
+overview of its own (Pila's is `Mod+W`).
+
 **Minimal separate-tools example:**
 
 ```toml
@@ -713,7 +758,8 @@ switchers can also follow switcher state via `pila msg subscribe switch`.
 **Tool compatibility:**
 - **Tested and working:** `waybar` (with `ext/workspaces` and `wlr/taskbar`), `fuzzel`, `swaybg`,
   `mako`, `swaylock`, `swayidle`, `wlsunset`, `grim`, `slurp`, `wl-clipboard`, `wtype`,
-  `wlr-randr`, `wlopm`, and `fcitx5`. Most are covered by automated tests or `scripts/check`.
+  `wlr-randr`, `wlopm`, `fcitx5`, and Noctalia (with its preset). Most are covered by automated
+  tests or `scripts/check`.
 - **Expected to work (untested):** standard `ext-data-control` clipboard managers and `screencopy`
   recorders like `wf-recorder`.
 - **Partial support:** `ironbar` shows windows and the clock, but its `workspaces` module targets
@@ -1104,6 +1150,10 @@ Rules customize individual windows or layer surfaces. A `[[window-rule]]` matche
 `always-on-top`, `all-workspaces`). A `[[layer-rule]]` matches bars, launchers, and notifications
 by `namespace` and controls `animations` and `blur`.
 
+`title-bar = false` hides Pila's title bar; `title-bar = true` puts it on a window that draws its
+own decorations, for an app whose window can't be resized or maximized with the mouse otherwise
+(its own header then sits below Pila's bar).
+
 ```toml
 [[window-rule]]
 app-id = "kitty"
@@ -1149,10 +1199,6 @@ pila msg captures                         # list active screen captures and the 
 pila msg idle-inhibitors                  # list apps currently keeping the screen awake
 pila msg --json subscribe                 # stream every change: windows, workspaces, outputs, ...
 ```
-
-`title-bar = false` hides Pila's title bar; `title-bar = true` puts it on a window that draws its
-own decorations, for an app whose window can't be resized or maximized with the mouse otherwise
-(its own header then sits below Pila's bar).
 
 Always pass `--json` in scripts; plain-text formatting is for human reading and may change. Bars and
 daemons should use `subscribe` instead of polling. Full socket and schema details are in

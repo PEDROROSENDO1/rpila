@@ -13,10 +13,10 @@ A stacking (floating, not tiling) Wayland compositor written in Rust using [Smit
 Windows float, overlap, and have title bars, much like a traditional desktop.
 
 **Who it's for:** People who like modular layer-shell tools (waybar, fuzzel, mako, swaylock, or a
-full desktop shell) but prefer overlapping windows over tiling. Pila handles windows, title bars,
-the window switcher, and the overview, while leaving the bar, launcher, notifications, wallpaper,
-and lock screen to standard Wayland tools. Everything is configured in a single TOML file that
-reloads on save.
+full desktop shell such as Noctalia, which has a preset of its own) but prefer overlapping windows
+over tiling. Pila handles windows, title bars, the window switcher, and the overview, while leaving
+the bar, launcher, notifications, wallpaper, and lock screen to standard Wayland tools. Everything
+is configured in a single TOML file that reloads on save.
 
 ![Pila in about a minute: snapping to halves and quarters, blur behind a translucent terminal, the overview with live window previews, pila msg events and scripting, a configuration applied on save and a broken one refused, the protocols a sandboxed app can't see, and bare-metal frame figures](https://raw.githubusercontent.com/igalmarino/pila/main/docs/demo.webp)
 

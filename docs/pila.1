@@ -427,6 +427,12 @@ On first start without a config file (and without
 .BR \-\-config ),
 Pila writes the example file there.
 .TP
+.I /usr/share/doc/pila/noctalia.toml
+A config for Noctalia as the desktop shell, to copy to
+.IR ~/.config/pila/config.toml :
+it starts Noctalia instead of the default tools and binds its launcher, lock screen,
+screenshots and panels.
+.TP
 .I $XDG_RUNTIME_DIR/pila\-tools/
 Auto-generated configs for default tools (waybar, fuzzel, mako, swaylock, and swaybg's wallpaper),
 passed via CLI flags when you have no config of your own, leaving

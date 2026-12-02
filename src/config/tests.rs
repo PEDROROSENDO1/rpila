@@ -1281,6 +1281,58 @@ fn example_config_is_valid() {
     }
 }
 
+/// The Noctalia preset (`resources/noctalia.toml`, installed next to
+/// config.example.toml): valid, Noctalia started, its launcher, lock, rules
+/// and permission, and none of the default tools it replaces left running or
+/// bound.
+#[test]
+fn the_noctalia_preset_puts_noctalia_in_the_default_tools_place() {
+    let config = Config::from_toml(include_str!("../../resources/noctalia.toml"), &no_env)
+        .unwrap_or_else(|err| panic!("resources/noctalia.toml: {err}"));
+    assert_eq!(config.autostart, ["noctalia"]);
+    assert_eq!(
+        config.launcher.as_deref(),
+        Some("noctalia msg panel-toggle launcher")
+    );
+    let spawned: Vec<&str> = config
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.action {
+            Action::Spawn(command) => Some(command.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        spawned.contains(&"noctalia msg session lock"),
+        "{spawned:?}"
+    );
+    let replaced = [
+        "swaybg",
+        "waybar",
+        "mako",
+        "fuzzel",
+        "swayidle",
+        "swaylock",
+        "grim",
+        "wpctl",
+        "brightnessctl",
+        "playerctl",
+    ];
+    for command in spawned {
+        let program = command.split_whitespace().next().unwrap_or_default();
+        assert!(!replaced.contains(&program), "a key still runs {command:?}");
+    }
+    let panel = crate::rules::resolve_layer(&config.layer_rules, "noctalia-panel");
+    assert_eq!(panel.animations, Some(false));
+    let settings =
+        crate::rules::resolve_window(&config.window_rules, "dev.noctalia.Noctalia", "", "");
+    assert_eq!(settings.title_bar, Some(true));
+    assert_eq!(
+        crate::permissions::evaluate(&config.permission_rules, &[], Some("/usr/bin/noctalia")),
+        crate::permissions::Decision::Allow
+    );
+}
+
 #[test]
 fn the_manual_and_man_page_list_every_default_binding() {
     let manual = include_str!("../../docs/MANUAL.md");
