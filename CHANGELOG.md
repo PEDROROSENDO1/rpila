@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-02)
 
 - **Added:** `title-bar = true` in a `[[window-rule]]` puts Pila's title bar, with its buttons and
   resize border, on a window that draws its own decorations, for an app whose window can't
