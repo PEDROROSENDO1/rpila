@@ -484,6 +484,19 @@ impl Pila {
             if queued.requests.is_empty() {
                 continue;
             }
+            // Decided since it was queued (a rule reloaded, a grant given to
+            // the same program by another prompt): never asked about.
+            match self.capture_decision(&queued.key) {
+                Decision::Allow => {
+                    self.resolve_captures(queued.requests, true);
+                    continue;
+                }
+                Decision::Deny => {
+                    self.resolve_captures(queued.requests, false);
+                    continue;
+                }
+                Decision::Ask => {}
+            }
             let Some(output) = self.output_at(self.pointer_location()) else {
                 for request in queued.requests {
                     self.deny_capture(request);
@@ -507,6 +520,15 @@ impl Pila {
             self.draw_capture_permission_text();
             return;
         }
+    }
+
+    /// What the rules and grants say now about the program `key` names.
+    fn capture_decision(&self, key: &PromptKey) -> Decision {
+        evaluate(
+            &self.config.permission_rules,
+            &self.capture_permissions.grants,
+            key.executable(),
+        )
     }
 
     pub fn capture_permission_open(&self) -> bool {
@@ -552,11 +574,7 @@ impl Pila {
                 info!("capture permission allowed for unknown client (this session)");
             }
         }
-        for request in shown.requests {
-            if request.is_alive() {
-                self.approve_capture(request);
-            }
-        }
+        self.resolve_captures(shown.requests, true);
         self.after_capture_permission_closed();
     }
 
@@ -574,11 +592,7 @@ impl Pila {
         let denials = &mut self.capture_permissions.client_denials;
         denials.retain(|id| dh.get_client_data(id.clone()).is_ok());
         denials.extend(shown.requests.iter().filter_map(PendingCapture::client_id));
-        for request in shown.requests {
-            if request.is_alive() {
-                self.deny_capture(request);
-            }
-        }
+        self.resolve_captures(shown.requests, false);
         self.after_capture_permission_closed();
     }
 
@@ -589,21 +603,24 @@ impl Pila {
     pub fn cancel_capture_permissions(&mut self) {
         let waiting = std::mem::take(&mut self.capture_permissions.waiting);
         for queued in waiting {
-            for request in queued.requests {
-                if request.is_alive() {
-                    self.deny_capture(request);
-                }
-            }
+            self.resolve_captures(queued.requests, false);
         }
         if let Some(shown) = self.take_capture_permission() {
             info!(
                 executable = shown.key.executable().unwrap_or("?"),
                 "capture permission cancelled"
             );
-            for request in shown.requests {
-                if request.is_alive() {
-                    self.deny_capture(request);
-                }
+            self.resolve_captures(shown.requests, false);
+        }
+    }
+
+    /// Approve (`approve`) or deny the requests still alive.
+    fn resolve_captures(&mut self, requests: Vec<PendingCapture>, approve: bool) {
+        for request in requests.into_iter().filter(PendingCapture::is_alive) {
+            if approve {
+                self.approve_capture(request);
+            } else {
+                self.deny_capture(request);
             }
         }
     }
@@ -682,73 +699,40 @@ impl Pila {
         if !self.config.permissions.enforce {
             let waiting = std::mem::take(&mut self.capture_permissions.waiting);
             for queued in waiting {
-                for request in queued.requests {
-                    if request.is_alive() {
-                        self.approve_capture(request);
-                    }
-                }
+                self.resolve_captures(queued.requests, true);
             }
             if let Some(shown) = self.take_capture_permission() {
-                for request in shown.requests {
-                    if request.is_alive() {
-                        self.approve_capture(request);
-                    }
-                }
+                self.resolve_captures(shown.requests, true);
                 self.after_capture_permission_closed();
             }
             return;
         }
 
-        // Re-evaluate currently open prompt against the updated rules.
-        if let Some(decision) = self.capture_permissions.shown.as_ref().map(|shown| {
-            evaluate(
-                &self.config.permission_rules,
-                &self.capture_permissions.grants,
-                shown.key.executable(),
-            )
-        }) {
-            match decision {
-                Decision::Allow => {
-                    if let Some(shown) = self.take_capture_permission() {
-                        for request in shown.requests {
-                            if request.is_alive() {
-                                self.approve_capture(request);
-                            }
-                        }
-                        self.after_capture_permission_closed();
-                    }
-                }
-                Decision::Deny => self.deny_capture_permission(),
-                Decision::Ask => {}
-            }
-        }
-
-        // Re-evaluate queued prompts.
+        // The queued prompts first: closing the one shown brings up the next
+        // (`after_capture_permission_closed`), which must be decided by the
+        // new rules already.
         let waiting = std::mem::take(&mut self.capture_permissions.waiting);
         for queued in waiting {
-            match evaluate(
-                &self.config.permission_rules,
-                &self.capture_permissions.grants,
-                queued.key.executable(),
-            ) {
-                Decision::Allow => {
-                    for request in queued.requests {
-                        if request.is_alive() {
-                            self.approve_capture(request);
-                        }
-                    }
-                }
-                Decision::Deny => {
-                    for request in queued.requests {
-                        if request.is_alive() {
-                            self.deny_capture(request);
-                        }
-                    }
-                }
+            match self.capture_decision(&queued.key) {
+                Decision::Allow => self.resolve_captures(queued.requests, true),
+                Decision::Deny => self.resolve_captures(queued.requests, false),
                 Decision::Ask => self.capture_permissions.waiting.push_back(queued),
             }
         }
-        self.show_capture_permission();
+
+        // Then the prompt shown.
+        let decision = (self.capture_permissions.shown.as_ref())
+            .map(|shown| self.capture_decision(&shown.key));
+        match decision {
+            Some(Decision::Allow) => {
+                if let Some(shown) = self.take_capture_permission() {
+                    self.resolve_captures(shown.requests, true);
+                    self.after_capture_permission_closed();
+                }
+            }
+            Some(Decision::Deny) => self.deny_capture_permission(),
+            Some(Decision::Ask) | None => self.show_capture_permission(),
+        }
 
         // Stop any running captures whose executable is now explicitly denied.
         self.stop_denied_captures();

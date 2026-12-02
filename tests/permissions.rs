@@ -633,6 +633,66 @@ fn a_deny_rule_reloaded_fails_a_waiting_screencopy() {
     client.wait_logged("second", "Failed");
 }
 
+/// A reload that denies both the program asked about and one waiting its
+/// turn shows neither: the waiting one isn't brought up when the first
+/// prompt closes, before the new rules are checked (an Allow there would
+/// have let it capture).
+#[test]
+fn a_deny_rule_reloaded_takes_away_the_prompt_waiting_too() {
+    let Ok(grim) = which("grim") else {
+        eprintln!("no grim: skipped");
+        return;
+    };
+    let exe = current_exe();
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    let _session = start_ext_session(&client, "HEADLESS-1", "asked");
+    pila.wait("the first prompt", |s| {
+        s["capture_permission"]["shown"]["executable"] == exe.as_str()
+    });
+    // Another program asks: it waits its turn.
+    let mut child = std::process::Command::new(&grim)
+        .arg(pila.dir.join("shot.png"))
+        .env("XDG_RUNTIME_DIR", &pila.dir)
+        .env("WAYLAND_DISPLAY", &pila.display)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    pila.wait("grim waiting", |s| s["capture_permission"]["waiting"] == 1);
+
+    pila.write_config(&format!(
+        "[permissions]\nenforce = true\n\
+         [[permission]]\nexecutable = {exe:?}\naccess = \"deny\"\n\
+         [[permission]]\nexecutable = {grim:?}\naccess = \"deny\"\n"
+    ));
+    client.wait_logged("asked", "Stopped");
+    pila.stays("no prompt, none waiting", Duration::from_millis(300), |s| {
+        s["capture_permission"]["shown"].is_null() && s["capture_permission"]["waiting"] == 0
+    });
+    // Its session stopped, grim waits on (as it does for a deny rule from
+    // the start): it took no screenshot.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        !pila.dir.join("shot.png").exists(),
+        "grim took its screenshot"
+    );
+}
+
+/// Where `program` is on `PATH`, resolved as `/proc/<pid>/exe` would be.
+fn which(program: &str) -> Result<String, ()> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
+        .and_then(|path| path.canonicalize().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+        .ok_or(())
+}
+
 /// Turning `enforce` on with a reload keeps a capture a rule allows going:
 /// one started while `enforce` was off never had its executable read.
 #[test]

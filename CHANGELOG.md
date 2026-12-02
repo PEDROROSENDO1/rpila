@@ -5,6 +5,8 @@
 - **Fixed:** The share picker's Share and Remember (Enter, space, `R`, their buttons) only work half
   a second after it appears, as the capture prompt's Allow does: keys typed into an app as the
   picker popped up could share the screen.
+- **Fixed:** A saved config that denies both the program a capture prompt asks about and one
+  waiting its turn no longer brings up the second prompt, whose Allow let that program capture.
 
 ## 0.10.1 (2026-12-01)
 
