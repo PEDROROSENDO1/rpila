@@ -17,8 +17,8 @@ running, see the [user manual](MANUAL.md) for usage and configuration.
 ## Try it nested first
 
 The safest way to try Pila is to build it (see below) and launch it from your current desktop. It
-opens inside a normal window without changing anything else on your system (and launches `waybar`
-if installed):
+opens inside a normal window without changing anything else on your system (and starts the default
+`autostart` tools that are installed: `swaybg`, `waybar`, `mako`, `swayidle`):
 
 ```bash
 cargo run --release

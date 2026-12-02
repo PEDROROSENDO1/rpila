@@ -83,7 +83,7 @@ how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-pe
 | `colors` | — | `protocol`, `colors` |
 | `switch` | — | `protocol`, `switch` (active window-switch state, or `null`) |
 | `focused` | — | `protocol`, `window` (focused window object, or `null`) |
-| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures` (defaults to all) | `protocol`, followed by event lines (see below) |
+| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures` (all of them when left out; an empty array is refused) | `protocol`, followed by event lines (see below) |
 | `action` | `action`: string, as in `[bindings]` | — |
 | `focus` | `id` | — |
 | `close` | `id` | — |
@@ -215,7 +215,7 @@ category, followed by a new event whenever that category changes:
 
 ```
 → {"request": "subscribe", "events": ["workspaces"]}
-← {"ok": true, "protocol": 1}
+← {"ok": true, "protocol": 2}
 ← {"event": "workspaces", "workspaces": [{"index": 1, "active": true, "windows": 0}, ...]}
 ← {"event": "workspaces", "workspaces": [{"index": 1, "active": false, ...}, {"index": 2, "active": true, ...}, ...]}
 ```
