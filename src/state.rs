@@ -1164,6 +1164,10 @@ impl Pila {
     pub fn after_frames(&mut self) {
         let started = std::time::Instant::now();
         let (housekeeping, captures) = self.after_frames_work();
+        // A capture prompt whose program gave up its requests and then left:
+        // that disconnect cancels nothing, so nothing else closes it. After
+        // the commits applied above, one of which can kill a client.
+        self.defer_redraws(Self::close_abandoned_capture_prompt);
         let cpu = started.elapsed().saturating_sub(captures);
         self.record_loop(housekeeping, cpu);
     }
@@ -1186,9 +1190,6 @@ impl Pila {
         // Its light's redraws held back, as everything this asks for
         // (`defer_redraws`).
         self.defer_redraws(Self::update_capture_indicator);
-        // A capture prompt whose program gave up and left (a disconnect asks
-        // for no capture of its own).
-        self.defer_redraws(Self::close_abandoned_capture_prompt);
         // The cheatsheet's content, once it can be drawn: an output or the
         // fonts can come after it's shown (a reload asks for it itself).
         if self.shortcuts_need_content() {

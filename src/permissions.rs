@@ -137,8 +137,9 @@ struct Shown {
     output: String,
     requests: Vec<PendingCapture>,
     /// The clients whose requests it shows. A request given up (a client that
-    /// times out its frame and asks again) leaves the prompt up while one of
-    /// them is connected (`close_abandoned_capture_prompt`).
+    /// times out its frame, and asks again when the user tries again) leaves
+    /// the prompt up while one of them is connected
+    /// (`close_abandoned_capture_prompt`).
     asked_by: Vec<ClientId>,
     /// Since when it can be seen (its text drawn): Allow waits `ALLOW_DELAY`
     /// from then.
@@ -159,6 +160,15 @@ pub struct Layout {
     pub panel: Rectangle<i32, Logical>,
     pub allow: Rectangle<i32, Logical>,
     pub deny: Rectangle<i32, Logical>,
+}
+
+/// Whether the client `id` is still connected. Not `get_client_data`: a
+/// client killed outside a dispatch (a protocol error from a commit applied
+/// in `after_frames`) keeps its data until the next dispatch cleans it up.
+fn connected(dh: &smithay::reexports::wayland_server::backend::Handle, id: &ClientId) -> bool {
+    let mut found = false;
+    dh.with_all_clients(|client| found |= client == *id);
+    found
 }
 
 /// Lay out the prompt centered in `area`, `grow` wider than `WIDTH` (its
@@ -610,7 +620,9 @@ impl Pila {
         self.after_capture_permission_closed();
     }
 
-    /// User clicked Deny or pressed Escape: fail/stop the pending captures.
+    /// User clicked Deny or pressed Escape: fail/stop the pending captures,
+    /// and remember it for the connections that asked
+    /// (`CapturePermissions::client_denials`).
     fn deny_capture_permission(&mut self) {
         let Some(shown) = self.take_capture_permission() else {
             return;
@@ -622,12 +634,12 @@ impl Pila {
         // Not asked again on these connections; those gone are forgotten.
         let dh = self.display_handle.backend_handle();
         let denials = &mut self.capture_permissions.client_denials;
-        denials.retain(|id| dh.get_client_data(id.clone()).is_ok());
+        denials.retain(|id| connected(&dh, id));
         denials.extend(
             shown
                 .asked_by
                 .iter()
-                .filter(|id| dh.get_client_data((*id).clone()).is_ok())
+                .filter(|id| connected(&dh, id))
                 .cloned(),
         );
         self.resolve_captures(shown.requests, false);
@@ -699,7 +711,9 @@ impl Pila {
 
     /// Close the prompt once nothing it asks about is left: no request, and
     /// none of the clients that asked connected. Every loop iteration
-    /// (`after_frames`): a disconnect comes with no request of its own.
+    /// (`after_frames`): a disconnect cancels the requests still pending
+    /// (the `destroyed` callbacks, `remove_pending_capture`), but one after
+    /// they were given up calls nothing.
     pub(crate) fn close_abandoned_capture_prompt(&mut self) {
         let Some(shown) = self.capture_permissions.shown.as_ref() else {
             return;
@@ -708,11 +722,7 @@ impl Pila {
             return;
         }
         let dh = self.display_handle.backend_handle();
-        if shown
-            .asked_by
-            .iter()
-            .any(|id| dh.get_client_data(id.clone()).is_ok())
-        {
+        if shown.asked_by.iter().any(|id| connected(&dh, id)) {
             return;
         }
         info!(

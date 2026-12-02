@@ -544,6 +544,23 @@ fn a_request_given_up_leaves_its_prompt_while_its_program_is_connected() {
     assert!(pila.state()["capture_permission"]["shown"].is_null());
 }
 
+/// A program gone with its request still on the prompt takes the prompt
+/// away: its request ends with it.
+#[test]
+fn a_program_gone_with_its_request_waiting_takes_its_prompt_away() {
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    let _session = start_ext_session(&client, "HEADLESS-1", "asked");
+    pila.wait("the prompt", |s| {
+        s["capture_permission"]["shown"]["requests"] == 1
+    });
+    drop(client);
+    pila.wait("prompt gone with its program", |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
+}
+
 /// On an output narrower than the prompt, the prompt and its buttons stay
 /// on it.
 #[test]
