@@ -33,8 +33,9 @@ by `scripts/check`.
   `vkcube`); torn frames never count as missed refreshes.
 - **Late rendering (`render-late`, `udev/render_late.rs`, bare metal):** In steady scenes, Pila
   holds frames and renders just before vblank. Logs and `scripts/check` report held frame counts,
-  margins, spare time before vblank, and end-to-end latency (redraw request to presenting vblank).
-  Run `PILA_CHECK_RENDER_LATE=false scripts/check` to compare against immediate rendering.
+  margins, spare time before vblank, and end-to-end latency (redraw request to presenting vblank;
+  `scripts/check` leaves out the 5-second intervals that tore, whose frames show at once and
+  would pull the average to near zero). Run `PILA_CHECK_RENDER_LATE=false scripts/check` to compare against immediate rendering.
 
 ## Separate subsystem lines
 

@@ -31,7 +31,8 @@ Additional `INFO` lines report unjudged metrics:
 - Whether secondary-GPU outputs fell back to CPU copies.
 - Idle redraw counts per output (`idle`, at most one per refresh on bare metal).
 - GPU frame times per output (`gpu_avg_ms`, `gpu_max_ms`, when native fences are available).
-- Bare metal: per-output latency, late-rendered frame counts, margins, and spare time before vblank.
+- Bare metal: per-output latency (leaving out intervals that tore, whose frames show at once),
+  late-rendered frame counts, margins, and spare time before vblank.
 - Event-loop post-frame housekeeping (`loop`): full-housekeeping frequency and CPU time.
 - Bare metal: direct scanout frame counts (`direct`) and torn frame counts (`torn`, via fullscreen
   `vkcube` with vsync off when installed).
