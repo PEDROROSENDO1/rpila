@@ -772,10 +772,10 @@ clipboard (`grim`, `slurp`, `wl-clipboard`). `Mod+Ctrl+S` saves the monitor unde
 screenshot tools also work normally.
 
 **App screenshots (portal):** When a browser, Flatpak, or other app requests a screenshot through
-`xdg-desktop-portal`, Pila handles it directly. If the portal's permission store lets the app
-capture without prompting, it receives all monitors stitched in their current layout. Otherwise,
-Pila opens its picker panel with two tabs: **Screens** (monitors or a custom region) and **Windows**
-(a single window, even if covered or minimized). Switch tabs with `Tab` or a click, choose with
+`xdg-desktop-portal`, Pila handles it directly and always asks, even when the portal's permission
+store would let the app capture without prompting: it opens its picker panel with two tabs,
+**Screens** (a monitor, **All screens** with more than one monitor, stitched in their current
+layout, or a custom region) and **Windows** (a single window, even if covered or minimized). Switch tabs with `Tab` or a click, choose with
 clicks or arrow keys, then click **Take** (or press Enter) or **Cancel** (Escape). The cursor is
 omitted. Images are saved under `$XDG_RUNTIME_DIR/pila-screenshots` (last 10 kept until logout) and
 handed to the app.

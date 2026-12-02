@@ -1141,15 +1141,27 @@ fn screenshot_png(uri: &str) -> ((u32, u32), Vec<u8>) {
     ((info.width, info.height), pixels)
 }
 
+/// Ask for a screenshot and take what the picker selects first (Enter): the
+/// response and the picture's URI.
+fn screenshot_picked(pila: &mut TestPila, portal: &mut Portal) -> (u32, Option<String>) {
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    wait_picker(pila);
+    pila.key("Return");
+    asked.join().unwrap()
+}
+
 fn png_pixel(((width, _), pixels): &((u32, u32), Vec<u8>), x: u32, y: u32) -> [u8; 4] {
     let i = ((y * width + x) * 4) as usize;
     [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
 }
 
-/// An app its permission store lets take one unasked gets every output at
-/// once, as it shows, without a question.
+/// Every screenshot is asked about, even one the app's permission store
+/// lets it take unasked: nothing of the screen is taken without the user
+/// picking it (a `deny` rule or a program outside a sandbox calling the
+/// portal's backend itself can't get around it). One output: no tile for
+/// all of them.
 #[test]
-fn a_screenshot_taken_unasked_is_the_whole_screen() {
+fn a_screenshot_is_asked_for_even_when_the_permission_store_allows_it() {
     let (mut pila, bus, _pipewire) = start();
     let client = pila.client();
     client.window("shot").size(200, 150).color(BLUE).create();
@@ -1157,16 +1169,21 @@ fn a_screenshot_taken_unasked_is_the_whole_screen() {
     pila.settle();
     let expected = pila.pixel(x as f64, y as f64);
     let mut portal = Portal::connect(&bus.address);
-    let (response, uri) = portal
-        .screenshot("org.example.Browser", false, true)
-        .join()
-        .unwrap();
-    assert_eq!(response, 0, "Screenshot");
-    assert_eq!(
-        pila.state()["share_picker"]["shown"],
-        false,
-        "nothing asked"
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    assert_eq!(picker["screenshot"], true);
+    assert!(
+        !picker["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "all"),
+        "{}",
+        picker["kinds"]
     );
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
     let png = screenshot_png(&uri.expect("its URI"));
     assert_eq!(png.0, (640, 480), "the output's size");
     assert_eq!(png_pixel(&png, x, y), expected, "the window in it");
@@ -1181,10 +1198,7 @@ fn a_screenshot_is_written_off_the_event_loop() {
         .as_u64()
         .expect("copies_off_loop");
     let mut portal = Portal::connect(&bus.address);
-    let (response, uri) = portal
-        .screenshot("org.example.Browser", false, true)
-        .join()
-        .unwrap();
+    let (response, uri) = screenshot_picked(&mut pila, &mut portal);
     assert_eq!(response, 0, "Screenshot");
     assert!(uri.is_some(), "its URI");
     assert_eq!(pila.state()["copies_off_loop"], before + 1);
@@ -1230,26 +1244,55 @@ fn a_screenshot_of_what_the_user_picks() {
     assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
 }
 
-/// With two outputs side by side, a screenshot taken unasked is both, as
-/// they're laid out.
+/// With two outputs side by side, the picker offers a screenshot of every
+/// output after them, a tile with each one's preview where it is; picked, it
+/// is both, as they're laid out. A share isn't offered it.
 #[test]
-fn a_screenshot_taken_unasked_covers_every_output() {
-    let (mut pila, bus, _pipewire) = start_with("A:640x480,B:640x480");
+fn a_screenshot_of_every_output_is_them_all_as_laid_out() {
+    let (mut pila, bus, _pipewire) = start_with("A:1280x800,B:1280x800");
     let client = pila.client();
-    pila.move_to(960.0, 240.0);
+    pila.move_to(1920.0, 400.0);
     client.window("right").size(200, 150).color(BLUE).create();
     let (x, y) = window_center(&mut pila, "right");
-    assert!(x >= 640, "the window on B: {x}");
+    assert!(x >= 1280, "the window on B: {x}");
     pila.settle();
     let expected = pila.pixel(x as f64, y as f64);
     let mut portal = Portal::connect(&bus.address);
-    let (response, uri) = portal
-        .screenshot("org.example.Browser", false, true)
-        .join()
-        .unwrap();
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    assert_eq!(
+        picker["kinds"],
+        serde_json::json!(["output", "output", "all", "region", "window"])
+    );
+    // Its tile shows both outputs' previews, the layout fitted in it: B's
+    // window where it is.
+    let slot = picker["tile_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|i| i == 2)
+        .expect("its tile shown");
+    let (tx, ty, tw, th) = rect(&picker["tiles"][slot]);
+    let fit = (tw as f64 / 2560.0).min(th as f64 / 800.0);
+    let (left, top) = (
+        tx as f64 + (tw as f64 - 2560.0 * fit) / 2.0,
+        ty as f64 + (th as f64 - 800.0 * fit) / 2.0,
+    );
+    pila.wait_pixel(
+        (left + x as f64 * fit).round(),
+        (top + y as f64 * fit).round(),
+        expected,
+    );
+    let (cx, cy) = tile_of(&picker, 2);
+    pila.click_at(cx, cy);
+    pila.wait("every output selected", |s| {
+        s["share_picker"]["selected"] == 2
+    });
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
     assert_eq!(response, 0, "Screenshot");
     let png = screenshot_png(&uri.expect("its URI"));
-    assert_eq!(png.0, (1280, 480), "both outputs");
+    assert_eq!(png.0, (2560, 800), "both outputs");
     assert_eq!(png_pixel(&png, x, y), expected, "the window on B in it");
 }
 
@@ -1886,12 +1929,9 @@ fn a_region_shared_is_outlined_on_the_screen_alone() {
     pila.move_to(600.0, 450.0);
     pila.wait_pixel_is(outside.0, outside.1, "the outline", |p| p != before);
 
-    // Not in a screenshot of the whole screen.
+    // Not in a screenshot of the screen.
     let png = screenshot_png(
-        &portal
-            .screenshot("org.example.Browser", false, true)
-            .join()
-            .unwrap()
+        &screenshot_picked(&mut pila, &mut portal)
             .1
             .expect("its URI"),
     );

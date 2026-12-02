@@ -109,13 +109,8 @@ pub enum Request {
     Start(crate::screencast::Share),
     /// The app (or xdg-desktop-portal) closed `session`: stop its streams.
     Close { session: String },
-    /// A screenshot, answered with its file's URI: of every output at once,
-    /// or of what the user picks (`ask`: the app wants to choose, or has no
-    /// permission to take one unasked).
-    Screenshot {
-        ask: bool,
-        shot: crate::screenshot::Shot,
-    },
+    /// A screenshot of what the user picks, answered with its file's URI.
+    Screenshot { shot: crate::screenshot::Shot },
     /// A color the user picks on the screen (`color_pick.rs`).
     PickColor {
         reply: Reply<Result<crate::color_pick::Color, Refused>>,
@@ -711,20 +706,13 @@ impl Screenshot {
         _handle: OwnedObjectPath,
         app_id: String,
         parent_window: String,
-        options: HashMap<String, OwnedVariant>,
+        _options: HashMap<String, OwnedVariant>,
     ) -> (u32, Results) {
-        let flag = |key: &str| {
-            options
-                .get(key)
-                .and_then(|v| bool::try_from(v).ok())
-                .unwrap_or(false)
-        };
-        // Taken unasked only when the app doesn't want to choose and
-        // xdg-desktop-portal says it may (its permission store).
-        let ask = flag("interactive") || !flag("permission_store_checked");
-        debug!(app_id, ask, "portal: screenshot");
+        // Always asked, whatever `interactive` and `permission_store_checked`
+        // say: any program on the session bus can call this and set them, so
+        // nothing of the screen is taken unless the user picks it.
+        debug!(app_id, "portal: screenshot");
         let taken = self::ask(&self.send, |reply| Request::Screenshot {
-            ask,
             shot: crate::screenshot::Shot {
                 app: app_name(&app_id, &data_dirs()),
                 parent: parent_handle(&parent_window),

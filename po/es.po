@@ -229,6 +229,10 @@ msgid "Quit Pila?"
 msgstr "¿Salir de Pila?"
 
 #: src/share_picker.rs
+msgid "All screens"
+msgstr "Todas las pantallas"
+
+#: src/share_picker.rs
 msgid "Region"
 msgstr "Región"
 

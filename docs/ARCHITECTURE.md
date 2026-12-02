@@ -1240,12 +1240,13 @@ Key flows and invariants:
     renegotiate via `update_params`; scale changes reset the damage tracker. Target loss or PipeWire
     errors end the cast and notify the app (`portal::end_session` → `Closed`).
 - **Portal screenshots** (`screenshot.rs`, the portal's Screenshot interface beside ScreenCast,
-  `portal::Request::Screenshot`): taken unasked (`portal_screenshot`) only when the app doesn't
-  want to choose and xdg-desktop-portal says its permission store allows it
-  (`permission_store_checked`): every output's layout at once, at the largest output scale
-  (`screenshot_geometry`, each output's elements drawn at its place); otherwise the request
-  waits for the share picker as an `Ask::Screenshot`, and what's picked is taken
-  (`take_screenshot`: an output, or a window alone as screen captures draw it). Never while
+  `portal::Request::Screenshot`): never taken unasked, whatever `interactive` and
+  `permission_store_checked` say (anything on the session bus can call the backend and set them):
+  the request waits for the share picker as an `Ask::Screenshot` (`portal_screenshot`), and
+  what's picked is taken (`take_screenshot`: an output, a region, a window alone as screen captures
+  draw it, or, with more than one output, every output's layout at once, at the largest output
+  scale, `screenshot_geometry`, each output's elements drawn at its place; its tile,
+  `Source::AllOutputs`, shows the outputs' previews again where they're laid out). Never while
   locked. No pointer. Drawn offscreen and read back as RGBA (`Captures::read_back`, finished by
   `when_copied`), then encoded as a PNG and written on a thread into
   `$XDG_RUNTIME_DIR/pila-screenshots` (private, each file made anew, `create_new`, so two saved

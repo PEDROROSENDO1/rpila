@@ -219,6 +219,10 @@ msgid "Quit Pila?"
 msgstr "退出 Pila？"
 
 #: src/share_picker.rs
+msgid "All screens"
+msgstr "所有屏幕"
+
+#: src/share_picker.rs
 msgid "Region"
 msgstr "区域"
 

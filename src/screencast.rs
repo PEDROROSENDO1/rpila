@@ -327,7 +327,7 @@ impl Pila {
             // Told the idle notifier with this iteration's input.
             Request::UserActivity => self.input_activity = true,
             Request::ScreenSaverActive { reply } => reply.send(self.is_locked()),
-            Request::Screenshot { ask, shot } => self.portal_screenshot(ask, shot),
+            Request::Screenshot { shot } => self.portal_screenshot(shot),
             Request::Close { session } => {
                 debug!(session, "portal: session closed");
                 self.screencast

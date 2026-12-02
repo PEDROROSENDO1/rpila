@@ -215,19 +215,22 @@ impl Ask {
 enum Source {
     /// An output, by name.
     Output(String),
+    /// Every output, as they're laid out: offered to a screenshot, with
+    /// more than one output.
+    AllOutputs,
     /// A region of an output, to drag once picked (`share_region.rs`).
     Region,
     Window(Window),
 }
 
 impl Shown {
-    /// How many screens (the outputs and the region), then windows, it
-    /// offers.
+    /// How many screens (the outputs, all of them and the region), then
+    /// windows, it offers.
     fn counts(&self) -> (usize, usize) {
         let outputs = self
             .sources
             .iter()
-            .filter(|s| matches!(s, Source::Output(_) | Source::Region))
+            .filter(|s| matches!(s, Source::Output(_) | Source::AllOutputs | Source::Region))
             .count();
         (outputs, self.sources.len() - outputs)
     }
@@ -532,6 +535,9 @@ pub struct ScenePicker {
     pub region: Option<crate::share_region::SceneRegion>,
     /// The region tile shown, if it is.
     pub region_tile: Option<Rectangle<i32, Logical>>,
+    /// The tile of every output: each output's preview where it is in the
+    /// layout, fitted in the tile (by name, as `previews`).
+    pub all_outputs: Vec<(String, Rectangle<i32, Logical>)>,
     buffers: Rc<RefCell<Buffers>>,
 }
 
@@ -589,8 +595,12 @@ impl Pila {
         let mut sources: Vec<Source> = Vec::new();
         if wanted.monitors {
             sources.extend(outputs.iter().map(|(_, name)| Source::Output(name.clone())));
+            if matches!(ask, Ask::Screenshot(_)) && outputs.len() > 1 {
+                sources.push(Source::AllOutputs);
+            }
             sources.push(Source::Region);
         }
+        let screens = sources.len();
         if wanted.windows {
             let windows = self
                 .windows
@@ -611,11 +621,8 @@ impl Pila {
         } else {
             (0, Tab::Windows)
         };
-        let other_selected = if wanted.monitors {
-            outputs.len() + 1
-        } else {
-            0
-        };
+        // The first window, on the other tab.
+        let other_selected = if wanted.monitors { screens } else { 0 };
         // Modal, in front of everything: nothing else of Pila's stays open.
         self.close_transient_panels();
         // An app the portal doesn't name (one outside a sandbox) goes by the
@@ -767,6 +774,7 @@ impl Pila {
         }
         let target = match shown.sources.get(shown.selected) {
             Some(Source::Region) => return self.start_region_select(),
+            Some(Source::AllOutputs) => return self.take_all_outputs(),
             Some(Source::Output(name)) => self
                 .space
                 .outputs()
@@ -778,6 +786,19 @@ impl Pila {
             None => None,
         };
         self.finish_share_pick(target);
+    }
+
+    /// Every output picked: a screenshot of them all, as they're laid out
+    /// (a share isn't offered it), and the next request asked.
+    fn take_all_outputs(&mut self) {
+        let Some(shown) = self.take_share_picker() else {
+            return;
+        };
+        match shown.ask {
+            Ask::Screenshot(shot) => self.take_screenshot(None, shot.reply),
+            ask @ Ask::Cast(_) => ask.cancel(),
+        }
+        self.show_waiting_panels();
     }
 
     /// Share or take `target`, picked (`None`: it went meanwhile, and the
@@ -977,9 +998,11 @@ impl Pila {
         let mut previews = Vec::new();
         let mut shown_windows = Vec::new();
         let mut region_tile = None;
+        let mut all_outputs = Vec::new();
         for (tile, index) in layout.tiles.iter().zip(&layout.shown) {
             match shown.sources.get(*index) {
                 Some(Source::Region) => region_tile = Some(*tile),
+                Some(Source::AllOutputs) => all_outputs = self.all_outputs_previews(*tile),
                 Some(Source::Output(name)) => {
                     let Some(source) = self.space.outputs().find(|o| &o.name() == name) else {
                         continue;
@@ -1005,8 +1028,37 @@ impl Pila {
             rounding: crate::panel::rounding(&self.config),
             region: self.scene_region(),
             region_tile,
+            all_outputs,
             buffers: self.share_picker.buffers.clone(),
         })
+    }
+
+    /// Where each output's preview goes in the tile of every output `tile`:
+    /// the layout fitted in it.
+    fn all_outputs_previews(
+        &self,
+        tile: Rectangle<i32, Logical>,
+    ) -> Vec<(String, Rectangle<i32, Logical>)> {
+        let geos: Vec<_> = self
+            .space
+            .outputs()
+            .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?)))
+            .collect();
+        let Some(layout) = geos.iter().map(|(_, geo)| *geo).reduce(|a, b| a.merge(b)) else {
+            return Vec::new();
+        };
+        let fitted = preview_rect(tile, layout.size);
+        let fit = f64::from(fitted.size.w) / f64::from(layout.size.w.max(1));
+        let at = |v: i32| (f64::from(v) * fit).round() as i32;
+        geos.into_iter()
+            .map(|(name, geo)| {
+                let from = geo.loc - layout.loc;
+                let loc = fitted.loc + Point::from((at(from.x), at(from.y)));
+                let end =
+                    fitted.loc + Point::from((at(from.x + geo.size.w), at(from.y + geo.size.h)));
+                (name, Rectangle::from_extremities(loc, end))
+            })
+            .collect()
     }
 
     /// A window committed: if the picker shows it, its output is redrawn,
@@ -1131,6 +1183,7 @@ impl Pila {
                         .unwrap_or_default();
                     format!("{name}{size}")
                 }
+                Some(Source::AllOutputs) => tr("All screens").to_string(),
                 Some(Source::Region) => tr("Region").to_string(),
                 Some(Source::Window(window)) => crate::switcher_view::caption(
                     &crate::foreign_toplevel::title(window),
@@ -1195,11 +1248,13 @@ impl Pila {
             // Outputs by name, windows by app id.
             "sources": shown.sources.iter().map(|source| match source {
                 Source::Output(name) => name.clone(),
+                Source::AllOutputs => "all".to_string(),
                 Source::Region => "region".to_string(),
                 Source::Window(window) => crate::foreign_toplevel::app_id(window),
             }).collect::<Vec<_>>(),
             "kinds": shown.sources.iter().map(|source| match source {
                 Source::Output(_) => "output",
+                Source::AllOutputs => "all",
                 Source::Region => "region",
                 Source::Window(_) => "window",
             }).collect::<Vec<_>>(),
@@ -1357,6 +1412,21 @@ pub fn elements(
         elements.extend(text.element(renderer, layout.panel, origin, scale));
     }
     for (name, rect) in &view.previews {
+        if let Some(preview) = buffers.previews.get(name) {
+            elements.push(crate::render::texture_element(
+                preview.buffer(),
+                preview.size(),
+                rect.to_f64(),
+                1.0,
+                origin,
+                scale,
+            ));
+        }
+    }
+
+    // The tile of every output: their previews again, smaller, as they're
+    // laid out.
+    for (name, rect) in &view.all_outputs {
         if let Some(preview) = buffers.previews.get(name) {
             elements.push(crate::render::texture_element(
                 preview.buffer(),

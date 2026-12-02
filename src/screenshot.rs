@@ -1,9 +1,10 @@
-//! Screenshots for the desktop portal Pila serves (`portal.rs`): an app that
-//! may take one unasked (it doesn't want to choose, and xdg-desktop-portal
-//! says its permission store allows it) gets every output at once, the whole
-//! layout as it shows, at the largest output scale; otherwise the share
-//! picker asks what to take (`share_picker.rs`: an output or a window, the
-//! window alone as screen captures draw it). The pointer isn't in it.
+//! Screenshots for the desktop portal Pila serves (`portal.rs`), always of
+//! what the user picks in the share picker (`share_picker.rs`): an output,
+//! a region, a window (alone, as screen captures draw it), or with more than
+//! one output every output at once, the whole layout as it shows, at the
+//! largest output scale. Never unasked, whatever the app or its permission
+//! store says: anything on the session bus can call the portal's backend.
+//! The pointer isn't in it.
 //!
 //! The picture is drawn offscreen and read back (`Captures::read_back`, once
 //! the GPU is done: `Pila::when_copied`), then encoded as a PNG and written
@@ -41,20 +42,16 @@ pub struct Shot {
 }
 
 impl Pila {
-    /// The portal asks for a screenshot: taken now, of every output, or
-    /// once the user picks what (`ask`).
-    pub(crate) fn portal_screenshot(&mut self, ask: bool, shot: Shot) {
+    /// The portal asks for a screenshot: taken once the user picks what (an
+    /// output, a region, a window, or every output: `share_picker.rs`).
+    pub(crate) fn portal_screenshot(&mut self, shot: Shot) {
         if self.is_locked() {
             return shot.reply.send(Err(Refused::Cancelled));
         }
-        if ask {
-            self.screencast
-                .waiting
-                .push_back(crate::share_picker::Ask::Screenshot(shot));
-            self.show_share_picker();
-        } else {
-            self.take_screenshot(None, shot.reply);
-        }
+        self.screencast
+            .waiting
+            .push_back(crate::share_picker::Ask::Screenshot(shot));
+        self.show_share_picker();
     }
 
     /// Take a screenshot of `target` (`None`: every output, the whole
