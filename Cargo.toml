@@ -28,7 +28,7 @@ png = "0.18"
 # The translations of Pila's own text, `po/*.po`, embedded and read at
 # startup (`i18n.rs`): pure Rust, so no libintl and nothing to install.
 polib = "0.3"
-# The config file (`config.rs`).
+# The config file (`config/`).
 serde = { version = "1", features = ["derive"] }
 # `pila msg` (`ipc.rs`) and the headless backend's control socket (`test_control.rs`).
 serde_json = "1"

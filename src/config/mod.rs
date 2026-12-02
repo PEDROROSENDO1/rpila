@@ -1,0 +1,1180 @@
+//! Configuration: `~/.config/pila/config.toml` (or `$XDG_CONFIG_HOME/pila`,
+//! or `--config PATH`), then `PILA_*` environment overrides. See
+//! `config.example.toml` for every option; it's `EXAMPLE`, which `main`
+//! writes to the default path when nothing is there (`create_default_file`).
+//!
+//! The defaults are `EXAMPLE`'s active values, and nowhere else: a setting
+//! the user's file leaves out is taken from it (`Config::parse_with`), and
+//! one neither sets is an error (`need`), not a value written here. Only what
+//! depends on the machine (`mod`, `terminal`, the keymap) is worked out here
+//! when unset. The default bindings and gestures are `EXAMPLE`'s `[bindings]`
+//! and `[gestures]`, which come before the user's (Mod is Super on a TTY and
+//! Alt nested, unless configured; see `mod`/`PILA_MOD`), told to users in
+//! `docs/MANUAL.md` and the man page, which tests check list every one; the
+//! actions are `NAMED_ACTIONS` and `ACTIONS_WITH_ARGUMENT`, which
+//! `config.example.toml` lists (checked too).
+//! The mouse bindings: Mod+left drag moves a window, Mod+right drag resizes it
+//! from the nearest corner. A binding's key may also be a mouse wheel's notch
+//! (`WheelScrollDown`, ...: `Trigger::Wheel`, run by `input.rs`).
+//!
+//! `[bindings]` in the config adds to or replaces the default bindings
+//! (`"Mod+Shift+Return" = "spawn kitty -e htop"`, `"Mod+J" = "none"`); the
+//! modifiers of a binding must match the pressed ones exactly. The VT switch
+//! comes from the keymap (`XF86_Switch_VT_N` keysyms), so it's handled in the
+//! keyboard filter and can't be rebound; the mouse bindings aren't
+//! configurable yet.
+//!
+//! A bare modifier (`"Mod"`, `"Super"`, `"Alt"`, `"Ctrl"`) is a tap: it runs
+//! when that key is released with no other key, button, scroll, gesture or
+//! touch since its press (`input.rs`), never on the press (`action_for`
+//! skips modifier keys; `tap_action` looks taps up).
+//!
+//! Nested, Alt is the default because a host desktop such as GNOME grabs
+//! Super while pila runs inside it.
+
+mod bindings;
+mod input;
+mod look;
+mod outputs;
+#[cfg(test)]
+mod tests;
+
+pub use bindings::*;
+pub use input::*;
+pub use look::*;
+pub use outputs::*;
+
+use crate::edid::Monitor;
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+use smithay::{
+    input::keyboard::{Keysym, ModifiersState},
+    utils::Transform,
+};
+use tracing::{info, warn};
+
+/// The largest `corner-radius` (logical pixels). A window's corners are
+/// further limited by its size and the title bar's height (`rounded.rs`).
+pub const MAX_CORNER_RADIUS: u32 = 64;
+
+/// The largest `gaps` (logical pixels).
+pub const MAX_GAPS: u32 = 128;
+
+/// The most workspaces `workspaces` may ask for.
+pub const MAX_WORKSPACES: usize = 32;
+
+/// A TOML error as one line that starts with where and what ("line 3,
+/// column 3: unknown field ..."): notifications show only their first lines,
+/// and toml's own text starts with a snippet of the file.
+fn toml_error(text: &str, err: &toml::de::Error) -> String {
+    let message = err.message().trim();
+    let place = err.span().map(|span| {
+        let before = &text[..span.start.min(text.len())];
+        let line = before.matches('\n').count() + 1;
+        let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+        format!("line {line}, column {column}: ")
+    });
+    // A key combination outside [bindings], most likely from taking the `#`
+    // off a binding above the table's header: the fields that table expected
+    // don't help then.
+    let misplaced = message
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split('`').next())
+        .filter(|field| field.contains('+'))
+        .map(|field| format!("unknown field `{field}`: key bindings go under [bindings]"));
+    let message = misplaced.unwrap_or_else(|| message.to_string());
+    format!("{}{message}", place.unwrap_or_default())
+}
+
+/// `transform` in `[[output]]`: wl_output's names.
+pub(crate) fn parse_transform(text: &str) -> Result<Transform, String> {
+    Ok(match text {
+        "normal" => Transform::Normal,
+        "90" => Transform::_90,
+        "180" => Transform::_180,
+        "270" => Transform::_270,
+        "flipped" => Transform::Flipped,
+        "flipped-90" => Transform::Flipped90,
+        "flipped-180" => Transform::Flipped180,
+        "flipped-270" => Transform::Flipped270,
+        other => {
+            return Err(format!(
+                "unknown transform {other:?} (normal, 90, 180, 270, flipped, flipped-90, \
+                 flipped-180 or flipped-270)"
+            ))
+        }
+    })
+}
+
+/// An `[environment]` value as written: the variable's value, or `false` to
+/// remove it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a string (the variable's value), or false (to remove it)"
+)]
+enum EnvFile {
+    Set(String),
+    Remove(bool),
+}
+
+/// The variables Pila gives what it starts itself (`Pila::session_env`,
+/// `Pila::spawn`), which `[environment]` can't change: the session needs
+/// them as they are.
+pub const PILA_ENV: [&str; 7] = [
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "PILA_SOCKET",
+    "PILA_OUTPUT",
+];
+
+/// `[environment]`, validated: each variable with its value, `None` to
+/// remove it; Pila's own (`PILA_ENV`) left out, with a warning each.
+fn environment(
+    entries: BTreeMap<String, EnvFile>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut environment = Vec::new();
+    for (name, value) in entries {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(format!(
+                "[environment] {name:?}: a variable's name can't be empty or have \"=\""
+            ));
+        }
+        let value = match value {
+            EnvFile::Set(value) if value.contains('\0') => {
+                return Err(format!("[environment] {name}: a value can't have a NUL"))
+            }
+            EnvFile::Set(value) => Some(value),
+            EnvFile::Remove(false) => None,
+            EnvFile::Remove(true) => {
+                return Err(format!(
+                    "[environment] {name} = true: a value is a string (\"true\"), or false \
+                     to remove the variable"
+                ))
+            }
+        };
+        if PILA_ENV.contains(&name.as_str()) {
+            warnings.push(format!(
+                "[environment] {name}: Pila sets it itself for what it starts; left as Pila sets it"
+            ));
+            continue;
+        }
+        environment.push((name, value));
+    }
+    Ok(environment)
+}
+
+/// `user`'s fields, each one it leaves unset taken from `example`'s.
+macro_rules! or_example {
+    ($user:expr, $example:expr, $Type:ident { $($field:ident),* $(,)? }) => {{
+        let (user, example) = ($user, $example);
+        $Type { $($field: user.$field.or(example.$field)),* }
+    }};
+}
+use or_example;
+
+/// A setting's value, which the user's file or else `EXAMPLE` sets: there are
+/// no defaults in the code, so one neither sets is an error (a test makes
+/// sure `EXAMPLE` sets every one).
+fn need<T>(value: Option<T>, key: &str) -> Result<T, String> {
+    value.ok_or_else(|| {
+        format!("{key} isn't set, and the built-in config.example.toml doesn't set it either")
+    })
+}
+
+/// `render-gpu`: `"auto"` (`None`), or a DRM device's path under
+/// `/dev/dri` (a card, a render node, or a `by-path` link).
+fn parse_render_gpu(value: &str) -> Result<Option<std::path::PathBuf>, String> {
+    match value.trim() {
+        "auto" => Ok(None),
+        path if path.starts_with("/dev/dri/") => Ok(Some(path.into())),
+        other => Err(format!(
+            "render-gpu = {other:?}: \"auto\", or a device under /dev/dri \
+             (such as \"/dev/dri/by-path/pci-0000:01:00.0-card\")"
+        )),
+    }
+}
+
+/// `value` of `key` if it's within `range`; else an error that says the
+/// range, in `unit` ("pixels"; empty: none).
+fn in_range<T: PartialOrd + std::fmt::Display>(
+    value: T,
+    key: &str,
+    range: std::ops::RangeInclusive<T>,
+    unit: &str,
+) -> Result<T, String> {
+    if range.contains(&value) {
+        return Ok(value);
+    }
+    let unit = if unit.is_empty() {
+        String::new()
+    } else {
+        format!(" {unit}")
+    };
+    Err(format!(
+        "{key} = {value}: must be {} to {}{unit}",
+        range.start(),
+        range.end()
+    ))
+}
+
+/// The file's layout, before validation: everything optional, as the user's
+/// file may leave anything out (`EXAMPLE` fills it in).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct ConfigFile {
+    #[serde(rename = "mod")]
+    mod_key: Option<String>,
+    terminal: Option<String>,
+    launcher: Option<String>,
+    autostart: Option<Vec<String>>,
+    keyboard: KeyboardFile,
+    default_bindings: Option<bool>,
+    bindings: BTreeMap<String, BindingFile>,
+    gestures: BTreeMap<String, String>,
+    output: Vec<OutputFile>,
+    input: InputFile,
+    workspaces: Option<usize>,
+    corner_radius: Option<u32>,
+    rounded_corners: Option<crate::rounded::Corners>,
+    gaps: Option<u32>,
+    other_gpus: Option<bool>,
+    render_gpu: Option<String>,
+    direct_scanout: Option<bool>,
+    tearing: Option<bool>,
+    render_late: Option<bool>,
+    tool_configs: Option<bool>,
+    shadow: ShadowFile,
+    colors: ColorsFile,
+    animations: AnimationsFile,
+    cursor: CursorFile,
+    xwayland: XwaylandFile,
+    overview: OverviewFile,
+    idle: IdleFile,
+    wallpaper: WallpaperFile,
+    environment: BTreeMap<String, EnvFile>,
+    permissions: PermissionsFile,
+    #[serde(rename = "permission")]
+    permission_rules: Vec<PermissionRuleFile>,
+    #[serde(rename = "window-rule")]
+    window_rules: Vec<crate::rules::WindowRuleFile>,
+    #[serde(rename = "layer-rule")]
+    layer_rules: Vec<crate::rules::LayerRule>,
+}
+
+/// The `[xwayland]` `idle-timeout`s Pila takes, in seconds.
+pub const XWAYLAND_IDLE_TIMEOUTS: std::ops::RangeInclusive<u32> = 1..=3600;
+
+/// `[xwayland]`: how Pila runs Xwayland (`xwayland.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XwaylandConfig {
+    /// X11 apps can run: an X display is reserved for them and Xwayland
+    /// started when one connects. Off, nothing X is set up, and turned off
+    /// while Xwayland runs it stays for its apps but isn't started again.
+    pub enabled: bool,
+    /// Stop Xwayland this long after its last X11 client leaves (it starts
+    /// again with the next one). Unset, it runs until Pila exits once
+    /// started.
+    pub idle_timeout: Option<u32>,
+}
+
+/// `[xwayland]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct XwaylandFile {
+    enabled: Option<bool>,
+    idle_timeout: Option<u32>,
+}
+
+impl XwaylandFile {
+    fn or_example(self, example: Self) -> Self {
+        or_example!(
+            self,
+            example,
+            XwaylandFile {
+                enabled,
+                idle_timeout
+            }
+        )
+    }
+
+    fn validate(self) -> Result<XwaylandConfig, String> {
+        if let Some(seconds) = self.idle_timeout {
+            in_range(
+                seconds,
+                "xwayland.idle-timeout",
+                XWAYLAND_IDLE_TIMEOUTS,
+                "seconds",
+            )?;
+        }
+        Ok(XwaylandConfig {
+            enabled: need(self.enabled, "xwayland.enabled")?,
+            idle_timeout: self.idle_timeout,
+        })
+    }
+}
+
+/// `[overview]` (`overview.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverviewConfig {
+    /// The pointer pushed into a corner of the screen opens it (or closes
+    /// it).
+    pub hot_corner: bool,
+    /// Which corner.
+    pub hot_corner_position: Corner,
+    /// How far (logical pixels of motion) the pointer must be pushed past
+    /// the corner before it counts; 0: reaching it is enough.
+    pub hot_corner_pressure: u32,
+    /// How long (milliseconds) the pointer must stay in the corner.
+    pub hot_corner_delay: u32,
+}
+
+/// A corner of the screen (`hot-corner-position`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    /// Which way out of the screen the corner is: -1 or 1 on each axis.
+    pub fn outward(self) -> (f64, f64) {
+        match self {
+            Corner::TopLeft => (-1.0, -1.0),
+            Corner::TopRight => (1.0, -1.0),
+            Corner::BottomLeft => (-1.0, 1.0),
+            Corner::BottomRight => (1.0, 1.0),
+        }
+    }
+}
+
+/// `hot-corner-pressure`'s range, in logical pixels.
+pub const HOT_CORNER_PRESSURES: std::ops::RangeInclusive<u32> = 0..=2000;
+/// `hot-corner-delay`'s range, in milliseconds.
+pub const HOT_CORNER_DELAYS: std::ops::RangeInclusive<u32> = 0..=5000;
+
+/// `[overview]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct OverviewFile {
+    hot_corner: Option<bool>,
+    hot_corner_position: Option<Corner>,
+    hot_corner_pressure: Option<u32>,
+    hot_corner_delay: Option<u32>,
+}
+
+impl OverviewFile {
+    fn or_example(self, example: Self) -> Self {
+        or_example!(
+            self,
+            example,
+            OverviewFile {
+                hot_corner,
+                hot_corner_position,
+                hot_corner_pressure,
+                hot_corner_delay
+            }
+        )
+    }
+
+    fn validate(self) -> Result<OverviewConfig, String> {
+        let key = "overview.hot-corner-pressure";
+        let pressure = in_range(
+            need(self.hot_corner_pressure, key)?,
+            key,
+            HOT_CORNER_PRESSURES,
+            "pixels",
+        )?;
+        let key = "overview.hot-corner-delay";
+        let delay = in_range(
+            need(self.hot_corner_delay, key)?,
+            key,
+            HOT_CORNER_DELAYS,
+            "milliseconds",
+        )?;
+        Ok(OverviewConfig {
+            hot_corner: need(self.hot_corner, "overview.hot-corner")?,
+            hot_corner_position: need(self.hot_corner_position, "overview.hot-corner-position")?,
+            hot_corner_pressure: pressure,
+            hot_corner_delay: delay,
+        })
+    }
+}
+
+/// `[permissions]`, validated (`permissions.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionsConfig {
+    /// Enforce screen capture permissions for direct Wayland capture protocols.
+    pub enforce: bool,
+    /// Light a monitor's top edge while it's captured (`capture_indicator.rs`).
+    pub indicator: bool,
+    /// Show what's captured in the system tray, with a Stop for each (`tray.rs`).
+    pub tray: bool,
+}
+
+/// `[permissions]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct PermissionsFile {
+    enforce: Option<bool>,
+    indicator: Option<bool>,
+    tray: Option<bool>,
+}
+
+impl PermissionsFile {
+    fn or_example(self, example: Self) -> Self {
+        or_example!(
+            self,
+            example,
+            PermissionsFile {
+                enforce,
+                indicator,
+                tray
+            }
+        )
+    }
+
+    fn validate(self) -> Result<PermissionsConfig, String> {
+        Ok(PermissionsConfig {
+            enforce: need(self.enforce, "permissions.enforce")?,
+            indicator: need(self.indicator, "permissions.indicator")?,
+            tray: need(self.tray, "permissions.tray")?,
+        })
+    }
+}
+
+/// What a `[[permission]]` rule decides for matching executables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionAccess {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// A validated `[[permission]]` rule (`permissions.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionRule {
+    /// Executable path pattern (`*` wildcards).
+    pub executable: String,
+    pub access: PermissionAccess,
+}
+
+/// `[[permission]]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct PermissionRuleFile {
+    executable: Option<String>,
+    access: Option<PermissionAccess>,
+}
+
+impl PermissionRuleFile {
+    fn validate(self, index: usize) -> Result<PermissionRule, String> {
+        let executable = self
+            .executable
+            .filter(|e| !e.trim().is_empty())
+            .ok_or_else(|| {
+                format!("permission {index}: no executable (e.g. executable = \"/usr/bin/grim\")")
+            })?;
+        let access = self
+            .access
+            .ok_or_else(|| format!("permission {index}: no access (allow, ask or deny)"))?;
+        Ok(PermissionRule { executable, access })
+    }
+}
+
+/// A time in seconds as written, or `false` for never.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a time in seconds (e.g. 600), or false for never"
+)]
+enum SecondsFile {
+    Never(bool),
+    Seconds(u32),
+}
+
+/// `[idle]` as written: an old file's. Turning the monitors off after a
+/// while is swayidle's job (the example's `autostart`); the key is still
+/// read, so such a file keeps working, and a time in it gets a warning.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct IdleFile {
+    monitors_off: Option<SecondsFile>,
+}
+
+impl IdleFile {
+    /// The warning for a time Pila no longer acts on, with the swayidle
+    /// command that does it.
+    fn warning(&self) -> Option<String> {
+        let seconds = match self.monitors_off? {
+            SecondsFile::Never(false) => return None,
+            SecondsFile::Never(true) => 600,
+            SecondsFile::Seconds(seconds) => seconds,
+        };
+        Some(format!(
+            "idle.monitors-off: Pila no longer turns the monitors off itself, swayidle does: \
+             remove [idle] and put \"swayidle -w timeout {seconds} 'pila msg action \
+             power-off-monitors'\" in `autostart` (the example's also locks the screen)"
+        ))
+    }
+}
+
+/// `[wallpaper]` as written: an old file's. The wallpaper is swaybg's job
+/// (`autostart`); the section is still read, so such a file keeps working,
+/// and an image in it gets a warning with the swaybg line that draws it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct WallpaperFile {
+    image: Option<String>,
+    fit: Option<String>,
+}
+
+impl WallpaperFile {
+    fn warning(&self) -> Option<String> {
+        let image = self.image.as_deref().filter(|image| !image.is_empty())?;
+        // `~/` outside the quotes, for the shell to expand.
+        let (tilde, path) = match image.strip_prefix("~/") {
+            Some(rest) => ("~/", rest),
+            None => ("", image),
+        };
+        let quoted = format!("{tilde}'{}'", path.replace('\'', r"'\''"));
+        // swaybg's modes have the names `fit` took.
+        let mode = self.fit.as_deref().unwrap_or("fill");
+        Some(format!(
+            "[wallpaper]: Pila no longer draws the wallpaper, swaybg does: remove [wallpaper] \
+             and put \"swaybg -i {quoted} -m {mode}\" in `autostart`"
+        ))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub mod_key: ModKey,
+    /// The Mod used when neither the file nor `PILA_MOD` sets one (depends on
+    /// the backend; kept so a reload parses the same way).
+    pub default_mod: ModKey,
+    /// `None`: the first of `TERMINALS` that is installed (`terminal_command`).
+    pub terminal: Option<String>,
+    /// `None`: no launcher (`launcher = ""`; unset, `EXAMPLE`'s
+    /// `fuzzel`).
+    pub launcher: Option<String>,
+    /// Commands run at startup (when no `-c` is given; unset, `EXAMPLE`'s
+    /// `waybar`).
+    pub autostart: Vec<String>,
+    pub keyboard: KeyboardConfig,
+    pub bindings: Vec<Binding>,
+    /// Touchpad swipes pila handles (the others reach the clients).
+    pub gestures: Vec<(Gesture, Action)>,
+    pub outputs: Vec<OutputConfig>,
+    pub input: InputConfig,
+    /// How many workspaces there are (`workspaces.rs`).
+    pub workspaces: usize,
+    /// Window corner radius in logical pixels; 0 is square (`rounded.rs`).
+    pub corner_radius: u32,
+    /// Which of a window's corners it rounds: the top ones (as GTK's own
+    /// windows) or all four.
+    pub rounded_corners: crate::rounded::Corners,
+    /// Room around maximized windows, and around and between snapped ones,
+    /// in logical pixels (`snap::side_rect`, `snap::gapped`).
+    pub gaps: u32,
+    /// Whether monitors on the seat's other GPUs are used, drawn on the
+    /// primary and copied over (`udev/secondary.rs`). Off in `EXAMPLE`:
+    /// untried on real hardware.
+    pub other_gpus: bool,
+    /// The GPU that renders, as `render-gpu` names it: `None` for `auto`
+    /// (`udev/primary.rs` picks one). Read at startup.
+    pub render_gpu: Option<std::path::PathBuf>,
+    /// Whether a client's buffer that is all an output shows (a fullscreen
+    /// video or game) goes to the screen as it is, with no frame of Pila's
+    /// own (`udev/draw.rs::frame_flags`).
+    pub direct_scanout: bool,
+    /// Whether a fullscreen window that asks for it (wp-tearing-control: a
+    /// game with vsync off) has its frames shown at once, torn, rather than at
+    /// the next vblank (`tearing.rs`).
+    pub tearing: bool,
+    /// Whether a frame is drawn as close to its vblank as it safely can be,
+    /// for less latency (`udev/render_late.rs`).
+    pub render_late: bool,
+    /// Whether Pila writes its own configuration for the tools it starts
+    /// where the user has none, at startup (`tool_configs.rs`).
+    pub tool_configs: bool,
+    pub shadow: ShadowConfig,
+    pub colors: Colors,
+    /// Which animations play and how long they last (`animation.rs`).
+    pub animations: AnimationsConfig,
+    /// `[cursor]`: shake to find it.
+    pub cursor: CursorConfig,
+    /// `[xwayland]`: stopping it when unused.
+    pub xwayland: XwaylandConfig,
+    /// `[overview]`: how it opens besides its binding (`overview.rs`).
+    pub overview: OverviewConfig,
+    /// `[permissions]` and `[[permission]]`: screen capture permissions
+    /// (`permissions.rs`).
+    pub permissions: PermissionsConfig,
+    pub permission_rules: Vec<PermissionRule>,
+    /// `[[window-rule]]` and `[[layer-rule]]`, in order (`rules.rs`).
+    pub window_rules: Vec<crate::rules::WindowRule>,
+    pub layer_rules: Vec<crate::rules::LayerRule>,
+    /// Mistakes that leave the file valid but surely not doing what was
+    /// meant (an `[[output]]` named twice): shown by `--check-config` and in
+    /// a notification when it's loaded.
+    pub warnings: Vec<String>,
+    /// `[environment]`: variables for everything Pila starts, set (`Some`)
+    /// or removed (`None`), before Pila's own (`PILA_ENV`).
+    pub environment: Vec<(String, Option<String>)>,
+}
+
+/// Terminals tried in order when `terminal` isn't set.
+pub const TERMINALS: &[&str] = &[
+    "kitty",
+    "foot",
+    "alacritty",
+    "ghostty",
+    "wezterm",
+    "konsole",
+    "gnome-terminal",
+    "xterm",
+];
+
+/// Whether `program` is an executable file in a `PATH` directory.
+pub(crate) fn in_path(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        std::fs::metadata(dir.join(program))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// A non-empty `PILA_*` environment variable.
+fn env_override(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+impl Default for Config {
+    /// `EXAMPLE` as it is.
+    #[expect(clippy::expect_used, reason = "the built-in example; a test parses it")]
+    fn default() -> Self {
+        Self::from_toml("", &|_| None).expect("the example is valid")
+    }
+}
+
+/// `config.example.toml`: every option, the defaults active and the examples
+/// commented out. It's the only place the defaults are written: what a user's
+/// file leaves out is taken from it (`Config::parse_with`). Pila writes it to
+/// the default path when nothing is there (`create_default_file`).
+pub const EXAMPLE: &str = include_str!("../../config.example.toml");
+
+/// Write `EXAMPLE` to `path`, creating its directories, unless something is
+/// there already (a file, or a symlink, even a broken one). `Ok(true)` when it
+/// wrote it.
+pub fn create_default_file(path: &Path) -> std::io::Result<bool> {
+    create_new_file(path, EXAMPLE)
+}
+
+/// `EXAMPLE`'s own `launcher`, `autostart` and `[bindings]` commands, parsed
+/// once.
+#[derive(Default, Deserialize)]
+struct ExampleCommands {
+    #[serde(default)]
+    launcher: Option<String>,
+    #[serde(default)]
+    autostart: Vec<String>,
+    /// Each binding's action, as written (a string, or a table's `action`).
+    #[serde(default)]
+    bindings: std::collections::BTreeMap<String, toml::Value>,
+}
+
+fn example_commands_parsed() -> &'static ExampleCommands {
+    static PARSED: std::sync::OnceLock<ExampleCommands> = std::sync::OnceLock::new();
+    // Tested to parse (`example_config_is_valid`); the rest is ignored here.
+    PARSED.get_or_init(|| toml::from_str(EXAMPLE).unwrap_or_default())
+}
+
+/// `EXAMPLE`'s own `autostart` commands: the defaults, which a file made from
+/// it (`create_default_file`) holds too, as opposed to commands the user
+/// chose (`Pila::autostart_installed`).
+pub fn example_autostart() -> &'static [String] {
+    &example_commands_parsed().autostart
+}
+
+/// Whether `command` is, as written, one of `EXAMPLE`'s own commands: its
+/// `launcher`, one of its `autostart` or one of its `[bindings]` spawns (the
+/// lock key's swaylock: `tool_configs::with_configs`).
+pub fn is_example_command(command: &str) -> bool {
+    let example = example_commands_parsed();
+    let spawns = example.bindings.values().filter_map(|value| {
+        let action = match value {
+            toml::Value::Table(table) => table.get("action")?,
+            action => action,
+        };
+        action.as_str()?.trim().strip_prefix("spawn ")
+    });
+    example.launcher.as_deref() == Some(command)
+        || example.autostart.iter().any(|c| c == command)
+        || spawns.map(str::trim).any(|c| c == command)
+}
+
+/// Write `contents` to `path`, creating its directories, unless something is
+/// there already (a file, or a symlink, even a broken one). `Ok(true)` when it
+/// wrote it.
+pub fn create_new_file(path: &Path, contents: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    // `create_new` (O_EXCL): never over what's there, a link included, even
+    // one whose file isn't there yet (it's the user's).
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    file.write_all(contents.as_bytes())?;
+    Ok(true)
+}
+
+/// The user's configuration directory: `$XDG_CONFIG_HOME`, else `~/.config`.
+pub fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
+impl Config {
+    /// The config file pila reads without `--config`.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(config_home()?.join("pila/config.toml"))
+    }
+
+    /// The file pila reads: `explicit` (`--config`) or the default path.
+    pub fn path(explicit: Option<&Path>) -> Option<PathBuf> {
+        explicit.map(Path::to_path_buf).or_else(Self::default_path)
+    }
+
+    /// Read `path` and apply `PILA_*` overrides. A missing file means the
+    /// defaults; an unreadable or invalid one is an error.
+    pub fn read(path: Option<&Path>, default_mod: ModKey) -> Result<Self, String> {
+        let text = match path {
+            Some(path) => match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    info!(path = %path.display(), "loading config");
+                    text
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(err) => return Err(format!("can't read {}: {err}", path.display())),
+            },
+            None => String::new(),
+        };
+        if text.is_empty() {
+            info!("no config file; using the defaults (see config.example.toml)");
+        }
+        Self::parse(&text, &env_override, default_mod)
+    }
+
+    /// `read` at startup: an invalid file is logged and ignored, since a typo
+    /// shouldn't leave you without a desktop. The error comes back too, to be
+    /// shown once there's a desktop to show it on.
+    pub fn load(path: Option<&Path>, default_mod: ModKey) -> (Self, Option<String>) {
+        match Self::read(path, default_mod) {
+            Ok(config) => (config, None),
+            Err(err) => {
+                warn!(%err, "invalid config; using defaults");
+                let config = Self::parse("", &env_override, default_mod).unwrap_or_default();
+                (config, Some(err))
+            }
+        }
+    }
+
+    /// Parse a config file's contents with Alt as the default Mod; `env`
+    /// looks up `PILA_*` overrides.
+    pub fn from_toml(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+        Self::parse(text, env, ModKey::Alt)
+    }
+
+    /// `from_toml` with the Mod to use when none is configured.
+    pub fn parse(
+        text: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+        default_mod: ModKey,
+    ) -> Result<Self, String> {
+        Self::parse_with(text, EXAMPLE, env, default_mod)
+    }
+
+    /// `parse` with `example` for the defaults: every setting `text` leaves
+    /// out is `example`'s, and the bindings and gestures are `example`'s and
+    /// then `text`'s.
+    fn parse_with(
+        text: &str,
+        example: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+        default_mod: ModKey,
+    ) -> Result<Self, String> {
+        let file: ConfigFile = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+        let example: ConfigFile = toml::from_str(example).map_err(|err| {
+            format!(
+                "the built-in config.example.toml: {}",
+                toml_error(example, &err)
+            )
+        })?;
+
+        let mod_key = match env("PILA_MOD").or(file.mod_key).or(example.mod_key) {
+            Some(name) => ModKey::parse(&name)?,
+            None => default_mod,
+        };
+        let terminal = env("PILA_TERMINAL").or(file.terminal).or(example.terminal);
+        // "" (or blank) is none.
+        let launcher = env("PILA_LAUNCHER")
+            .or(file.launcher)
+            .or(example.launcher)
+            .filter(|launcher| !launcher.trim().is_empty());
+        // Unset in both: nothing to start.
+        let autostart = file.autostart.or(example.autostart).unwrap_or_default();
+
+        let workspaces = in_range(
+            need(file.workspaces.or(example.workspaces), "workspaces")?,
+            "workspaces",
+            1..=MAX_WORKSPACES,
+            "",
+        )?;
+        let corner_radius = in_range(
+            need(
+                file.corner_radius.or(example.corner_radius),
+                "corner-radius",
+            )?,
+            "corner-radius",
+            0..=MAX_CORNER_RADIUS,
+            "",
+        )?;
+        let gaps = in_range(
+            need(file.gaps.or(example.gaps), "gaps")?,
+            "gaps",
+            0..=MAX_GAPS,
+            "",
+        )?;
+        let rounded_corners = need(
+            file.rounded_corners.or(example.rounded_corners),
+            "rounded-corners",
+        )?;
+        let flag = |user: Option<bool>, example: Option<bool>, key| need(user.or(example), key);
+        let other_gpus = flag(file.other_gpus, example.other_gpus, "other-gpus")?;
+        let render_gpu =
+            parse_render_gpu(&need(file.render_gpu.or(example.render_gpu), "render-gpu")?)?;
+        let direct_scanout = flag(
+            file.direct_scanout,
+            example.direct_scanout,
+            "direct-scanout",
+        )?;
+        let tearing = flag(file.tearing, example.tearing, "tearing")?;
+        let render_late = flag(file.render_late, example.render_late, "render-late")?;
+        let tool_configs = flag(file.tool_configs, example.tool_configs, "tool-configs")?;
+
+        let keyboard = file.keyboard.or_example(example.keyboard).validate()?;
+        let shadow = file.shadow.or_example(example.shadow).validate()?;
+        let colors = file.colors.or_example(example.colors).validate()?;
+        let animations = file.animations.or_example(example.animations).validate()?;
+        let cursor = file.cursor.or_example(example.cursor).validate()?;
+        let xwayland = file.xwayland.or_example(example.xwayland).validate()?;
+        let overview = file.overview.or_example(example.overview).validate()?;
+        let permissions = file
+            .permissions
+            .or_example(example.permissions)
+            .validate()?;
+        let permission_rules = file
+            .permission_rules
+            .into_iter()
+            .enumerate()
+            .map(|(i, rule)| rule.validate(i + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        let idle_warning = file.idle.warning();
+        let wallpaper_warning = file.wallpaper.warning();
+        let window_rules = file
+            .window_rules
+            .into_iter()
+            .enumerate()
+            .map(|(i, rule)| rule.validate(i + 1, workspaces))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // The example's first, then the user's: a user binding replaces one
+        // of the example's for the same combo, and "none" removes it. Mod+N
+        // and Mod+Shift+N only exist for the workspaces there are (up to 9),
+        // so the other digits still reach the apps. `default-bindings =
+        // false` leaves out the example's and the digits, gestures included:
+        // only the user's are left (a greeter's compositor, a scheme of one's
+        // own).
+        let with_defaults = need(
+            file.default_bindings.or(example.default_bindings),
+            "default-bindings",
+        )?;
+        let mut bindings: Vec<Binding> = Vec::new();
+        let workspace_bindings: Vec<(String, String)> = (1..=workspaces.min(9))
+            .flat_map(|n| {
+                [
+                    (format!("Mod+{n}"), format!("workspace {n}")),
+                    (format!("Mod+Shift+{n}"), format!("move-to-workspace {n}")),
+                ]
+            })
+            .collect();
+        let defaults = example
+            .bindings
+            .iter()
+            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat))
+            .chain(
+                workspace_bindings
+                    .iter()
+                    .map(|(k, a)| (k.as_str(), a.as_str(), false)),
+            )
+            .filter(|_| with_defaults);
+        let user = file
+            .bindings
+            .iter()
+            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat));
+        for (written, action, repeat) in defaults.chain(user) {
+            let combo = KeyCombo::parse(written, mod_key)?;
+            let action =
+                Action::parse(action).map_err(|err| format!("binding {written:?}: {err}"))?;
+            let held_key = matches!(combo.trigger, Trigger::Key(sym) if tap_sym(sym).is_none());
+            if repeat && !held_key {
+                return Err(format!(
+                    "binding {written:?}: only a key can repeat, not a mouse wheel's notch \
+                     or a modifier alone"
+                ));
+            }
+            bindings.retain(|b| b.combo != combo);
+            if let Some(action) = action {
+                bindings.push(Binding {
+                    combo,
+                    action,
+                    repeat,
+                });
+            }
+        }
+
+        // Same for gestures.
+        let mut gestures: Vec<(Gesture, Action)> = Vec::new();
+        let defaults = example
+            .gestures
+            .iter()
+            .map(|(g, a)| (g.as_str(), a.as_str()))
+            .filter(|_| with_defaults);
+        let user = file.gestures.iter().map(|(g, a)| (g.as_str(), a.as_str()));
+        for (written, action) in defaults.chain(user) {
+            let gesture = Gesture::parse(written)?;
+            let action =
+                Action::parse(action).map_err(|err| format!("gesture {written:?}: {err}"))?;
+            gestures.retain(|(g, _)| *g != gesture);
+            if let Some(action) = action {
+                gestures.push((gesture, action));
+            }
+        }
+
+        let outputs = file
+            .output
+            .into_iter()
+            .map(OutputFile::validate)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut warnings = Vec::new();
+        // The example's, then the user's over them.
+        let mut entries = example.environment;
+        entries.extend(file.environment);
+        let environment = environment(entries, &mut warnings)?;
+        warnings.extend(wallpaper_warning);
+        warnings.extend(idle_warning);
+        for (i, output) in outputs.iter().enumerate() {
+            // Once a name, at its second section.
+            let before = outputs[..i].iter().filter(|o| o.name == output.name);
+            if before.count() == 1 {
+                warnings.push(format!(
+                    "[[output]] {:?} is there more than once: only the first is used, put its settings in one",
+                    output.name
+                ));
+            }
+        }
+
+        // Each device's options one by one: an unset one is the example's.
+        let pointer = |user: Option<PointerConfig>, example: Option<PointerConfig>, section| {
+            let config = match (user, example) {
+                (Some(user), Some(example)) => user.or_example(example),
+                (user, example) => need(user.or(example), &format!("[input.{section}]"))?,
+            };
+            config.validate(section)
+        };
+        let input = InputConfig {
+            touchpad: pointer(file.input.touchpad, example.input.touchpad, "touchpad")?,
+            mouse: pointer(file.input.mouse, example.input.mouse, "mouse")?,
+            wheel_binding_cooldown: in_range(
+                need(
+                    file.input
+                        .wheel_binding_cooldown
+                        .or(example.input.wheel_binding_cooldown),
+                    "input.wheel-binding-cooldown",
+                )?,
+                "input.wheel-binding-cooldown",
+                0..=MAX_WHEEL_BINDING_COOLDOWN,
+                "ms",
+            )?,
+        };
+
+        Ok(Self {
+            mod_key,
+            default_mod,
+            terminal,
+            launcher,
+            autostart,
+            keyboard,
+            bindings,
+            gestures,
+            outputs,
+            input,
+            workspaces,
+            corner_radius,
+            rounded_corners,
+            gaps,
+            other_gpus,
+            render_gpu,
+            direct_scanout,
+            tearing,
+            render_late,
+            tool_configs,
+            shadow,
+            colors,
+            animations,
+            cursor,
+            xwayland,
+            overview,
+            permissions,
+            permission_rules,
+            window_rules,
+            layer_rules: file.layer_rules,
+            warnings,
+            environment,
+        })
+    }
+
+    /// A variable as the programs Pila starts get it: `[environment]`'s
+    /// first, else Pila's own; `None` if unset or removed there.
+    pub fn variable(&self, name: &str) -> Option<String> {
+        match self.environment.iter().find(|(n, _)| n == name) {
+            Some((_, value)) => value.clone(),
+            None => std::env::var(name).ok(),
+        }
+    }
+
+    /// The terminal to run: the configured one, else the first of
+    /// `TERMINALS` that is installed (`None` if none is).
+    pub fn terminal_command(&self) -> Option<String> {
+        if let Some(terminal) = &self.terminal {
+            return Some(terminal.clone());
+        }
+        let found = TERMINALS.iter().find(|t| in_path(t)).map(|t| t.to_string());
+        if found.is_none() {
+            warn!(
+                tried = ?TERMINALS,
+                "no terminal installed; set `terminal` in the config"
+            );
+        }
+        found
+    }
+
+    /// The `[[output]]` settings for the output called `name` showing
+    /// `monitor`, if any: the most specific section, the monitor itself
+    /// before its model before the connector.
+    pub fn output(&self, name: &str, monitor: Option<&Monitor>) -> Option<&OutputConfig> {
+        let by_monitor = |matches: fn(&Monitor, &str) -> bool| {
+            let monitor = monitor?;
+            self.outputs.iter().find(|o| matches(monitor, &o.name))
+        };
+        by_monitor(Monitor::is_exactly)
+            .or_else(|| by_monitor(Monitor::is_model))
+            .or_else(|| self.outputs.iter().find(|o| o.name == name))
+    }
+
+    /// The action for a swipe, if pila handles it.
+    pub fn gesture_action(&self, gesture: Gesture) -> Option<Action> {
+        self.gestures
+            .iter()
+            .find(|(g, _)| *g == gesture)
+            .map(|(_, action)| action.clone())
+    }
+
+    /// Whether pila handles any swipe with this many fingers (then it keeps
+    /// the whole gesture from the clients).
+    pub fn handles_swipes(&self, fingers: u32) -> bool {
+        self.gestures.iter().any(|(g, _)| g.fingers == fingers)
+    }
+
+    /// The action bound to `sym` with exactly the pressed modifiers.
+    ///
+    /// `sym` is the unshifted (latin) keysym, so Shift comes from `mods`.
+    pub fn action_for(&self, sym: Keysym, mods: &ModifiersState) -> Option<Action> {
+        // A modifier's press is never a binding: a tap runs on its release.
+        if tap_sym(sym).is_some() {
+            return None;
+        }
+        self.bound(KeyCombo {
+            mods: mods.into(),
+            trigger: Trigger::Key(sym),
+        })
+    }
+
+    /// Whether the binding of `sym` with exactly the pressed modifiers runs
+    /// again while the key is held (`repeat = true`).
+    pub fn repeats(&self, sym: Keysym, mods: &ModifiersState) -> bool {
+        let combo = KeyCombo {
+            mods: mods.into(),
+            trigger: Trigger::Key(sym),
+        };
+        self.bindings.iter().any(|b| b.combo == combo && b.repeat)
+    }
+
+    /// The action bound to a wheel step that way with exactly the pressed
+    /// modifiers.
+    pub fn wheel_action(&self, direction: WheelDirection, mods: &ModifiersState) -> Option<Action> {
+        self.bound(KeyCombo {
+            mods: mods.into(),
+            trigger: Trigger::Wheel(direction),
+        })
+    }
+
+    /// The action of tapping the modifier key `sym` alone, `mods` being the
+    /// modifiers its press left (its own).
+    pub fn tap_action(&self, sym: Keysym, mods: &ModifiersState) -> Option<Action> {
+        self.bound(KeyCombo {
+            mods: mods.into(),
+            trigger: Trigger::Key(tap_sym(sym)?),
+        })
+    }
+
+    fn bound(&self, combo: KeyCombo) -> Option<Action> {
+        let action = self
+            .bindings
+            .iter()
+            .find(|b| b.combo == combo)
+            .map(|b| b.action.clone())?;
+        // Mod+D does nothing without a launcher (and isn't swallowed).
+        match action {
+            Action::Launcher if self.launcher.is_none() => None,
+            action => Some(action),
+        }
+    }
+}

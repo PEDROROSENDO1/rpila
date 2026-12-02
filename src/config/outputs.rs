@@ -1,0 +1,189 @@
+//! Monitors: `[[output]]` sections, their modes and positions.
+
+use serde::Deserialize;
+use smithay::utils::Transform;
+
+use super::parse_transform;
+
+/// `[[output]]`: settings for one monitor, matched by connector name
+/// (`eDP-1`, `DP-1`, `HDMI-A-1`, ...; `winit` is the nested window) or by the
+/// monitor's make and model, with or without its serial (`GSM 27GL850`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputConfig {
+    pub name: String,
+    /// The mode to set instead of the monitor's preferred one (TTY only).
+    pub mode: Option<ModeSpec>,
+    /// Logical pixels are this many physical ones; a multiple of 1/120 (what
+    /// fractional-scale can express), from 0.5 to 8.
+    pub scale: Option<f64>,
+    /// Top-left corner in the global logical space (TTY only). Outputs
+    /// without one go right of the others.
+    pub position: Option<(i32, i32)>,
+    /// Rotation (counter-clockwise, as in wl_output) and flipping, for a
+    /// monitor mounted sideways (TTY only).
+    pub transform: Option<Transform>,
+    /// `false` leaves the monitor off: no `wl_output`, no windows (TTY only).
+    pub enabled: Option<bool>,
+    /// Variable refresh rate, where the monitor supports it (TTY only).
+    pub adaptive_sync: Option<bool>,
+}
+
+impl OutputConfig {
+    /// A section with nothing set: the defaults.
+    pub fn named(name: &str) -> Self {
+        OutputConfig {
+            name: name.to_string(),
+            mode: None,
+            scale: None,
+            position: None,
+            transform: None,
+            enabled: None,
+            adaptive_sync: None,
+        }
+    }
+
+    /// This section with `over`'s set fields on top (what a client set
+    /// through wlr-output-management over what the file says).
+    pub fn overridden_by(&self, over: &OutputConfig) -> OutputConfig {
+        OutputConfig {
+            name: self.name.clone(),
+            mode: over.mode.or(self.mode),
+            scale: over.scale.or(self.scale),
+            position: over.position.or(self.position),
+            transform: over.transform.or(self.transform),
+            enabled: over.enabled.or(self.enabled),
+            adaptive_sync: over.adaptive_sync.or(self.adaptive_sync),
+        }
+    }
+}
+
+/// A video mode: `"2560x1440"` or `"2560x1440@59.95"` (refresh in Hz).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModeSpec {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_hz: Option<f64>,
+}
+
+impl ModeSpec {
+    pub(super) fn parse(text: &str) -> Result<Self, String> {
+        let bad = || format!("bad mode {text:?} (e.g. \"1920x1080\" or \"1920x1080@60\")");
+        let (size, refresh) = match text.split_once('@') {
+            Some((size, refresh)) => (size, Some(refresh)),
+            None => (text, None),
+        };
+        let (w, h) = size.split_once('x').ok_or_else(bad)?;
+        let width = w.trim().parse().map_err(|_| bad())?;
+        let height = h.trim().parse().map_err(|_| bad())?;
+        let refresh_hz = match refresh {
+            Some(r) => Some(
+                r.trim()
+                    .trim_end_matches("Hz")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|r| *r > 0.0)
+                    .ok_or_else(bad)?,
+            ),
+            None => None,
+        };
+        if width <= 0 || height <= 0 {
+            return Err(bad());
+        }
+        Ok(Self {
+            width,
+            height,
+            refresh_hz,
+        })
+    }
+
+    /// Which of `modes` (size and refresh in mHz) this asks for: the right
+    /// size, at the refresh closest to the one given, else the `preferred`
+    /// one if it has the right size, else the fastest.
+    pub fn pick(&self, modes: &[((i32, i32), i32)], preferred: Option<usize>) -> Option<usize> {
+        let fits = |i: &usize| modes[*i].0 == (self.width, self.height);
+        let candidates = (0..modes.len()).filter(fits);
+        match self.refresh_hz {
+            Some(hz) => candidates.min_by(|a, b| {
+                let off = |i: &usize| (modes[*i].1 as f64 / 1000.0 - hz).abs();
+                off(a).total_cmp(&off(b))
+            }),
+            None => preferred
+                .filter(fits)
+                .or_else(|| candidates.max_by_key(|i| modes[*i].1)),
+        }
+    }
+}
+
+/// The farthest an output may be placed from the origin, on each axis, in
+/// logical pixels: far past any desk, and far from where adding an output's
+/// size to its position overflows. `[[output]]` and display tools are held
+/// to it.
+pub const MAX_OUTPUT_POSITION: i32 = 1_000_000;
+
+/// Whether an output position is within `MAX_OUTPUT_POSITION`.
+pub fn output_position_in_range((x, y): (i32, i32)) -> bool {
+    let range = -MAX_OUTPUT_POSITION..=MAX_OUTPUT_POSITION;
+    range.contains(&x) && range.contains(&y)
+}
+
+/// `[[output]]` as written in the file.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct OutputFile {
+    pub(super) name: String,
+    pub(super) mode: Option<String>,
+    pub(super) scale: Option<f64>,
+    pub(super) position: Option<[i32; 2]>,
+    pub(super) transform: Option<String>,
+    pub(super) enabled: Option<bool>,
+    #[serde(rename = "adaptive-sync")]
+    pub(super) adaptive_sync: Option<bool>,
+}
+
+impl OutputFile {
+    pub(super) fn validate(self) -> Result<OutputConfig, String> {
+        if self.name.is_empty() {
+            return Err("an [[output]] has no name".into());
+        }
+        let scale = match self.scale {
+            Some(scale) if !(0.5..=8.0).contains(&scale) => {
+                return Err(format!(
+                    "output {:?}: scale {scale} is outside 0.5..8",
+                    self.name
+                ))
+            }
+            // Clients get it in 1/120ths: render at exactly what they're told.
+            Some(scale) => Some((scale * 120.0).round() / 120.0),
+            None => None,
+        };
+        if let Some([x, y]) = self.position {
+            if !output_position_in_range((x, y)) {
+                return Err(format!(
+                    "output {:?}: position [{x}, {y}] is outside -{MAX_OUTPUT_POSITION}..{MAX_OUTPUT_POSITION}",
+                    self.name
+                ));
+            }
+        }
+        let mode = match &self.mode {
+            Some(mode) => Some(
+                ModeSpec::parse(mode).map_err(|err| format!("output {:?}: {err}", self.name))?,
+            ),
+            None => None,
+        };
+        let transform = match &self.transform {
+            Some(text) => Some(
+                parse_transform(text).map_err(|err| format!("output {:?}: {err}", self.name))?,
+            ),
+            None => None,
+        };
+        Ok(OutputConfig {
+            name: self.name,
+            mode,
+            scale,
+            position: self.position.map(|[x, y]| (x, y)),
+            transform,
+            enabled: self.enabled,
+            adaptive_sync: self.adaptive_sync,
+        })
+    }
+}
