@@ -24,6 +24,7 @@ pub mod bell;
 pub mod blur;
 pub mod capture;
 pub mod capture_indicator;
+pub mod clients;
 pub mod color_pick;
 pub mod commit_pacing;
 pub mod config;

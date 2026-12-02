@@ -115,7 +115,7 @@ impl GlobalDispatch<ZwlrGammaControlManagerV1, ()> for Pila {
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrGammaControlManagerV1, ()> for Pila {

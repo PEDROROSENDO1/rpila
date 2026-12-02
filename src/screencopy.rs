@@ -426,7 +426,7 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for Pila {
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for Pila {

@@ -3,7 +3,7 @@
 //!
 //! Off by default (`[permissions] enforce = false`): any unsandboxed client
 //! may capture the screen (sandboxed apps never see these protocols,
-//! `state::is_privileged`). With `enforce = true`, capture requests from
+//! `clients::is_privileged`). With `enforce = true`, capture requests from
 //! clients are checked against:
 //!
 //! 1. `[[permission]]` rules in `config.toml`, matched against the client's
@@ -45,11 +45,11 @@ use smithay::{
 use tracing::{debug, info};
 
 use crate::{
+    clients::ClientState,
     config::{Colors, PermissionAccess, PermissionRule},
     panel::{self, Item, ModalBuffers, TextKey},
     render::PilaRenderElement,
     rules::wildcard_match,
-    state::ClientState,
     Pila,
 };
 

@@ -310,7 +310,7 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for Pila {
         state.refresh_toplevels();
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Pila {

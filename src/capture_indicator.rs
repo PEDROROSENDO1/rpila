@@ -37,7 +37,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{capture::Target, state::ClientState, Pila};
+use crate::{capture::Target, clients::ClientState, Pila};
 
 /// How long a capture stays listed after it ends.
 pub const HOLD: Duration = Duration::from_secs(1);

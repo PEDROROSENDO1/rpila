@@ -24,7 +24,7 @@ use smithay::{
 
 use smithay::xwayland::XWaylandClientData;
 
-use crate::{state::ClientState, Pila};
+use crate::{clients::ClientState, Pila};
 
 impl CompositorHandler for Pila {
     fn compositor_state(&mut self) -> &mut CompositorState {

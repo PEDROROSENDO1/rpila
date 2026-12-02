@@ -729,7 +729,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
             // Enabled until now: it has a global.
             if let Some(global) = o.global.take() {
                 o.drawn = false;
-                crate::state::retire_global(&display_handle, &loop_handle, global);
+                crate::clients::retire_global(&display_handle, &loop_handle, global);
                 info!(name = o.output.name(), "output disabled");
                 disabled.push(o.output.clone());
             }

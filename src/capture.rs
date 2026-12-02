@@ -35,7 +35,7 @@
 //! GL reads bottom-up) or dma-buf on the renderer's device (rendered into
 //! directly; what xdg-desktop-portal-wlr uses for PipeWire). Cursor
 //! sessions are created stopped. Any client but a sandboxed one
-//! (`state::is_privileged`) may capture, as with other compositors.
+//! (`clients::is_privileged`) may capture, as with other compositors.
 
 use crate::copy_thread::Job;
 use crate::sync::Locked;
@@ -1547,7 +1547,7 @@ impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Pila {
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Pila {
@@ -1562,7 +1562,7 @@ impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Pila 
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for Pila {
@@ -1577,7 +1577,7 @@ impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for Pila {
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 // --- Sources ---------------------------------------------------------------

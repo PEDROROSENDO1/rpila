@@ -540,7 +540,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for Pila {
         om.managers.insert(manager, client);
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrOutputManagerV1, ()> for Pila {

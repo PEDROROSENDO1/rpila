@@ -380,7 +380,7 @@ Key flows and invariants:
     run `Pila::output_removed` (`fixup_windows`, then the pointer's focus refreshed: the pointer
     put back on a remaining output keeps its focus otherwise, on what was under it there, a lock
     surface just dropped while locked) and retire `wl_output` globals via
-    `state::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
+    `clients::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
     re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains, at the end of
     `scan_connectors` and in `connector_disconnected` before the gone output is unmapped, so its
     windows move there (no lid/clamshell
@@ -1023,9 +1023,9 @@ Key flows and invariants:
   user data (`Dispatch2`, one `delegate_dispatch2!(Pila)` in `state.rs`); Pila's own
   protocols implement `Dispatch` on `Pila` with user data of their own. A Smithay global
   that can't take a filter but must be hidden from sandboxed clients is re-created with
-  `state::Privileged` as its data (`hide_from_sandboxes`: keyboard-shortcuts-inhibit,
+  `clients::Privileged` as its data (`hide_from_sandboxes`: keyboard-shortcuts-inhibit,
   idle-notify).
-- **Clients** (`state::ClientState`): each keeps its security context (sandboxed or not) and its
+- **Clients** (`clients.rs`, `ClientState`): each keeps its security context (sandboxed or not) and its
   process id, read from the socket's peer credentials when it connects (`SO_PEERCRED`, no file
   I/O). A client disconnected for a protocol error is logged as a warning with its pid and the
   error (`ClientData::disconnected`), often the only trace of why a shell went away; a normal

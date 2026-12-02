@@ -80,7 +80,7 @@ const PUBLIC: &[&str] = &[
     "zwp_text_input_manager_v3",
 ];
 
-/// Hidden from sandboxed clients (`state::is_privileged`).
+/// Hidden from sandboxed clients (`clients::is_privileged`).
 const PRIVILEGED: &[&str] = &[
     "ext_data_control_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",

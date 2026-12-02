@@ -231,10 +231,10 @@ StatusNotifierItem and dbusmenu for the capture tray icon, `tray.rs`). Features 
 at all go through Pila's own config/IPC.
 
 Privileged protocols are hidden from sandboxed apps: a client that connected through
-wp-security-context (Flatpak) fails `state::is_privileged` (`ClientState::security_context`;
+wp-security-context (Flatpak) fails `clients::is_privileged` (`ClientState::security_context`;
 Xwayland counts as privileged). Smithay globals take it as their filter (those Smithay
 gives none, keyboard-shortcuts-inhibit and ext-idle-notify, are made again hidden with
-`state::hide_from_sandboxes`), Pila's own as `GlobalDispatch::can_view` (grep those for
+`clients::hide_from_sandboxes`), Pila's own as `GlobalDispatch::can_view` (grep those for
 the list; xwayland-keyboard-grab is shown to Xwayland alone, by Smithay). A new
 global that exposes or controls other clients, input or outputs must get it too.
 

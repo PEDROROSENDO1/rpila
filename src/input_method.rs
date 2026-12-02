@@ -39,7 +39,7 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::{redraw::Content, state::is_privileged, Pila};
+use crate::{clients::is_privileged, redraw::Content, Pila};
 
 /// Create the globals: text-input for every client (sandboxed apps type
 /// too), input-method only for privileged ones (it reads what's typed

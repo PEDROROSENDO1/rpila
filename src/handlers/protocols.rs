@@ -45,7 +45,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use crate::{
-    state::{hide_from_sandboxes, is_privileged, ClientState},
+    clients::{hide_from_sandboxes, is_privileged, ClientState},
     Pila,
 };
 
@@ -201,7 +201,7 @@ impl KeyboardShortcutsInhibitHandler for Pila {
 
 // wp_security_context_manager_v1: a sandbox (Flatpak) hands pila a socket
 // for its app; clients connecting through it are marked (`ClientState`) and
-// don't see the privileged globals (`state::is_privileged`).
+// don't see the privileged globals (`clients::is_privileged`).
 impl SecurityContextHandler for Pila {
     fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
         info!(
