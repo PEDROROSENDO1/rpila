@@ -587,6 +587,41 @@ mod tests {
         }
     }
 
+    /// The man page and the manual name only requests `pila msg` still
+    /// takes: a removed one goes from them too.
+    #[test]
+    fn the_docs_name_only_requests_that_exist() {
+        for (file, text) in [
+            ("docs/pila.1", include_str!("../docs/pila.1")),
+            ("docs/MANUAL.md", include_str!("../docs/MANUAL.md")),
+        ] {
+            let text = text.replace("\\-", "-").replace('"', "");
+            for after in text.split("pila msg ").skip(1) {
+                let Some(name) = after
+                    .split(|c: char| c.is_whitespace() || c == '`')
+                    .find(|word| !matches!(*word, "" | "[" | "]" | "--json" | "--waybar"))
+                else {
+                    continue;
+                };
+                let name: String = name
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                    .collect();
+                // Prose, or an option such as --help.
+                if name.is_empty() || name.starts_with('-') {
+                    continue;
+                }
+                let refused = request(std::slice::from_ref(&name))
+                    .err()
+                    .unwrap_or_default();
+                assert!(
+                    !refused.starts_with("unknown request"),
+                    "{file} names `pila msg {name}`, which isn't a request"
+                );
+            }
+        }
+    }
+
     #[test]
     fn how_long_ago_is_said_in_its_unit() {
         assert_eq!(ago(0), "0 s ago");

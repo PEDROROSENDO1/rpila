@@ -20,13 +20,19 @@ pila \- a stacking Wayland compositor
 .RB [ \-\-json ]
 .I request
 .br
+.B pila msg \-\-waybar captures
+.br
 .B pila\-session
 .br
 .B pila\-report
 .RI [ file ]
 .br
 .B pila\-check
-.RB [ \-\-nested ]
+.RB [ \-\-nested | \-\-vrr ]
+.RI [ config ]
+.br
+.B pila\-check \-\-judge
+.I log
 .SH DESCRIPTION
 .B pila
 is a stacking Wayland compositor featuring overlapping windows with title bars, edge and corner
@@ -165,21 +171,6 @@ Revoke a remembered screen share by the
 returned by
 .BR "pila msg screen\-shares" ,
 or revoke all of them.
-.TP
-.BR "pila msg " [ \-\-json ] " capture\-permissions"
-List direct screen-capture permissions (wlr-screencopy, ext-image-copy-capture) granted via the
-prompt for the current session when
-.B [permissions] enforce
-is enabled; static rules in
-.I config.toml
-are not listed.
-.TP
-.BI "pila msg forget\-capture\-permission " id\fR|\fBall
-Revoke a session capture permission by the
-.I id
-returned by
-.BR "pila msg capture\-permissions" ,
-or revoke all of them, stopping any active captures from those programs.
 .TP
 .BR "pila msg " [ \-\-json ] " captures"
 List active screen captures (portal, ext-image-copy-capture, or wlr-screencopy) and their targets,
