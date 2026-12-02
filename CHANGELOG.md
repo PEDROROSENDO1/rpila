@@ -6,7 +6,10 @@
   portal's permission store would let the app take one without asking: any program on the session
   bus could ask Pila's portal backend directly for the whole screen, past `[[permission]]` deny
   rules. With more than one monitor, the picker offers **All screens**, the whole layout as it
-  was taken without asking before (tools such as Flameshot ask for it).
+  was taken without asking before (tools such as Flameshot ask for it). The picker's screens and
+  windows share one grid, tiles of one size (240x135) two to a row, so its tabs look alike and
+  four screens (two monitors, All screens and the region) make two rows of two; four windows show
+  at a time, the rest scrolled to.
 - **Fixed:** With `render-gpu = "auto"` on a machine whose firmware framebuffer (`simpledrm`)
   doesn't say it's the boot display, such as a cloud VM with a GPU that has no connectors, Pila
   renders on that GPU again rather than on the CPU for the framebuffer (0.10.1 picked the

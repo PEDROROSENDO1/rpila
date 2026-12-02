@@ -57,20 +57,18 @@ use crate::{
 /// the note under its title goes.
 const PADDING: i32 = crate::panel::PADDING;
 const NOTE_AT: i32 = 56;
-/// The tiles: a preview's box, the label under it, the room between them.
-/// With tabs, the tabs are where the tiles would start, the tiles under them.
+/// The tiles, screens' and windows' alike: a preview's box, the label under
+/// it, the room between them. With tabs, the tabs are where the tiles would
+/// start, the tiles under them.
 const TILES_AT: i32 = 100;
-pub const TILE: (i32, i32) = (320, 180);
+pub const TILE: (i32, i32) = (240, 135);
 const LABEL_GAP: i32 = 14;
 const LABEL_HEIGHT: i32 = 20;
-const TILE_GAP: i32 = 64;
+const TILE_GAP: i32 = 40;
 const ROW_GAP: i32 = 24;
-const COLUMNS: usize = 3;
-/// Windows' tiles: up to `WINDOW_COLUMNS` a row, `WINDOW_ROWS` rows shown
-/// (the selected one's kept in view).
-pub const WINDOW_TILE: (i32, i32) = (176, 100);
-const WINDOW_GAP: i32 = 20;
-const WINDOW_COLUMNS: usize = 5;
+/// One grid for both kinds: `COLUMNS` tiles to a row; of windows,
+/// `WINDOW_ROWS` rows shown (the selected one's kept in view).
+const COLUMNS: usize = 2;
 const WINDOW_ROWS: usize = 2;
 /// The tabs (with both kinds): as tall as the buttons, side by side in the
 /// middle, the room under them.
@@ -257,9 +255,9 @@ impl Shown {
         let (outputs, windows) = self.counts();
         let selected = self.selected.checked_sub(outputs);
         crate::switcher_view::first_shown(
-            windows.div_ceil(WINDOW_COLUMNS),
+            windows.div_ceil(COLUMNS),
             WINDOW_ROWS,
-            selected.map(|i| i / WINDOW_COLUMNS),
+            selected.map(|i| i / COLUMNS),
         )
     }
 }
@@ -305,8 +303,8 @@ pub struct Layout {
 
 /// The panel for `outputs` outputs and `windows` windows (rows of them from
 /// `first_row` shown), in the middle of `area`. With both kinds, they're on
-/// tabs, `tab` shown, the panel the same on either. The outputs' rows are
-/// centered, three to a row; the windows' rows a grid in the middle. With
+/// tabs, `tab` shown, the panel the same on either, and so are their tiles:
+/// a grid in the middle, two to a row. With
 /// `remember`, the Remember row under them. `grow` wider than its tiles
 /// need for its text in a longer language (`panel::fit`), as far as
 /// `area` has room.
@@ -336,7 +334,7 @@ pub fn layout(
     let tile_row = |tile: (i32, i32)| tile.1 + LABEL_GAP + LABEL_HEIGHT;
     let rows_height =
         |rows: usize, tile: (i32, i32)| rows as i32 * tile_row(tile) + (rows as i32 - 1) * ROW_GAP;
-    let window_rows = windows.div_ceil(WINDOW_COLUMNS);
+    let window_rows = windows.div_ceil(COLUMNS);
     // What each kind takes, the panel sized for both: it doesn't change
     // between tabs.
     let screens = (outputs > 0 || windows == 0).then(|| {
@@ -347,8 +345,8 @@ pub fn layout(
     });
     let window_grid = (windows > 0).then(|| {
         (
-            row_width(windows.min(WINDOW_COLUMNS), WINDOW_TILE, WINDOW_GAP),
-            rows_height(window_rows.min(WINDOW_ROWS), WINDOW_TILE),
+            row_width(windows.min(COLUMNS), TILE, TILE_GAP),
+            rows_height(window_rows.min(WINDOW_ROWS), TILE),
         )
     });
     let content = [screens, window_grid]
@@ -370,49 +368,31 @@ pub fn layout(
     let height =
         top + content.1 + remember_row + crate::panel::FOOTER_GAP + BUTTON_HEIGHT + PADDING;
     let panel = crate::panel::centered(area, Size::from((width, height)));
-    // `count` tiles of `tile` in rows of `columns` from the top, sources
-    // `sources`: each row centered, or (`grid`) the rows as a grid in the
-    // middle.
+    // `count` tiles in the grid from the top, sources `sources`.
     let mut tiles = Vec::new();
     let mut shown = Vec::new();
-    let mut place = |count: usize,
-                     columns: usize,
-                     tile: (i32, i32),
-                     gap: i32,
-                     grid: bool,
-                     sources: std::ops::Range<usize>| {
+    let mut place = |count: usize, sources: std::ops::Range<usize>| {
         let mut sources = sources;
         for i in 0..count {
-            let (row, column) = ((i / columns) as i32, (i % columns) as i32);
-            let in_row = if grid {
-                count.min(columns)
-            } else {
-                (count - row as usize * columns).min(columns)
-            };
-            let x = (width - row_width(in_row, tile, gap)) / 2 + column * (tile.0 + gap);
-            let y = top + row * (tile_row(tile) + ROW_GAP);
+            let (row, column) = ((i / COLUMNS) as i32, (i % COLUMNS) as i32);
+            let x = (width - row_width(count.min(COLUMNS), TILE, TILE_GAP)) / 2
+                + column * (TILE.0 + TILE_GAP);
+            let y = top + row * (tile_row(TILE) + ROW_GAP);
             tiles.push(Rectangle::new(
                 panel.loc + Point::from((x, y)),
-                Size::from(tile),
+                Size::from(TILE),
             ));
             shown.extend(sources.next());
         }
     };
     match shows {
-        Tab::Screens => place(outputs_shown, COLUMNS, TILE, TILE_GAP, false, 0..outputs),
+        Tab::Screens => place(outputs_shown, 0..outputs),
         Tab::Windows => {
             let first_row = first_row.min(window_rows.saturating_sub(WINDOW_ROWS));
-            let from = first_row * WINDOW_COLUMNS;
-            let count = (windows - from).min(WINDOW_COLUMNS * WINDOW_ROWS);
+            let from = first_row * COLUMNS;
+            let count = (windows - from).min(COLUMNS * WINDOW_ROWS);
             let first = outputs + from;
-            place(
-                count,
-                WINDOW_COLUMNS,
-                WINDOW_TILE,
-                WINDOW_GAP,
-                true,
-                first..first + count,
-            );
+            place(count, first..first + count);
         }
     }
     // The tabs side by side in the middle, above the tiles.
@@ -1645,12 +1625,21 @@ mod tests {
             assert_eq!(panel.loc.x * 2 + panel.size.w, 1920, "centered");
             assert_inside(&layout, &format!("{count} outputs"));
         }
-        // Three to a row, then another row.
-        let four = layout(area(), 4, 0, Tab::Screens, 0, false, 0);
-        assert_eq!(
-            four.tiles[3].loc.y,
-            four.tiles[0].loc.y + TILE.1 + LABEL_GAP + LABEL_HEIGHT + ROW_GAP
-        );
+        // Screens in the windows' grid: two to a row, a second row under the
+        // first's first tile.
+        for count in 2..=5 {
+            let l = layout(area(), count, 0, Tab::Screens, 0, false, 0);
+            assert!(l.tiles.iter().all(|t| t.size == Size::from(TILE)));
+            for (i, tile) in l.tiles.iter().enumerate() {
+                let (row, column) = ((i / 2) as i32, (i % 2) as i32);
+                assert_eq!(tile.loc.x, l.tiles[0].loc.x + column * (TILE.0 + TILE_GAP));
+                assert_eq!(
+                    tile.loc.y,
+                    l.tiles[0].loc.y + row * (TILE.1 + LABEL_GAP + LABEL_HEIGHT + ROW_GAP),
+                    "{count}: tile {i}"
+                );
+            }
+        }
     }
 
     /// The Remember row, where it's offered: under the tiles, above the
@@ -1698,16 +1687,18 @@ mod tests {
             assert_eq!(screens.panel, windows.panel, "the panel doesn't move");
             assert_eq!(screens.shown, (0..outputs).collect::<Vec<_>>());
             assert_eq!(screens.tiles[0].size, Size::from(TILE));
-            assert_eq!(windows.shown, (outputs..outputs + 10).collect::<Vec<_>>());
+            assert_eq!(windows.tiles[0].size, Size::from(TILE), "one size on both");
+            assert_eq!(windows.shown, (outputs..outputs + 4).collect::<Vec<_>>());
+            assert_eq!(screens.tiles[..2], windows.tiles[..2], "one grid on both");
         }
         // Scrolled: the second and third rows of windows.
         let scrolled = layout(small, 2, 12, Tab::Windows, 1, false, 0);
-        assert_eq!(scrolled.shown, [7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(scrolled.shown, (4..8).collect::<Vec<_>>());
         assert_eq!(scrolled.shown.len(), scrolled.tiles.len());
         // Past the end: the last two rows.
         assert_eq!(
-            layout(small, 2, 12, Tab::Windows, 5, false, 0).shown,
-            scrolled.shown
+            layout(small, 2, 12, Tab::Windows, 9, false, 0).shown,
+            (10..14).collect::<Vec<_>>()
         );
     }
 
@@ -1721,11 +1712,11 @@ mod tests {
         assert_inside(&layout, "3 windows");
         let panel = layout.panel;
         let left = layout.tiles[0].loc.x - panel.loc.x;
-        let right = panel.loc.x + panel.size.w - (layout.tiles[2].loc.x + WINDOW_TILE.0);
+        let right = panel.loc.x + panel.size.w - (layout.tiles[1].loc.x + TILE.0);
         assert!((left - right).abs() <= 1, "centered: {left} and {right}");
-        // A second row starts under the first's first tile.
-        let seven = super::layout(area(), 0, 7, Tab::Windows, 0, false, 0);
-        assert_eq!(seven.tiles[5].loc.x, seven.tiles[0].loc.x);
+        // Two to a row, a second row under the first's first tile.
+        assert_eq!(layout.tiles[2].loc.x, layout.tiles[0].loc.x);
+        assert!(layout.tiles[2].loc.y > layout.tiles[1].loc.y);
     }
 
     #[test]
