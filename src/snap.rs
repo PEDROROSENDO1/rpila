@@ -550,7 +550,7 @@ impl Pila {
             return;
         };
         let bar = decoration::layout_offset(window, false);
-        let loc = crate::state::centered_location(area, rect.size, bar);
+        let loc = crate::placement::centered_location(area, rect.size, bar);
         self.apply_rect(window, Rectangle::new(loc, rect.size), None);
     }
 

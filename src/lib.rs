@@ -63,6 +63,7 @@ pub mod output_power;
 pub mod overview;
 pub mod panel;
 pub mod permissions;
+pub mod placement;
 pub mod pointer_constraints;
 pub mod pointer_warp;
 pub mod portal;

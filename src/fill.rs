@@ -12,7 +12,7 @@ use smithay::{
 };
 use tracing::debug;
 
-use crate::{decoration, state::centered_location, state::Pila};
+use crate::{decoration, placement::centered_location, state::Pila};
 
 impl Pila {
     /// Drop maximized/fullscreen without restoring the old geometry (the

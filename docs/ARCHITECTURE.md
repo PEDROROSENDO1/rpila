@@ -651,7 +651,7 @@ Key flows and invariants:
   (`XdgDecorationHandler::decoration_destroyed`, called by Smithay on the commit that applies
   it, the mode already dropped) forgets it: the client draws its own from then on.
   `handle_xdg_commit` sends the initial configure, then on the first commit with a
-  buffer moves it into `space` via `place_new_window` (centered on the pointer's output, or
+  buffer moves it into `space` via `place_new_window` (`placement.rs`; centered on the pointer's output, or
   where its session restores it, see "Session management"; cascaded by `CASCADE_STEP` if
   the spot is taken). Lookups that must find unmapped windows
   use `window_for_surface`, which searches both.

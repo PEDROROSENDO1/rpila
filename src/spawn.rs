@@ -36,7 +36,6 @@ pub fn notify_after_startup(
     }
 }
 
-/// Offset applied to each new window that would land exactly on top of another.
 /// `XDG_CURRENT_DESKTOP` for everything pila starts; xdg-desktop-portal
 /// picks its backends from `pila-portals.conf` by it.
 const DESKTOP_NAME: &str = "pila";
