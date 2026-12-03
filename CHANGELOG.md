@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 (2026-12-02)
 
 - **Added:** `PILA_DEBUG_DAMAGE=1` tints red what each frame redraws, and the
   `profile-with-tracy` build feature profiles Pila with Tracy (for developers).
