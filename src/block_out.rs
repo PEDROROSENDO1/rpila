@@ -8,7 +8,8 @@
 //! own (`Pila::capture_input`) where blocked windows and layer surfaces carry
 //! the black boxes they're drawn as (`SceneWindow::blocked_out`,
 //! `SceneLayer::blocked_out`): a window's frame (title bar included) and each
-//! of its popups. What would show them otherwise goes from that scene: their
+//! of its popups, moved and scaled where an effect draws it (the overview,
+//! opening, closing). What would show them otherwise goes from that scene: their
 //! closing or resizing ghosts, their tiles in the switcher, a workspace slide
 //! while any window is blocked, on the scene or off it (the slide is drawn
 //! from pictures of the screen; the capture shows where it ends). Each

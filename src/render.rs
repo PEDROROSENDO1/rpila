@@ -681,10 +681,11 @@ fn layer_elements(
     let mut elements = Vec::new();
     for entry in layers.iter().filter(|entry| layer_shows(entry, visible)) {
         if let Some(boxes) = &entry.blocked_out {
+            let boxes = effect_boxes(entry.effect.as_ref(), boxes);
             elements.extend(crate::block_out::elements(
                 renderer,
                 entry.layer.user_data(),
-                boxes,
+                &boxes,
                 output_location,
                 scale,
             ));
@@ -823,10 +824,11 @@ fn window_elements(
             continue;
         }
         if let Some(boxes) = &entry.blocked_out {
+            let boxes = effect_boxes(entry.effect.as_ref(), boxes);
             elements.extend(crate::block_out::elements(
                 renderer,
                 entry.window.user_data(),
-                boxes,
+                &boxes,
                 output_location,
                 scale,
             ));
@@ -1284,6 +1286,21 @@ fn effect_rect(effect: &WindowEffect, rect: Rectangle<i32, Logical>) -> Rectangl
     match &effect.frame {
         Some(frame) => frame.apply(rect.to_f64()),
         None => effect.transform.apply(rect.to_f64(), effect.center),
+    }
+}
+
+/// The black boxes of something blocked out of captures (`block_out.rs`)
+/// where it shows: moved and scaled as `effect` draws it.
+fn effect_boxes(
+    effect: Option<&WindowEffect>,
+    boxes: &[Rectangle<i32, Logical>],
+) -> Vec<Rectangle<i32, Logical>> {
+    match effect {
+        Some(effect) => boxes
+            .iter()
+            .map(|rect| effect_rect(effect, *rect).to_i32_up())
+            .collect(),
+        None => boxes.to_vec(),
     }
 }
 

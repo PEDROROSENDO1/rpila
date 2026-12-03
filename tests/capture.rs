@@ -1270,6 +1270,54 @@ fn a_blocked_window_sliding_away_is_not_in_a_capture() {
     }
 }
 
+/// In the overview a blocked window is black where it shows, its tile, and
+/// nowhere else.
+#[test]
+fn a_blocked_window_in_the_overview_is_black_where_it_shows() {
+    let mut pila = TestPila::with_config(&format!("{SECRET_RULE}position = [0, 0]\n"));
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    let (x, y, ..) = rect(&pila.window("secret")["geometry"]);
+    pila.combo("Super+w");
+    let state = pila.wait("the overview", |s| s["overview"]["open"] == true);
+    let slot = state["overview"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["app_id"] == "secret")
+        .map(|s| rect(&s["rect"]))
+        .unwrap();
+    pila.settle();
+    let (sx, sy) = ((slot.0 + slot.2 / 2) as i32, (slot.1 + slot.3 / 2) as i32);
+    assert_eq!(
+        pila.pixel(sx as f64, sy as f64),
+        [255, 0, 0, 255],
+        "its tile on the screen"
+    );
+    let (ox, oy) = ((x + 20) as i32, (y + 20) as i32);
+    let screen_there = pila.pixel(ox as f64, oy as f64);
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let frame = manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, "copy".into());
+    client.flush();
+    client.wait_logged("copy", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("copy", "Ready");
+    assert_eq!(
+        read_pixel(&file, 1280, sx, sy),
+        [0, 0, 0],
+        "its tile in the capture"
+    );
+    assert_eq!(
+        read_pixel(&file, 1280, ox, oy),
+        [screen_there[0], screen_there[1], screen_there[2]],
+        "where it is off the overview, as on the screen"
+    );
+}
+
 /// Captured on its own, a blocked window is all black.
 #[test]
 fn a_window_blocked_out_from_captures_is_black_captured_alone() {
