@@ -412,7 +412,10 @@ with foreign compositor variables
 stripped so desktop shells target Pila.
 Commands run from keybindings also receive
 .BR PILA_OUTPUT ,
-naming the monitor under the pointer.
+naming the monitor under the pointer, and an activation token in
+.B XDG_ACTIVATION_TOKEN
+and
+.BR DESKTOP_STARTUP_ID .
 .PP
 On a TTY, Pila exports
 .BR WAYLAND_DISPLAY ", " DISPLAY ", " XAUTHORITY ", " XDG_CURRENT_DESKTOP ", " XDG_SESSION_TYPE ,

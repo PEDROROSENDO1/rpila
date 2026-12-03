@@ -1542,7 +1542,8 @@ Key flows and invariants:
     managed variables (`config::PILA_ENV`, left out of `[environment]` with a warning):
     `WAYLAND_DISPLAY`, reserved Xwayland `DISPLAY`/`XAUTHORITY` (unless `[xwayland] enabled =
     false`), `XDG_CURRENT_DESKTOP=pila`, `XDG_SESSION_TYPE=wayland`, `PILA_SOCKET` (`ipc.rs`), and
-    `PILA_OUTPUT` on `spawn`; `[cursor]`'s `XCURSOR_*` win over `[environment]` too (not in
+    `PILA_OUTPUT` and an activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`:
+    `Pila::spawn_token`) on `spawn`; `[cursor]`'s `XCURSOR_*` win over `[environment]` too (not in
     `PILA_ENV`: no warning). Foreign compositor markers (`OTHER_COMPOSITORS_ENV`:
     `SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, …) are stripped so shells target Pila.
   - *Bus export and portals:* On a TTY, before launching startup commands, `export_environment`
@@ -1569,7 +1570,9 @@ Key flows and invariants:
   if that press came after the keyboard focus's last change (a clicked notification or panel,
   which take no keyboard; the pointer's enter alone doesn't count, or a window would take the
   keyboard whenever the pointer rests on it); one with no
-  serial is issued too, but only marks its window urgent (`UrgentOnlyToken`, see "Urgency"). Tokens
+  serial is issued too, but only marks its window urgent (`UrgentOnlyToken`, see "Urgency").
+  `spawn` makes one of Pila's own for what it starts (`Pila::spawn_token`, an external token
+  with no serial and no `UrgentOnlyToken`), which activates. Tokens
   are single-use and expire after `TOKEN_TIMEOUT`. A request switches to the window's
   workspace (`reveal_workspace_of`), shows it if minimized and focuses it if it's mapped;
   while locked it does nothing (a token from before the lock), but an urgency token still marks.

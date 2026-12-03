@@ -1497,6 +1497,32 @@ fn a_focused_client_can_activate_another_window() {
     pila.wait_focus("target");
 }
 
+/// A program Pila starts gets an activation token in XDG_ACTIVATION_TOKEN
+/// (and DESKTOP_STARTUP_ID, which older toolkits read): an app already
+/// running that it hands the launch to (a single-instance app) brings its
+/// window to the front with it.
+#[test]
+fn a_started_program_gets_an_activation_token() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+x\" = \"spawn printf '%s %s' \\\"$XDG_ACTIVATION_TOKEN\\\" \\\"$DESKTOP_STARTUP_ID\\\" > $XDG_RUNTIME_DIR/token\"\n",
+    );
+    let app = pila.client();
+    let window = app.window("app").create();
+    pila.wait_focus("app");
+    let other = pila.client();
+    other.window("other").create();
+    pila.wait_focus("other");
+    pila.combo("Super+x");
+    let file = pila.wait_file("token");
+    let (token, startup_id) = file.split_once(' ').expect("two values");
+    assert!(!token.is_empty(), "no XDG_ACTIVATION_TOKEN");
+    assert_eq!(token, startup_id);
+    let activation: XdgActivationV1 = app.bind("xdg_activation_v1", 1);
+    activation.activate(token.to_string(), &app.surface(window));
+    app.flush();
+    pila.wait_focus("app");
+}
+
 /// A token a client got: `serial` of its `seat`, the string once done.
 fn token_for(client: &Client, serial: u32) -> String {
     let activation: XdgActivationV1 = client.bind("xdg_activation_v1", 1);

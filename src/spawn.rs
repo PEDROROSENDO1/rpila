@@ -343,6 +343,11 @@ impl Pila {
             Some(output) => cmd.env("PILA_OUTPUT", output.name()),
             None => cmd.env_remove("PILA_OUTPUT"),
         };
+        // An xdg-activation token, for an app already running that it hands
+        // the launch to; DESKTOP_STARTUP_ID too, which older toolkits read.
+        let token = self.spawn_token();
+        cmd.env("XDG_ACTIVATION_TOKEN", &token)
+            .env("DESKTOP_STARTUP_ID", &token);
         match cmd.spawn() {
             Ok(child) => {
                 self.children.push((child, Some(command.to_string())));

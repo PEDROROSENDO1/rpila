@@ -597,7 +597,9 @@ actions act on the focused window.
 Programs and session:
 
 - `spawn <command>`: run `<command>` through `sh`, with `PILA_OUTPUT` set to the monitor under
-  the pointer.
+  the pointer and an activation token in `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`: an app
+  that is already running and gets the launch handed over (a single-instance app) brings its window
+  to the front.
 - `terminal`: open the terminal (`terminal`, or the first one found: `kitty`, `foot`, ...).
 - `launcher`: open the launcher (`launcher`, default `fuzzel`).
 - `show-shortcuts`: toggle the shortcuts cheatsheet.

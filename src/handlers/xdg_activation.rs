@@ -4,7 +4,8 @@
 //! Focus-stealing policy: a token is only issued for user input the client
 //! received while it had the keyboard focus, or for a click on it since the
 //! keyboard focus last changed (a notification or panel, which take no
-//! keyboard; not the pointer only resting on it). Tokens are single-use and
+//! keyboard; not the pointer only resting on it), and to what Pila starts
+//! (`Pila::spawn_token`), which the user asked for. Tokens are single-use and
 //! expire after `TOKEN_TIMEOUT`.
 
 use std::time::Duration;
@@ -91,6 +92,18 @@ impl XdgActivationHandler for Pila {
 }
 
 impl Pila {
+    /// A token for a program Pila starts (a binding, the launcher, autostart:
+    /// `Pila::spawn`), in its XDG_ACTIVATION_TOKEN: an app already running
+    /// that it hands the launch to (a single-instance app) brings its window
+    /// to the front with it, as the user asked. Like a client's, it expires
+    /// after `TOKEN_TIMEOUT`.
+    pub(crate) fn spawn_token(&mut self) -> String {
+        let state = &mut self.protocols.xdg_activation;
+        state.retain_tokens(|_, d| d.timestamp.elapsed() < TOKEN_TIMEOUT);
+        let (token, _) = state.create_external_token(None);
+        token.to_string()
+    }
+
     fn token_is_valid(&self, data: &XdgActivationTokenData) -> bool {
         let Some((serial, seat)) = &data.serial else {
             return false;

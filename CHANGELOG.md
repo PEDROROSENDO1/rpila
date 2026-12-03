@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Added:** programs Pila starts get an activation token (`XDG_ACTIVATION_TOKEN`,
+  `DESKTOP_STARTUP_ID`): launching an app that's already running and only shows its window again
+  (a chat app, a music player) brings that window to the front, from another workspace or
+  minimized too, instead of leaving it behind.
 - **Added:** `Mod+Escape` (`toggle-shortcuts-inhibit`) takes Pila's keys back from a window that
   inhibits shortcuts or grabs the keyboard (a VM, a remote desktop) without leaving it, and gives
   them back to it when pressed again.
