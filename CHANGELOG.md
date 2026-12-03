@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an app that stops reading for a moment while events pile up for it (a fast mouse's
+  motions over a window that's busy) is no longer disconnected once 4 KiB wait: up to a megabyte
+  waits for it.
 - **Added:** Pila tells service managers other than systemd that the session is ready, by the
   descriptor in `NOTIFY_FD` (dinit's `ready-notification = pipevar:NOTIFY_FD`).
 - **Added:** `pila msg config` says whether the config file is the one in use and, if it isn't,

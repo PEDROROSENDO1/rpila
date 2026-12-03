@@ -35,6 +35,10 @@ serde_json = "1"
 # Bindings of xdg-session-management-v1 (`session_protocol.rs`), until a
 # wayland-protocols release has them.
 wayland-scanner = "0.31"
+# The one Smithay uses, for `Display::set_default_max_buffer_size` (`main.rs`):
+# its pure-Rust backend has it, the feature names libwayland's version that
+# added it to the C one, which Pila doesn't link.
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 # Connector scanning for the DRM backend; same source as the copy in Smithay's
 # tree. Its EDID support (`display-info`) is off: it binds

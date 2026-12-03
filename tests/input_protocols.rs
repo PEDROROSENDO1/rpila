@@ -889,6 +889,35 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     assert_eq!(text, "dragged text");
 }
 
+/// A client that stops reading for a while (stalled, or busy) while events
+/// pile up for it, as a fast mouse's motions do, keeps its connection: what
+/// it hasn't read waits for it, up to a megabyte, rather than libwayland's
+/// default 4 KiB past what the socket holds.
+#[test]
+fn a_client_that_stops_reading_a_while_keeps_its_connection() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    pila.move_to(x as f64 + 10.0, y as f64 + 10.0);
+    pila.settle();
+    client.roundtrip();
+    {
+        // Its thread waits for this lock before reading again.
+        let _stalled = client.lock();
+        // A motion and a frame, 28 bytes each time: some 420 KB, past the
+        // socket's own room (some 200 KB) and well within a megabyte.
+        for i in 0..15_000 {
+            let dx = (i % 200) as f64;
+            pila.move_to(x as f64 + 10.0 + dx, y as f64 + 10.0);
+        }
+        pila.settle();
+    }
+    client.roundtrip();
+    assert!(client.lock().error.is_none(), "{:?}", client.lock().error);
+}
+
 /// A move asked for with the serial of the press that started a drag (as
 /// GTK can, a header bar's drag turning into a move) doesn't take the drag
 /// over: the window stays where it is while the drag goes on.

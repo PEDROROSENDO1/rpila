@@ -1346,6 +1346,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wayland-scanner",
+ "wayland-server",
  "x11rb",
  "xcursor",
  "zbus",

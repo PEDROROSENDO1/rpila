@@ -16,6 +16,11 @@ use pila::{
     headless, ipc, ipc_client, spawn, test_control, text, tool_configs, udev, version, winit, Pila,
 };
 
+/// How much of what Pila sends a client may wait unread, past what its
+/// socket holds, before the client is disconnected (`Display`'s default is
+/// 4 KiB).
+const MAX_CLIENT_BUFFER: usize = 1024 * 1024;
+
 const USAGE: &str = "\
 Usage: pila [-c|--command <CMD>] [--config <FILE>] [--backend winit|udev|headless]
             [--headless-outputs <OUTPUTS>]
@@ -355,6 +360,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let display: Display<Pila> = Display::new()?;
+    // What a client hasn't read yet waits for it up to a megabyte, past what
+    // its socket holds, instead of 4 KiB: a client stalled for a moment while
+    // a fast mouse's motions pile up keeps its connection.
+    display
+        .handle()
+        .set_default_max_buffer_size(MAX_CLIENT_BUFFER);
     let mut state = Pila::new(&mut event_loop, display, config);
     // Before the event loop: it reads the font directories. The tools the
     // example starts get these by their command line (`Pila::spawn`).

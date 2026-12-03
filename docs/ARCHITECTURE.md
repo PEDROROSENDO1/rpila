@@ -1077,7 +1077,10 @@ Key flows and invariants:
   that can't take a filter but must be hidden from sandboxed clients is re-created with
   `clients::Privileged` as its data (`hide_from_sandboxes`: keyboard-shortcuts-inhibit,
   idle-notify).
-- **Clients** (`clients.rs`, `ClientState`): each keeps its security context (sandboxed or not) and its
+- **Clients** (`clients.rs`, `ClientState`): what Pila sends a client that isn't reading waits for
+  it up to a megabyte past its socket's room (`main.rs`, `MAX_CLIENT_BUFFER`; the `Display`'s
+  default is 4 KiB) before the client is disconnected: a client stalled for a moment while a fast
+  mouse's motions pile up keeps its connection. Each keeps its security context (sandboxed or not) and its
   process id, read from the socket's peer credentials when it connects (`SO_PEERCRED`, no file
   I/O). A client disconnected for a protocol error is logged as a warning with its pid and the
   error (`ClientData::disconnected`), often the only trace of why a shell went away; a normal
