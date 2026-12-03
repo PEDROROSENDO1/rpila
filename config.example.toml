@@ -275,7 +275,9 @@ tap = true                       # tap to click
 # click, scroll, or gesture occurred while held.
 #
 # By default a binding runs once per press. Use { action = "...", repeat = true }
-# to repeat while held (at [keyboard]'s repeat-delay/repeat-rate).
+# to repeat while held (at [keyboard]'s repeat-delay/repeat-rate). While the
+# screen is locked bindings don't run, but switch-layout, power-off-monitors,
+# power-on-monitors and spawn bindings with allow-when-locked = true.
 # `spawn` commands receive PILA_OUTPUT naming the monitor under the pointer
 # (e.g. "spawn grim -o \"$PILA_OUTPUT\" ~/shot.png").
 #
@@ -347,21 +349,22 @@ tap = true                       # tap to click
 "Mod+Shift+S" = "spawn grim -g \"$(slurp)\" - | wl-copy"
 "Mod+Ctrl+S" = "spawn mkdir -p ~/Pictures && grim -o \"$PILA_OUTPUT\" ~/Pictures/screenshot-$(date +%Y%m%d-%H%M%S).png"
 # Volume (wpctl/WirePlumber, capped at 100%), brightness (brightnessctl, never
-# fully dark), and media playback (playerctl). Missing tools do nothing.
+# fully dark), and media playback (playerctl). Missing tools do nothing. They
+# work on the lock screen too (allow-when-locked).
 # Swap for pactl (PulseAudio) or swayosd-client (on-screen display) if desired.
-# "XF86AudioRaiseVolume" = { action = "spawn pactl set-sink-volume @DEFAULT_SINK@ +5%", repeat = true }  # e.g.
-# "XF86AudioRaiseVolume" = { action = "spawn swayosd-client --output-volume raise", repeat = true }  # e.g.
-"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }
-"XF86AudioLowerVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", repeat = true }
-"XF86AudioMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
-"XF86AudioMicMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
-"XF86MonBrightnessUp" = { action = "spawn brightnessctl -q set 5%+", repeat = true }
-"XF86MonBrightnessDown" = { action = "spawn brightnessctl -q -n set 5%-", repeat = true }
-"XF86AudioPlay" = "spawn playerctl play-pause"
-"XF86AudioPause" = "spawn playerctl play-pause"
-"XF86AudioNext" = "spawn playerctl next"
-"XF86AudioPrev" = "spawn playerctl previous"
-"XF86AudioStop" = "spawn playerctl stop"
+# "XF86AudioRaiseVolume" = { action = "spawn pactl set-sink-volume @DEFAULT_SINK@ +5%", repeat = true, allow-when-locked = true }  # e.g.
+# "XF86AudioRaiseVolume" = { action = "spawn swayosd-client --output-volume raise", repeat = true, allow-when-locked = true }  # e.g.
+"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", repeat = true, allow-when-locked = true }
+"XF86AudioLowerVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", repeat = true, allow-when-locked = true }
+"XF86AudioMute" = { action = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", allow-when-locked = true }
+"XF86AudioMicMute" = { action = "spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle", allow-when-locked = true }
+"XF86MonBrightnessUp" = { action = "spawn brightnessctl -q set 5%+", repeat = true, allow-when-locked = true }
+"XF86MonBrightnessDown" = { action = "spawn brightnessctl -q -n set 5%-", repeat = true, allow-when-locked = true }
+"XF86AudioPlay" = { action = "spawn playerctl play-pause", allow-when-locked = true }
+"XF86AudioPause" = { action = "spawn playerctl play-pause", allow-when-locked = true }
+"XF86AudioNext" = { action = "spawn playerctl next", allow-when-locked = true }
+"XF86AudioPrev" = { action = "spawn playerctl previous", allow-when-locked = true }
+"XF86AudioStop" = { action = "spawn playerctl stop", allow-when-locked = true }
 "Mod+Page_Down" = "workspace-next"
 "Mod+Page_Up" = "workspace-prev"
 "Mod+Shift+Page_Down" = "move-to-workspace-next"

@@ -1607,8 +1607,9 @@ Key flows and invariants:
   "Input methods"); leaving is always allowed. Above that, each path still refuses what it shouldn't do
   while locked (`focus_window`/`focus_layer` keep the keyboard on a lock surface, popup and
   move/resize grabs are refused, gestures don't run their actions, bindings and `pila msg`
-  only those of `runs_while_locked`, nor does `run_action` itself, save `runs_while_locked`,
-  a VT switch and Quit in debug builds). `lock` ends grabs before the state changes (ending one sends its focus a motion).
+  only those of `runs_while_locked` (bindings also spawns with `allow-when-locked`,
+  `Config::runs_when_locked`, which `input.rs`'s `run_binding` spawns itself), nor does
+  `run_action` itself, save `runs_while_locked`, a VT switch and Quit in debug builds). `lock` ends grabs before the state changes (ending one sends its focus a motion).
   Pila's own panels (share picker, color picker, app shortcuts, capture permission prompt, window menu) take input before
   the focus types see it, so the focus types don't guard them: `lock` closes them, cancelling
   the portal and capture permission requests waiting first (else cancelling the shown picker would show the next one,

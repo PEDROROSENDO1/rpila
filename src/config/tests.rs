@@ -1274,6 +1274,47 @@ fn the_most_specific_output_section_wins() {
     assert_eq!(scale("DP-1", Some(&other)), Some(1.25));
 }
 
+/// `allow-when-locked = true` lets a spawn binding run on the lock screen;
+/// the example's volume, brightness and media keys have it.
+#[test]
+fn a_spawn_binding_may_run_while_locked() {
+    let none = mods(false, false, false, false);
+    let config = Config::from_toml(
+        "[bindings]\n\
+         \"F6\" = { action = \"spawn yes\", allow-when-locked = true }\n\
+         \"F7\" = \"spawn no\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert!(config.runs_when_locked(Keysym::F6, &none));
+    assert!(!config.runs_when_locked(Keysym::F7, &none));
+
+    let defaults = Config::from_toml("", &no_env).unwrap();
+    for key in [
+        Keysym::XF86_AudioRaiseVolume,
+        Keysym::XF86_AudioLowerVolume,
+        Keysym::XF86_AudioMute,
+        Keysym::XF86_AudioMicMute,
+        Keysym::XF86_MonBrightnessUp,
+        Keysym::XF86_MonBrightnessDown,
+        Keysym::XF86_AudioPlay,
+        Keysym::XF86_AudioPause,
+        Keysym::XF86_AudioNext,
+        Keysym::XF86_AudioPrev,
+        Keysym::XF86_AudioStop,
+    ] {
+        assert!(defaults.runs_when_locked(key, &none), "{key:?}");
+    }
+
+    // Other actions would act on what the lock hides.
+    let err = Config::from_toml(
+        "[bindings]\n\"F8\" = { action = \"close\", allow-when-locked = true }\n",
+        &no_env,
+    )
+    .unwrap_err();
+    assert!(err.contains("allow-when-locked"), "{err}");
+}
+
 #[test]
 fn example_config_is_valid() {
     if let Err(err) = Config::from_toml(EXAMPLE, &no_env) {

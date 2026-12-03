@@ -132,6 +132,9 @@ pub struct Binding {
     /// It runs again while its key is held (`repeat = true`), at the
     /// keyboard's repeat delay and rate.
     pub repeat: bool,
+    /// A spawn binding that runs on the lock screen too
+    /// (`allow-when-locked = true`: volume, brightness).
+    pub when_locked: bool,
 }
 
 /// A key combination, e.g. `Mod+Shift+Q`, a modifier tapped alone (`Mod`:
@@ -564,12 +567,14 @@ action_examples! {
 }
 
 /// A `[bindings]` value: the action (`"Mod+X" = "close"`), or a table with
-/// it and whether it repeats while the key is held
-/// (`"XF86AudioRaiseVolume" = { action = "spawn ...", repeat = true }`).
+/// it, whether it repeats while the key is held and whether it runs on the
+/// lock screen (`"XF86AudioRaiseVolume" = { action = "spawn ...", repeat =
+/// true, allow-when-locked = true }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BindingFile {
     pub(super) action: String,
     pub(super) repeat: bool,
+    pub(super) allow_when_locked: bool,
 }
 
 impl<'de> Deserialize<'de> for BindingFile {
@@ -580,6 +585,8 @@ impl<'de> Deserialize<'de> for BindingFile {
             action: String,
             #[serde(default)]
             repeat: bool,
+            #[serde(default, rename = "allow-when-locked")]
+            allow_when_locked: bool,
         }
 
         struct Visitor;
@@ -587,13 +594,14 @@ impl<'de> Deserialize<'de> for BindingFile {
             type Value = BindingFile;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an action, or a table with `action` and `repeat`")
+                f.write_str("an action, or a table with `action`, `repeat` and `allow-when-locked`")
             }
 
             fn visit_str<E: serde::de::Error>(self, action: &str) -> Result<BindingFile, E> {
                 Ok(BindingFile {
                     action: action.to_string(),
                     repeat: false,
+                    allow_when_locked: false,
                 })
             }
 
@@ -605,6 +613,7 @@ impl<'de> Deserialize<'de> for BindingFile {
                 Ok(BindingFile {
                     action: table.action,
                     repeat: table.repeat,
+                    allow_when_locked: table.allow_when_locked,
                 })
             }
         }

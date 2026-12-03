@@ -260,6 +260,8 @@ impl Pila {
         let mut overview_key = None;
         let mut repeat_next = None;
         let mut tap_action = None;
+        // The binding pressed is a spawn allowed on the lock screen.
+        let mut when_locked = false;
         // `input_from_source`, but while locked a key that isn't Pila's goes
         // to the lock surface even if an input method holds the keyboard: it
         // mustn't see what's typed there (`input_method.rs`).
@@ -338,12 +340,14 @@ impl Pila {
                 }
                 // While locked, everything goes to the locker but what
                 // `pila msg` may run then too (`runs_while_locked`: switching
-                // the layout to type a password); debug builds keep Quit to
-                // escape a nested session. A client inhibiting shortcuts gets
-                // them, but never Quit.
-                let allowed = |state: &Pila, action: &Action| {
+                // the layout to type a password) and spawn bindings allowed
+                // there (`allow-when-locked`: volume, brightness); debug
+                // builds keep Quit to escape a nested session. A client
+                // inhibiting shortcuts gets them, but never Quit.
+                let allowed = |state: &Pila, action: &Action, when_locked: bool| {
                     (!state.is_locked()
                         || action.runs_while_locked()
+                        || when_locked
                         || (cfg!(debug_assertions) && action.quits()))
                         && (!inhibited || action.quits())
                 };
@@ -365,9 +369,11 @@ impl Pila {
                     // Any key can be bound (media keys need no Mod), so
                     // every press is looked up.
                     KeyState::Pressed => {
+                        when_locked =
+                            sym.is_some_and(|sym| state.config.runs_when_locked(sym, mods));
                         let action = sym
                             .and_then(|sym| state.config.action_for(sym, mods))
-                            .filter(|action| allowed(state, action));
+                            .filter(|action| allowed(state, action, when_locked));
                         // The cheatsheet goes with any key but a modifier;
                         // a binding still runs (`show-shortcuts` hides it
                         // itself), any other key goes nowhere else.
@@ -391,7 +397,7 @@ impl Pila {
                         if let Some(action) = action {
                             state.input.suppressed_keys.insert(keycode);
                             if sym.is_some_and(|sym| state.config.repeats(sym, mods)) {
-                                repeat_next = Some((keycode, action.clone()));
+                                repeat_next = Some((keycode, action.clone(), when_locked));
                             }
                             return FilterResult::Intercept(Some(action));
                         }
@@ -427,7 +433,7 @@ impl Pila {
                             .mod_tap
                             .take()
                             .and_then(|tap| state.config.tap_action(tap.sym, &tap.mods))
-                            .filter(|action| allowed(state, action));
+                            .filter(|action| allowed(state, action, false));
                     }
                     _ => {}
                 }
@@ -462,10 +468,10 @@ impl Pila {
             self.overview_key(sym);
         }
         if let Some(action) = action.flatten() {
-            self.run_action(action, serial);
+            self.run_binding(action, serial, when_locked);
         }
-        if let Some((keycode, action)) = repeat_next {
-            self.start_binding_repeat(keycode, action);
+        if let Some((keycode, action, when_locked)) = repeat_next {
+            self.start_binding_repeat(keycode, action, when_locked);
         }
         if let Some(action) = tap_action {
             if action != Action::ShowShortcuts {
@@ -489,7 +495,7 @@ impl Pila {
     /// while its key is held, after the keyboard's repeat delay and at its
     /// rate, as xkb repeats a key for a client. Its release, another key's
     /// press, `release_all_keys` or the lock stop it.
-    fn start_binding_repeat(&mut self, keycode: Keycode, action: Action) {
+    fn start_binding_repeat(&mut self, keycode: Keycode, action: Action, when_locked: bool) {
         self.stop_binding_repeat();
         let kb = &self.config.keyboard;
         // A rate of 0 turns repeat off, as for clients.
@@ -501,7 +507,7 @@ impl Pila {
         let timer = Timer::from_duration(delay);
         let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
             // The checks a press goes through (`on_keyboard`), again.
-            let allowed = (!state.is_locked() || action.runs_while_locked())
+            let allowed = (!state.is_locked() || action.runs_while_locked() || when_locked)
                 && state.window_menu.is_none()
                 && (!state.shortcuts_inhibited() || action.quits());
             if !allowed {
@@ -511,7 +517,7 @@ impl Pila {
             // A held key is activity, though it sends nothing more.
             state.input_activity = true;
             state.input.repeat_firing = true;
-            state.run_action(action.clone(), SERIAL_COUNTER.next_serial());
+            state.run_binding(action.clone(), SERIAL_COUNTER.next_serial(), when_locked);
             state.input.repeat_firing = false;
             if std::mem::take(&mut state.input.repeat_stopped) {
                 return TimeoutAction::Drop;
@@ -523,6 +529,16 @@ impl Pila {
                 self.input.binding_repeat = Some(crate::state::BindingRepeat { keycode, timer });
             }
             Err(err) => tracing::warn!(?err, "can't repeat a binding"),
+        }
+    }
+
+    /// A key binding's action. One allowed on the lock screen
+    /// (`allow-when-locked`, a spawn: `Config::runs_when_locked`) runs while
+    /// locked too, which `run_action` refuses to anything else.
+    fn run_binding(&mut self, action: Action, serial: Serial, when_locked: bool) {
+        match action {
+            Action::Spawn(command) if when_locked && self.is_locked() => self.spawn(&command),
+            action => self.run_action(action, serial),
         }
     }
 

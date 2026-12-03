@@ -107,6 +107,21 @@ fn a_switch_layout_binding_runs_while_locked() {
     assert!(active(&pila));
 }
 
+/// A spawn binding with `allow-when-locked = true` (volume, brightness)
+/// runs on the lock screen, and repeats there; one without doesn't.
+#[test]
+fn a_spawn_binding_allowed_when_locked_runs_while_locked() {
+    let (mut pila, _apps, _locker, _lock) = locked_with(
+        "[bindings]\n\
+         \"F6\" = { action = \"spawn echo ran >> $XDG_RUNTIME_DIR/allowed\", allow-when-locked = true }\n\
+         \"F7\" = \"spawn touch $XDG_RUNTIME_DIR/refused\"\n",
+    );
+    pila.key("F7");
+    pila.key("F6");
+    assert_eq!(pila.wait_file("allowed"), "ran\n");
+    assert!(!pila.dir.join("refused").exists());
+}
+
 #[test]
 fn tapping_mod_doesnt_run_the_launcher_while_locked() {
     let (mut pila, _apps, locker, _lock) = locked_with("launcher = \"exec sleep 600\"\n");

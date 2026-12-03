@@ -574,6 +574,10 @@ can rewrite it as often as it likes. `pila --check-config` checks included files
 - Bindings normally trigger once per key press. Use `{ action = "...", repeat = true }` to repeat
   while held (using `[keyboard]`'s `repeat-delay` and `repeat-rate`). Repeat applies only to
   regular keys, not scroll notches or modifier taps.
+- A `spawn` binding with `allow-when-locked = true` also runs on the lock screen, as the default
+  volume, brightness and media keys do: `"XF86AudioMute" = { action = "spawn wpctl set-mute
+  @DEFAULT_AUDIO_SINK@ toggle", allow-when-locked = true }`. Other actions can't: they would act on
+  what the lock hides.
 - Key names use XKB keysyms (`Return`, `Tab`, `q`, `F5`, `XF86AudioMute`), or mouse wheel
   directions (`WheelScrollUp`, `WheelScrollDown`, `WheelScrollLeft`, `WheelScrollRight`, governed
   by `[input] wheel-binding-cooldown` and never triggered by touchpad scrolling).
@@ -1077,8 +1081,9 @@ It normally starts via D-Bus activation; if not, add
 Any lock screen implementing `ext-session-lock` works (`swaylock`, or a desktop shell's built-in
 locker). `Mod+L` locks the screen with `swaylock` by default; bind it to another locker in
 `[bindings]` if you use one. While locked, only the lock screen receives keyboard and pointer
-input and Pila's bindings are disabled, but for `switch-layout`, `power-off-monitors` and
-`power-on-monitors` (`Ctrl+Alt+F1..F12` VT switching still works too).
+input and Pila's bindings are disabled, but for `switch-layout`, `power-off-monitors`,
+`power-on-monitors` and `spawn` bindings with `allow-when-locked = true` (the default volume,
+brightness and media keys; `Ctrl+Alt+F1..F12` VT switching still works too).
 
 Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
 `swaylock` after 15 minutes of inactivity and before system sleep, and to power off monitors after

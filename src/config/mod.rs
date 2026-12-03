@@ -1142,18 +1142,18 @@ impl Config {
         let defaults = example
             .bindings
             .iter()
-            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat))
+            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat, b.allow_when_locked))
             .chain(
                 workspace_bindings
                     .iter()
-                    .map(|(k, a)| (k.as_str(), a.as_str(), false)),
+                    .map(|(k, a)| (k.as_str(), a.as_str(), false, false)),
             )
             .filter(|_| with_defaults);
         let user = file
             .bindings
             .iter()
-            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat));
-        for (written, action, repeat) in defaults.chain(user) {
+            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat, b.allow_when_locked));
+        for (written, action, repeat, when_locked) in defaults.chain(user) {
             let combo = KeyCombo::parse(written, mod_key)?;
             let action =
                 Action::parse(action).map_err(|err| format!("binding {written:?}: {err}"))?;
@@ -1164,12 +1164,20 @@ impl Config {
                      or a modifier alone"
                 ));
             }
+            // Anything else would act on what the lock hides; switch-layout
+            // and the monitors' power run while locked anyway.
+            if when_locked && !matches!(action, Some(Action::Spawn(_))) {
+                return Err(format!(
+                    "binding {written:?}: allow-when-locked is for spawn bindings only"
+                ));
+            }
             bindings.retain(|b| b.combo != combo);
             if let Some(action) = action {
                 bindings.push(Binding {
                     combo,
                     action,
                     repeat,
+                    when_locked,
                 });
             }
         }
@@ -1350,6 +1358,18 @@ impl Config {
             trigger: Trigger::Key(sym),
         };
         self.bindings.iter().any(|b| b.combo == combo && b.repeat)
+    }
+
+    /// Whether the binding of `sym` with exactly the pressed modifiers runs
+    /// on the lock screen too (`allow-when-locked = true`).
+    pub fn runs_when_locked(&self, sym: Keysym, mods: &ModifiersState) -> bool {
+        let combo = KeyCombo {
+            mods: mods.into(),
+            trigger: Trigger::Key(sym),
+        };
+        self.bindings
+            .iter()
+            .any(|b| b.combo == combo && b.when_locked)
     }
 
     /// The action bound to a wheel step that way with exactly the pressed

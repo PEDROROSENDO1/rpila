@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** `allow-when-locked = true` lets a `spawn` binding run on the lock screen. The default
+  volume, brightness and media keys have it.
 - **Added:** the `reload-config` action reads the config file again at once, for a script that
   changed it (`pila msg action reload-config`), without waiting for the save to settle.
 - **Changed:** `pila --check-config` shows the line a mistake is on, with a caret under where it
