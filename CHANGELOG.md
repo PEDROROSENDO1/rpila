@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Added:** `pila msg config` says whether the config file is the one in use and, if it isn't,
+  why (it couldn't be read at startup, or the last save couldn't be reloaded), with its warnings;
+  `subscribe config` follows it. A bar can show a broken config without a notification daemon.
 - **Fixed:** under systemd, an app the kernel kills for running out of memory no longer stops
   `pila.service`, and the whole session with it (`OOMPolicy=continue`).
 - **Fixed:** on bare metal without in-fences in KMS (legacy KMS, NVIDIA drivers before 560.35.03), a

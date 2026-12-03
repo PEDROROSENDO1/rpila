@@ -110,6 +110,9 @@ pub struct Pila {
     pub snap_preview_buffer: SolidColorBuffer,
     /// The config file, watched for changes (`config_reload.rs`).
     pub config_path: Option<std::path::PathBuf>,
+    /// Why the config file isn't the one in use (it couldn't be read at
+    /// startup, or a reload failed), for `pila msg config` (`ipc.rs`).
+    pub config_error: Option<String>,
     /// A reload is scheduled (changes are coalesced).
     pub config_reload_pending: bool,
     /// The scheduled reload's changes touched the config file itself (or
@@ -554,6 +557,7 @@ impl Pila {
             snap_preview: None,
             snap_preview_buffer: SolidColorBuffer::default(),
             config_path: None,
+            config_error: None,
             config_reload_pending: false,
             config_reload_loud: false,
             config_watch: None,

@@ -533,6 +533,9 @@ two `[[output]]` blocks with the same `name`, where only the first applies) load
 notification.
 
 Run `pila --check-config` to validate your config and XKB keymap without launching Pila.
+`pila msg config` says whether the file is the one in use, and why not; a bar can follow it with
+`pila msg --json subscribe config` (see [IPC.md](IPC.md)), which doesn't need a notification
+daemon.
 
 **Including other files:** `include` (at the top, before any `[table]`) lists files merged under
 your config, such as the `[colors]` a theming tool writes (Noctalia's: see
@@ -1276,7 +1279,7 @@ sending even when everything passed. Run `pila-check --nested` to test inside a 
 |---|---|
 | Pila session won't start | Log into another desktop session and check `~/.local/state/pila/pila.log`. Run `pila --check-config` to rule out config errors. |
 | Notification says the config is invalid | Fix the reported line and save again, or run `pila --check-config`. Remember that keybindings must be under `[bindings]`. |
-| Config edits don't take effect | The saved file has an error, so Pila kept the last valid config. Run `pila --check-config` to see the exact line and error (notifications require a running notification daemon). |
+| Config edits don't take effect | The saved file has an error, so Pila kept the last valid config. `pila msg config` or `pila --check-config` shows the exact line and error (notifications require a running notification daemon). |
 | Holding volume or brightness keys only steps once | Use table syntax with `repeat = true`: `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`. |
 | Volume, brightness, or media keys do nothing | Defaults use `wpctl` (`wireplumber`), `brightnessctl`, and `playerctl`. Install them or rebind the keys (e.g., `pactl` on PulseAudio). Media keys require an MPRIS-compatible player. Pila shows a one-time notification when a bound program is missing (default `autostart` tools are skipped quietly). |
 | `Mod+Shift+S` or `Mod+Ctrl+S` does nothing | Install `grim` (plus `slurp` and `wl-clipboard` for region capture). Pila notifies you if one is missing. |

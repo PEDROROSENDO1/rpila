@@ -156,6 +156,7 @@ impl Pila {
         match read {
             Ok(config) => {
                 let warnings = config.warnings.join("\n");
+                self.config_error = None;
                 self.apply_config(config);
                 info!("config reloaded");
                 if warnings.is_empty() {
@@ -170,8 +171,10 @@ impl Pila {
             Err(err) => {
                 warn!(%err, "config not reloaded; keeping the running one");
                 self.notify_error(tr("Config not reloaded"), &err);
+                self.config_error = Some(err);
             }
         }
+        self.send_config_event();
     }
 
     fn apply_config(&mut self, config: Config) {

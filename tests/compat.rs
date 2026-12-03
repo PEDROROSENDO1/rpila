@@ -193,6 +193,7 @@ const WORKSPACE: &[&str] = &["index", "active", "windows"];
 const LAYOUT: &[&str] = &["index", "name", "active"];
 /// A window switch in progress (null when there's none).
 const SWITCH: &[&str] = &["windows", "selected", "output"];
+const CONFIG: &[&str] = &["error", "warnings"];
 const COLORS: &[&str] = &[
     "bar",
     "bar_inactive",
@@ -293,6 +294,7 @@ fn ipc_answers_and_events_keep_their_fields() {
         LAYOUT,
     );
     has_fields("the colors", &ask(&mut ipc, "colors")["colors"], COLORS);
+    has_fields("the config", &ask(&mut ipc, "config")["config"], CONFIG);
     // Its objects' fields need the portal: `portal::a_share_remembered_is_shared_again_without_asking`.
     assert!(ask(&mut ipc, "screen-shares")["screen_shares"].is_array());
     // Its objects' fields need a prompt answered:
@@ -320,6 +322,7 @@ fn ipc_answers_and_events_keep_their_fields() {
         "colors",
         "switch",
         "captures",
+        "config",
     ];
     ipc.ask(serde_json::json!({ "request": "subscribe", "events": kinds }));
     let mut seen = BTreeSet::new();
@@ -334,6 +337,7 @@ fn ipc_answers_and_events_keep_their_fields() {
             "outputs" => all_have("an outputs event", &event["outputs"], OUTPUT),
             "keyboard" => all_have("a keyboard event", &event["layouts"], LAYOUT),
             "colors" => has_fields("a colors event", &event["colors"], COLORS),
+            "config" => has_fields("a config event", &event["config"], CONFIG),
             "captures" => {
                 assert!(event["captures"].is_array(), "{event}");
                 assert!(event.get("last").is_some(), "{event}");

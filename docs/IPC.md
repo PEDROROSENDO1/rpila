@@ -1,7 +1,7 @@
 # IPC
 
-`pila msg` queries a running Pila instance for windows, monitors, workspaces, keyboard layouts, and
-colors, and runs compositor actions. External programs can also talk directly to the underlying
+`pila msg` queries a running Pila instance for windows, monitors, workspaces, keyboard layouts,
+colors, and whether the config file is in use, and runs compositor actions. External programs can also talk directly to the underlying
 Unix socket.
 
 ## `pila msg`
@@ -12,6 +12,7 @@ pila msg [--json] outputs                    List enabled monitors
 pila msg [--json] workspaces                 List workspaces
 pila msg [--json] keyboard                   List keyboard layouts and the active one
 pila msg [--json] colors                     Show current [colors] values
+pila msg [--json] config                     Show whether the config file is in use, and its warnings
 pila msg [--json] switch                     Show active Mod+Tab switcher state
 pila msg [--json] focused                    Show the focused window
 pila msg [--json] version                    Show Pila's version
@@ -81,9 +82,10 @@ how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-pe
 | `workspaces` | — | `protocol`, `workspaces` |
 | `keyboard` | — | `protocol`, `layouts` |
 | `colors` | — | `protocol`, `colors` |
+| `config` | — | `protocol`, `config` |
 | `switch` | — | `protocol`, `switch` (active window-switch state, or `null`) |
 | `focused` | — | `protocol`, `window` (focused window object, or `null`) |
-| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures` (all of them when left out; an empty array is refused) | `protocol`, followed by event lines (see below) |
+| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures`, `config` (all of them when left out; an empty array is refused) | `protocol`, followed by event lines (see below) |
 | `action` | `action`: string, as in `[bindings]` | — |
 | `focus` | `id` | — |
 | `close` | `id` | — |
@@ -150,6 +152,15 @@ An object containing every `[colors]` key with underscores instead of hyphens (`
 `close_hover_icon`, `background`, `snap_preview`), formatted as `#rrggbb` (or `#rrggbbaa` when
 translucent). Values reflect the active config, falling back to defaults for omitted keys. Useful
 for bars or launchers that want to match Pila's theme.
+
+**Config (`config`):**
+Whether the config file is the one in use, for a bar to show a broken config without depending on
+a notification daemon:
+- `error`: why it isn't, or `null` if it is. A file that couldn't be read at startup leaves Pila on
+  the defaults; one that couldn't be reloaded leaves the running config in use. Both stay until the
+  file is read again successfully.
+- `warnings`: array of the in-use config's warnings (mistakes Pila can tell but that don't stop it
+  from being read, such as an `[[output]]` named twice).
 
 **Window switch (`switch`):**
 While `Mod+Tab`, `Alt+Tab`, or a window-switching swipe is active, an object with:
@@ -222,12 +233,14 @@ category, followed by a new event whenever that category changes:
 
 Each event carries the full current state in the same shape as the matching query (`keyboard`
 events carry `layouts`, `colors` events carry `colors`, `switch` events carry `switch` or
-`null`, and `captures` events carry `captures` and `last`), so subscribers can simply replace their cached
+`null`, `captures` events carry `captures` and `last`, and `config` events carry `config`), so subscribers can simply replace their cached
 state.
 
 Timing details:
 - `switch` events fire immediately on each step.
 - `colors` events fire when a reloaded configuration changes colors.
+- `config` events fire when the config file is read again and whether it's in use, or its
+  warnings, changed.
 - `captures` events fire as soon as a capture starts or a program's name is read, and a second
   after a capture ends.
 - While a window is being dragged or resized with the pointer (for example by its title bar, by

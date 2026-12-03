@@ -9,13 +9,15 @@
 //! when asked for.
 //!
 //! A client may `subscribe` to events: whole snapshots of the windows,
-//! workspaces, outputs, keyboard layouts, colors or the window switch, sent
-//! first as they are and then whenever one changes (`Pila::send_ipc_events`,
-//! from `after_frames`, where the taskbars hear about windows too; the layouts
-//! every loop iteration, `send_keyboard_events`; the switch in the iteration it
-//! changed, `send_switch_events`; the colors when the config is applied,
-//! `send_colors_event`). A change that may come with no frame at all (the
-//! monitors turned off) sends them anyway (`ipc_events_due`). Each subscriber
+//! workspaces, outputs, keyboard layouts, colors, the window switch, captures
+//! or whether the config file is in use, sent first as they are and then
+//! whenever one changes (`Pila::send_ipc_events`, from `after_frames`, where
+//! the taskbars hear about windows too; the layouts every loop iteration,
+//! `send_keyboard_events`; the switch in the iteration it changed,
+//! `send_switch_events`; the colors when the config is applied,
+//! `send_colors_event`; the config when it's read again, `send_config_event`).
+//! A change that may come with no frame at all (the monitors turned off) sends
+//! them anyway (`ipc_events_due`). Each subscriber
 //! keeps the last snapshot it got of each kind; with none, nothing is built.
 
 use std::{
@@ -339,6 +341,8 @@ pub enum Request {
     IdleInhibitors,
     /// What's capturing the screen now (`capture_indicator.rs`).
     Captures,
+    /// Whether the config file is in use, and its warnings.
+    Config,
 }
 
 /// A line of the protocol as a request, or why it isn't one. Reads it and
@@ -383,6 +387,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
         }),
         "idle-inhibitors" => Request::IdleInhibitors,
         "captures" => Request::Captures,
+        "config" => Request::Config,
         other => return Err(format!("unknown request {other:?}")),
     })
 }
@@ -401,6 +406,7 @@ fn handle(
         }
         Request::Keyboard => Ok(json!({ "protocol": PROTOCOL, "layouts": state.ipc_layouts() })),
         Request::Colors => Ok(json!({ "protocol": PROTOCOL, "colors": state.ipc_colors() })),
+        Request::Config => Ok(json!({ "protocol": PROTOCOL, "config": state.ipc_config() })),
         Request::Switch => Ok(json!({ "protocol": PROTOCOL, "switch": state.ipc_switch() })),
         Request::Subscribe(kinds) => {
             state.subscribe(client, kinds);
@@ -491,10 +497,11 @@ pub enum Kind {
     Colors,
     Switch,
     Captures,
+    Config,
 }
 
 impl Kind {
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 8] = [
         Kind::Windows,
         Kind::Workspaces,
         Kind::Outputs,
@@ -502,6 +509,7 @@ impl Kind {
         Kind::Colors,
         Kind::Switch,
         Kind::Captures,
+        Kind::Config,
     ];
     /// Built after frames are drawn; the rest every loop iteration.
     const AFTER_FRAMES: [Kind; 3] = [Kind::Windows, Kind::Workspaces, Kind::Outputs];
@@ -515,6 +523,7 @@ impl Kind {
             Kind::Colors => "colors",
             Kind::Switch => "switch",
             Kind::Captures => "captures",
+            Kind::Config => "config",
         }
     }
 
@@ -638,6 +647,18 @@ impl Pila {
         self.send_events_of(&[Kind::Colors]);
     }
 
+    /// The config was read again (`reload_config`): to its subscribers if
+    /// whether it's in use, or its warnings, changed.
+    pub fn send_config_event(&mut self) {
+        self.send_events_of(&[Kind::Config]);
+    }
+
+    /// Whether the config file is in use (`error`: why not, `null` if it
+    /// is) and the warnings of the one in use.
+    fn ipc_config(&self) -> Value {
+        json!({ "error": self.config_error, "warnings": self.config.warnings })
+    }
+
     /// What's capturing changed (`capture_indicator.rs`): to its
     /// subscribers at once, since an ending capture may draw nothing.
     pub fn send_captures_event(&mut self) {
@@ -740,6 +761,7 @@ impl Pila {
             Kind::Colors => self.ipc_colors(),
             Kind::Switch => self.ipc_switch(),
             Kind::Captures => Value::Array(self.ipc_captures()),
+            Kind::Config => self.ipc_config(),
         };
         let mut event = serde_json::Map::new();
         event.insert("event".into(), kind.name().into());

@@ -1060,6 +1060,41 @@ fn the_layout_can_be_switched_while_locked() {
     assert_eq!(query(&pila, &["keyboard"])["layouts"][1]["active"], true);
 }
 
+/// Whether the config file is in use, and why not: for a bar to show with
+/// no notification daemon to tell it.
+#[test]
+fn a_subscriber_hears_the_config_fail_and_come_back() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    let config = query(&pila, &["config"]);
+    assert_eq!(config["config"]["error"], Value::Null, "{config}");
+    assert_eq!(
+        config["config"]["warnings"],
+        serde_json::json!([]),
+        "{config}"
+    );
+    assert!(text(&msg(&pila, &["config"])).contains("in use"));
+    let (mut events, _) = Subscription::new(&pila, Some(&["config"]));
+    let first = events.line().unwrap();
+    assert_eq!(first["config"]["error"], Value::Null, "{first}");
+    pila.wait_log("watching the config for changes");
+    pila.write_config("workspaces = \"two\"\n");
+    let failed = events.wait("config", "the error", |e| e["config"]["error"].is_string());
+    let error = failed["config"]["error"].as_str().unwrap();
+    assert!(error.contains("invalid type"), "{failed}");
+    assert!(text(&msg(&pila, &["config"])).contains("invalid type"));
+    pila.write_config("workspaces = 3\n");
+    events.wait("config", "fixed", |e| e["config"]["error"].is_null());
+}
+
+/// A config that can't be read at startup is told the same way: Pila runs
+/// on the defaults.
+#[test]
+fn an_invalid_config_at_startup_is_listed() {
+    let pila = TestPila::with_config("workspaces = \"two\"\n");
+    let config = query(&pila, &["config"]);
+    assert!(config["config"]["error"].is_string(), "{config}");
+}
+
 /// With every monitor off nothing is drawn, and events go out after frames:
 /// a shell must still hear that they went off, and back on.
 #[test]

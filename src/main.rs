@@ -362,6 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set(tool_configs::prepare_for_session(&state.config.colors));
     }
     state.config_path = config_path;
+    state.config_error = config_error.clone();
     state.watch_config();
     if first_run {
         state.show_shortcuts(pila::shortcuts_view::Heading::Welcome);

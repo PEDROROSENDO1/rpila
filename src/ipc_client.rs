@@ -19,14 +19,15 @@ Requests:
   workspaces          The workspaces
   keyboard            The keyboard layouts, and which is in use
   colors              The colors of [colors], for a bar or launcher
+  config              Whether the config file is in use (why not if it
+                      isn't), and its warnings
   switch              The Mod+Tab in progress: its windows, most recent
                       first, and the one selected
   focused             The focused window
   version             Pila's version
   subscribe [EVENTS]  Events as they happen: windows, workspaces, outputs,
-                      keyboard, colors, switch, captures (all of them unless
-                      named),
-                      until Pila quits
+                      keyboard, colors, switch, captures, config (all of
+                      them unless named), until Pila quits
   action <action>     Run an action, as in [bindings]: action workspace 2
   focus <id>          Focus a window, by its id in `windows`
   close <id>          Ask a window to close
@@ -79,7 +80,7 @@ fn request(args: &[String]) -> Result<Value, String> {
     };
     match name.as_str() {
         "windows" | "outputs" | "workspaces" | "keyboard" | "colors" | "switch" | "focused"
-        | "version" | "screen-shares" | "idle-inhibitors" | "captures" => match rest {
+        | "version" | "screen-shares" | "idle-inhibitors" | "captures" | "config" => match rest {
             [] => Ok(json!({ "request": name })),
             _ => Err(format!("{name} takes no arguments")),
         },
@@ -365,6 +366,28 @@ fn text_of(name: &str, answer: &Value) -> Vec<String> {
                 )
             })
             .collect(),
+        "config" => {
+            let config = &answer["config"];
+            let mut lines = match config["error"].as_str() {
+                None => vec!["the config file is in use".to_string()],
+                // Its own lines, each without a terminal's escapes.
+                Some(error) => std::iter::once("not in use:".to_string())
+                    .chain(
+                        error
+                            .lines()
+                            .map(|line| format!("  {}", plain(&line.into()))),
+                    )
+                    .collect(),
+            };
+            lines.extend(
+                config["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|warning| format!("warning: {}", plain(warning))),
+            );
+            lines
+        }
         "colors" => answer["colors"]
             .as_object()
             .into_iter()
