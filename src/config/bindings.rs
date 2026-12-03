@@ -278,6 +278,9 @@ pub enum Action {
     ShowDesktop,
     /// Show Pila's shortcuts cheatsheet, or hide it (`shortcuts_view.rs`).
     ShowShortcuts,
+    /// Read the config file again now, as a save does after it settles
+    /// (`config_reload.rs`).
+    ReloadConfig,
     /// Open or close the overview (`overview.rs`).
     Overview(OverviewAction),
     /// Go to another output, or send the focused window there (`stacking.rs`).
@@ -473,6 +476,7 @@ pub(super) const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("toggle-all-workspaces", Action::ToggleAllWorkspaces),
     ("show-desktop", Action::ShowDesktop),
     ("show-shortcuts", Action::ShowShortcuts),
+    ("reload-config", Action::ReloadConfig),
     ("overview", Action::Overview(OverviewAction::Toggle)),
     ("power-off-monitors", Action::PowerOffMonitors),
     ("power-on-monitors", Action::PowerOnMonitors),
@@ -549,6 +553,7 @@ action_examples! {
     Action::ToggleAllWorkspaces => Action::ToggleAllWorkspaces,
     Action::ShowDesktop => Action::ShowDesktop,
     Action::ShowShortcuts => Action::ShowShortcuts,
+    Action::ReloadConfig => Action::ReloadConfig,
     Action::Overview(_) => Action::Overview(OverviewAction::Toggle),
     Action::FocusOutput(_) => Action::FocusOutput(OutputTarget::Next),
     Action::MoveToOutput(_) => Action::MoveToOutput(OutputTarget::Next),

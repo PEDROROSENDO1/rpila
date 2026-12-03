@@ -288,6 +288,7 @@ tap = true                       # tap to click
 #   move-left, move-right, move-up, move-down,
 #   grow-width, shrink-width, grow-height, shrink-height, center,
 #   toggle-always-on-top, toggle-all-workspaces, show-desktop, show-shortcuts,
+#   reload-config (read this file again now, as saving it does),
 #   overview, overview <open|close>,
 #   focus-output <next|prev>, move-to-output <next|prev>,
 #   workspace <n|next|prev>, move-to-workspace <n|next|prev>

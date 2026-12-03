@@ -19,6 +19,19 @@ fn a_new_binding_works_after_a_reload() {
     client.wait("close request", |s| s.windows[a.0].close_requested);
 }
 
+/// `reload-config` reads the file at once, for a script that changed it
+/// and goes on with the new config, without the watch's wait for the file
+/// to settle; `pila msg config` then says whether it's in use.
+#[test]
+fn reload_config_reads_the_file_at_once() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    pila.wait_log("watching the config for changes");
+    pila.write_config("workspaces = 3\n");
+    let out = pila.msg(&["action", "reload-config"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(pila.state()["workspaces"], 3);
+}
+
 /// A symlinked config (dotfiles managers keep the file elsewhere) is
 /// reloaded when the file it points to is edited.
 #[test]

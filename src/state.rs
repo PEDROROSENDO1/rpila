@@ -1316,6 +1316,7 @@ impl Pila {
             }
             Action::ShowDesktop => self.show_desktop(),
             Action::ShowShortcuts => self.toggle_shortcuts(),
+            Action::ReloadConfig => self.reload_config(true),
             Action::Overview(what) => self.overview_action(what),
             Action::FocusOutput(target) => self.focus_output(target),
             Action::MoveToOutput(target) => self.move_focused_to_output(target),

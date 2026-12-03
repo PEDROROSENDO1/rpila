@@ -596,6 +596,8 @@ Programs and session:
 - `terminal`: open the terminal (`terminal`, or the first one found: `kitty`, `foot`, ...).
 - `launcher`: open the launcher (`launcher`, default `fuzzel`).
 - `show-shortcuts`: toggle the shortcuts cheatsheet.
+- `reload-config`: read the config file again now, as saving it does (`pila msg action
+  reload-config` from a script that changed it; `pila msg config` then says whether it's in use).
 - `switch-layout <n|next|prev>`: switch to the `n`th keyboard layout of `[keyboard] layout`
   (counting from 1), or the next or previous one (wrapping around); works while locked, to type
   the password in another layout.
