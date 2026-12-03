@@ -5,6 +5,8 @@
 # Also a long hunt of random window management (tests/random_sequences.rs:
 # every push runs a few cases, this runs thousands); a failure's seed is in
 # the uploaded regressions file, to commit with the fix (tests/CLAUDE.md).
+# And mutation testing (cargo-mutants, .cargo/mutants.toml): every change it
+# makes to what it examines must fail a test; what survived is uploaded.
 name: Fuzz
 
 on:
@@ -97,3 +99,33 @@ jobs:
         with:
           name: random-sequences-regressions
           path: tests/random_sequences.regressions
+
+  mutants:
+    name: Mutants (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The version the dev container has (.devcontainer/Dockerfile).
+      - run: cargo install cargo-mutants --locked --version 27.1.0
+      - name: Mutate
+        env:
+          PILA_HEADLESS_DEVICE: software
+          SHARD: ${{ matrix.shard }}
+        run: cargo mutants --in-place --shard "$SHARD/4"
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out/

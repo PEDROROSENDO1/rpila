@@ -1,0 +1,15 @@
+# cargo-mutants (CONTRIBUTING.md, "Mutation testing"): `cargo mutants` changes
+# the code below one way at a time and runs its tests; each change must make
+# one fail. Run weekly by the Mutants job (.github/workflows/fuzz.yml).
+
+# What hides windows from captures (block-out-from), whose tests sweep every
+# way a window is drawn (CLAUDE.md: a feature that hides something).
+examine_globs = ["src/block_out.rs"]
+additional_cargo_test_args = ["--test", "capture", "--test", "portal", "--test", "x11", "blocked"]
+
+exclude_re = [
+    # Read only by bare metal, to skip reusing the composited frame while
+    # blocked content shows (udev/draw.rs): no test backend reaches it.
+    "shows_any",
+    "Pila::shows_blocked",
+]

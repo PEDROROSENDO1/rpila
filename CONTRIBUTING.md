@@ -21,8 +21,8 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
   `#[expect(clippy::expect_used, reason = "...")]`. On every push to `main` and every pull
   request, CI runs these checks (splitting the test suite in two with `cargo nextest`),
   `scripts/apps` (real apps driven with real input), an AUR package build, the `.deb` and `.rpm`
-  packages, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets and
-  the DRM/KMS backend on `vkms`; distro/Nix/MSRV builds and `cargo audit` run weekly and whenever
+  packages, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets, mutation testing
+  and the DRM/KMS backend on `vkms`; distro/Nix/MSRV builds and `cargo audit` run weekly and whenever
   dependencies, Nix files, `scripts/install`, or `resources/` change.
 - **Testing:** Every new feature needs integration tests (`tests/*.rs` on a headless Pila; add new
   tests to `tests/FEATURES.md`), plus unit tests for pure logic. Visual behavior is checked nested
@@ -113,6 +113,24 @@ upstream) before fixing it. Note that the `protocol` target only tracks coverage
 process itself rather than the Pila subprocess, so it explores more slowly; give it extra time. The
 `Fuzz` workflow (`.github/workflows/fuzz.yml`) runs every target for a few minutes every week, or by
 hand with `gh workflow run fuzz.yml`, and saves any crash artifacts.
+
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs) checks the tests themselves: it changes the code one way at a
+time (a condition flipped, a function returning a constant) and runs the tests, each of which
+changes must make one fail. `.cargo/mutants.toml` says what it examines (what hides windows from
+captures, `block_out.rs`, whose tests must hold on every way a window is drawn), the tests it runs
+and what it leaves out, with the reason (code only bare metal reaches). The dev container has it;
+elsewhere `cargo install cargo-mutants --locked`.
+
+```sh
+cargo mutants --list   # the changes it would make
+cargo mutants -j 4     # every one, four at a time (about half an hour)
+```
+
+A change no test noticed is listed in `mutants.out/missed.txt`: write the test that would catch it,
+or exclude it in `.cargo/mutants.toml` with the reason. The `Fuzz` workflow's `Mutants` jobs run it
+weekly in four shards and upload `mutants.out/` when one survives.
 
 ## Profiling
 

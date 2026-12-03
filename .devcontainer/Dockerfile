@@ -98,6 +98,12 @@ RUN rustup default stable \
         'rustflags = ["-C", "link-arg=-fuse-ld=mold"]' \
         > "/home/${USERNAME}/.cargo/config.toml"
 
+# cargo-mutants (mutation testing; CONTRIBUTING.md), from crates.io: Arch
+# doesn't package it. The version the weekly Mutants job installs
+# (.github/workflows/fuzz.yml).
+RUN cargo install cargo-mutants --locked --version 27.1.0 \
+    && rm -rf "/home/${USERNAME}/.cargo/registry"
+
 # Persistent shell history (the /commandhistory volume survives rebuilds).
 RUN printf '%s\n' \
         "export PROMPT_COMMAND='history -a'" \
