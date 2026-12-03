@@ -15,7 +15,8 @@
 //! from pictures of the screen; the capture shows where it ends). Each
 //! box is a `SolidColorBuffer` kept in the surface's user data
 //! (`BlackBoxes`), so a capture's damage tracker sees the same element from
-//! one frame to the next. A window captured alone is black all over
+//! one frame to the next. Such a scene's blurred backdrops and overview
+//! thumbnails are kept apart from the screen's (`Scene::blocked_out`). A window captured alone is black all over
 //! (`capture::window_elements`), and on bare metal an output capture doesn't
 //! reuse the frame just shown while the screen shows something blocked out
 //! (`Pila::shows_blocked`). An X11 menu or tooltip (override-redirect) is
@@ -33,7 +34,7 @@ use smithay::{
 };
 
 use crate::{
-    render::{FrameInput, PilaRenderElement, Scene},
+    render::{FrameInput, PilaRenderElement, Scene, SceneLayer, SceneWindow},
     rules::BlockOutFrom,
     Pila,
 };
@@ -65,46 +66,77 @@ pub fn layer_blocked(layer: &LayerSurface) -> bool {
 /// What `scene` shows of a capture: blocked windows and layer surfaces
 /// black, and what would show them otherwise left out. `blocked_elsewhere`:
 /// a window off the scene is blocked (one on the workspace a slide leaves
-/// is in its pictures).
-pub fn mark(scene: &mut Scene, blocked_elsewhere: bool) {
-    let mut any = false;
-    for entry in &mut scene.windows {
-        if window_blocked(&entry.window) {
-            let mut boxes = vec![entry.frame_rect()];
-            if let Some(surface) = entry.window.wl_surface() {
-                let base = entry.render_location + entry.window.geometry().loc;
-                boxes.extend(popup_boxes(&surface, base));
-            }
-            entry.blocked_out = Some(boxes);
-            any = true;
-        }
-    }
-    for entry in scene.upper.iter_mut().chain(&mut scene.lower) {
-        if layer_blocked(&entry.layer) {
-            let geometry = entry.layer.geometry();
-            let mut boxes = vec![Rectangle::new(entry.location + geometry.loc, geometry.size)];
-            boxes.extend(popup_boxes(entry.layer.wl_surface(), entry.location));
-            entry.blocked_out = Some(boxes);
-            any = true;
-        }
-    }
+/// is in its pictures). Returns whether anything is blocked; then the scene
+/// is `Scene::blocked_out`, with blurred backdrops and thumbnails of its own.
+pub fn mark(scene: &mut Scene, blocked_elsewhere: bool) -> bool {
+    let mut any = mark_windows(&mut scene.windows);
+    any |= mark_layers(scene.upper.iter_mut().chain(&mut scene.lower));
+    let ghosts = scene.ghosts.len() + scene.layer_ghosts.len();
     scene.ghosts.retain(|ghost| !ghost.blocked_out);
     scene.layer_ghosts.retain(|ghost| !ghost.blocked_out);
+    any |= ghosts != scene.ghosts.len() + scene.layer_ghosts.len();
     if let Some(switcher) = &mut scene.switcher {
+        let tiles = switcher.tiles.len();
         switcher.tiles.retain(|tile| !window_blocked(&tile.window));
+        any |= tiles != switcher.tiles.len();
     }
     if let Some(overview) = &mut scene.overview {
+        let mut thumbs = false;
         for thumb in &mut overview.thumbs {
-            thumb.windows.retain(|entry| !window_blocked(&entry.window));
-            thumb.layers.retain(|entry| !layer_blocked(&entry.layer));
+            thumbs |= mark_windows(&mut thumb.windows);
+            thumbs |= mark_layers(thumb.layers.iter_mut());
         }
+        if thumbs {
+            overview.use_capture_thumbnails();
+        }
+        any |= thumbs;
     }
     if (any || blocked_elsewhere) && scene.slide.is_some() {
         scene.slide = None;
         for entry in &mut scene.windows {
             entry.slid = None;
         }
+        any = true;
     }
+    scene.blocked_out = any;
+    any
+}
+
+/// Give the blocked windows of `windows` their boxes: the frame and each
+/// popup. Whether any is.
+fn mark_windows(windows: &mut [SceneWindow]) -> bool {
+    let mut any = false;
+    for entry in windows
+        .iter_mut()
+        .filter(|entry| window_blocked(&entry.window))
+    {
+        let mut boxes = vec![entry.frame_rect()];
+        if let Some(surface) = entry.window.wl_surface() {
+            let base = entry.render_location + entry.window.geometry().loc;
+            boxes.extend(popup_boxes(&surface, base));
+        }
+        entry.blocked_out = Some(boxes);
+        // No backdrop to blur behind it: it isn't drawn.
+        entry.blur.clear();
+        entry.popup_blur.clear();
+        any = true;
+    }
+    any
+}
+
+/// Give the blocked layer surfaces of `layers` their boxes. Whether any is.
+fn mark_layers<'a>(layers: impl Iterator<Item = &'a mut SceneLayer>) -> bool {
+    let mut any = false;
+    for entry in layers.filter(|entry| layer_blocked(&entry.layer)) {
+        let geometry = entry.layer.geometry();
+        let mut boxes = vec![Rectangle::new(entry.location + geometry.loc, geometry.size)];
+        boxes.extend(popup_boxes(entry.layer.wl_surface(), entry.location));
+        entry.blocked_out = Some(boxes);
+        entry.blur.clear();
+        entry.popup_blur.clear();
+        any = true;
+    }
+    any
 }
 
 /// Where `root`'s popups are, global, its own geometry's origin at `base`.
@@ -194,10 +226,14 @@ pub(crate) fn alone_element(
 impl Pila {
     /// The scene and cursor for a capture: `frame_input` with what rules
     /// block out of captures marked (`mark`).
-    pub fn capture_input(&self) -> FrameInput {
+    pub fn capture_input(&mut self) -> FrameInput {
         let mut input = self.frame_input();
         let elsewhere = self.blocked_off_scene(&input.scene);
-        mark(&mut input.scene, elsewhere);
+        if !mark(&mut input.scene, elsewhere) {
+            // What captures kept apart while something was blocked.
+            self.blur.forget_captures();
+            self.overview.forget_capture_thumbnails();
+        }
         input
     }
 

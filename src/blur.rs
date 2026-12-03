@@ -733,6 +733,17 @@ fn near(damage: Rectangle<i32, Physical>, inside: Rectangle<i32, Physical>) -> b
     .overlaps(damage)
 }
 
+/// Appended to an output's name for the backdrops of its captures with
+/// something blocked out (`block_out.rs`): what's behind them differs from
+/// the screen's, and sharing would blur both again each time.
+const CAPTURE_SUFFIX: &str = "\u{1}capture";
+
+/// The name an output's captures with something blocked out keep their
+/// backdrops under.
+pub fn capture_key(output_name: &str) -> String {
+    format!("{output_name}{CAPTURE_SUFFIX}")
+}
+
 impl BlurCache {
     /// Blur behind every window and upper layer surface of `scene` that asks
     /// for it on the output at `output_location` of `output_size`, drawn at
@@ -888,9 +899,18 @@ impl BlurCache {
         }
     }
 
-    /// Drop what's kept for an output that's gone or turned off.
+    /// Drop what's kept for an output that's gone or turned off, for its
+    /// captures too.
     pub fn forget_output(&mut self, output_name: &str) {
-        self.entries.retain(|k, _| k.1 != output_name);
+        let captures = capture_key(output_name);
+        self.entries
+            .retain(|k, _| k.1 != output_name && k.1 != captures);
+    }
+
+    /// Drop the backdrops kept for captures with something blocked out
+    /// (`capture_key`), once none has.
+    pub fn forget_captures(&mut self) {
+        self.entries.retain(|k, _| !k.1.ends_with(CAPTURE_SUFFIX));
     }
 
     #[allow(clippy::too_many_arguments)]

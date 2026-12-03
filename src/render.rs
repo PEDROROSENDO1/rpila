@@ -203,6 +203,10 @@ pub struct Scene {
     pub capture_lights: Vec<(String, Rectangle<i32, Logical>)>,
     pub outline_buffers:
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, SolidColorBuffer>>>,
+    /// A capture's, with something blocked out of captures in it
+    /// (`block_out::mark`): its blurred backdrops and overview thumbnails are
+    /// kept apart from the screen's, which differ.
+    pub blocked_out: bool,
     pub colors: Colors,
 }
 
@@ -249,6 +253,7 @@ impl Scene {
             shared_regions: Vec::new(),
             capture_lights: Vec::new(),
             outline_buffers: Default::default(),
+            blocked_out: false,
             colors,
         }
     }
@@ -2013,10 +2018,16 @@ pub fn output_elements(
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
+    // A capture with something blocked out has backdrops of its own: what's
+    // behind them differs from the screen's (`block_out.rs`).
+    let blur_name = match scene.blocked_out {
+        true => std::borrow::Cow::Owned(crate::blur::capture_key(output_name)),
+        false => std::borrow::Cow::Borrowed(output_name),
+    };
     blur.prepare(
         renderer,
         scene,
-        output_name,
+        &blur_name,
         output_geo.loc,
         output_geo.size,
         scale,
@@ -2090,7 +2101,7 @@ pub fn output_elements(
         origin,
         scale,
         &mut |surface, origin, scale, alpha| {
-            blur.element(surface, output_name, origin, scale, alpha)
+            blur.element(surface, &blur_name, origin, scale, alpha)
         },
         Some(output_geo),
     ));

@@ -1274,7 +1274,12 @@ Key flows and invariants:
   what would show it otherwise leaves that scene: its ghosts (`SceneGhost::blocked_out`),
   switcher tiles, overview thumbnails and, with any blocked window (off the `Space` too: one on
   the workspace left is in the pictures), the workspace slide (drawn from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
-  data, so a capture's damage tracker sees the same elements frame to frame. A window
+  data, so a capture's damage tracker sees the same elements frame to frame. A scene marked
+  so (`Scene::blocked_out`) keeps its blurred backdrops under another name than the output's
+  (`blur::capture_key`) and draws the overview's thumbnails into textures of its own
+  (`SceneOverview::use_capture_thumbnails`): what's behind them differs from the screen's,
+  and sharing would have each pass blur and draw again what the other just did. A capture
+  with nothing blocked drops them (`BlurCache::forget_captures`) and shares the screen's. A window
   captured alone is one black box (`capture::window_elements`, `block_out::alone_element`).
   An X11 override-redirect window (a menu, a tooltip; its rules resolved when it maps, as
   `refresh_rule_props` does, last) that matches no blocking rule itself is blocked with its

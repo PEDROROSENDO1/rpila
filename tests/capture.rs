@@ -1318,6 +1318,96 @@ fn a_blocked_window_in_the_overview_is_black_where_it_shows() {
     );
 }
 
+/// A blur over a blocked window is blurred once for the screen and once for
+/// captures, not again each time one draws after the other: what's behind
+/// it differs (the window, its black box).
+#[test]
+fn a_blur_over_a_blocked_window_isnt_blurred_again_by_each_capture() {
+    let mut pila = TestPila::with_config(&format!(
+        "{SECRET_RULE}position = [500, 300]\n\
+         [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
+         size = [200, 200]\nposition = [540, 300]\n\
+         [[window-rule]]\napp-id = \"far\"\nposition = [0, 0]\n"
+    ));
+    let client = pila.client();
+    client.window("secret").size(300, 200).color(RED).create();
+    pila.wait_focus("secret");
+    client.window("glass").color([0, 0, 0, 0]).create();
+    pila.wait_focus("glass");
+    let far = client.window("far").size(100, 100).create();
+    pila.wait_focus("far");
+    pila.settle();
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let copy = |name: &str| {
+        let frame =
+            manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, name.into());
+        client.flush();
+        client.wait_logged(name, "BufferDone");
+        let (buffer, _file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+        frame.copy(&buffer);
+        client.flush();
+        client.wait_logged(name, "Ready");
+    };
+    copy("first");
+    client.draw(far, None);
+    client.roundtrip();
+    pila.settle();
+    copy("second");
+    let before = pila.settle()["blur"]["blurred"].as_u64().unwrap();
+    for i in 0..5 {
+        client.draw(far, None);
+        client.roundtrip();
+        pila.settle();
+        copy(&format!("copy{i}"));
+    }
+    let blurred = pila.settle()["blur"]["blurred"].as_u64().unwrap() - before;
+    assert_eq!(
+        blurred, 0,
+        "blur passes while only a window far away changed"
+    );
+}
+
+/// The overview's workspace thumbnails drawn for a capture with a blocked
+/// window in them aren't the screen's: drawing one doesn't change the other.
+#[test]
+fn overview_thumbnails_with_a_blocked_window_are_drawn_apart_for_captures() {
+    let mut pila = TestPila::with_config(&format!(
+        "workspaces = 2\n{SECRET_RULE}position = [0, 0]\n\
+         [[window-rule]]\napp-id = \"far\"\nposition = [900, 500]\n"
+    ));
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    let far = client.window("far").size(100, 100).create();
+    pila.wait_focus("far");
+    pila.combo("Super+w");
+    pila.wait("the overview", |s| s["overview"]["open"] == true);
+    pila.settle();
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    for i in 0..3 {
+        let name = format!("copy{i}");
+        let frame =
+            manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, name.clone());
+        client.flush();
+        client.wait_logged(&name, "BufferDone");
+        let (buffer, _file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+        frame.copy(&buffer);
+        client.flush();
+        client.wait_logged(&name, "Ready");
+        // Nothing changed on the screen: the harness checks it shows the
+        // same (`PILA_HEADLESS_CHECK_REDRAWS`), its thumbnails too.
+        pila.settle();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        pila.settle();
+    }
+    // And a frame of the screen after all that.
+    client.draw(far, None);
+    client.roundtrip();
+    pila.settle();
+}
+
 /// Captured on its own, a blocked window is all black.
 #[test]
 fn a_window_blocked_out_from_captures_is_black_captured_alone() {

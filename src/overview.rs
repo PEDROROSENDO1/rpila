@@ -76,6 +76,9 @@ pub struct Overview {
     /// from one opening to the next, so opening makes none (each has its
     /// own damage tracker: only what changed meanwhile is drawn again).
     thumbnails: Rc<RefCell<Thumbnails>>,
+    /// Those of captures with something blocked out (`block_out.rs`), which
+    /// differ.
+    capture_thumbnails: Rc<RefCell<Thumbnails>>,
 }
 
 /// Each workspace thumbnail's texture, by output name and workspace, with
@@ -214,9 +217,24 @@ pub struct SceneOverview {
     pub thumbs: Vec<SceneThumb>,
     buffers: Rc<RefCell<Buffers>>,
     thumbnails: Rc<RefCell<Thumbnails>>,
+    capture_thumbnails: Rc<RefCell<Thumbnails>>,
+}
+
+impl Overview {
+    /// Drop the thumbnails' textures of captures with something blocked out,
+    /// once none has.
+    pub(crate) fn forget_capture_thumbnails(&self) {
+        self.capture_thumbnails.borrow_mut().clear();
+    }
 }
 
 impl SceneOverview {
+    /// Draw the thumbnails into textures of the captures with something
+    /// blocked out (`block_out::mark`), not the screen's.
+    pub(crate) fn use_capture_thumbnails(&mut self) {
+        self.thumbnails = self.capture_thumbnails.clone();
+    }
+
     /// The windows its thumbnails on `output` show, which get frame
     /// callbacks from it.
     pub fn thumb_windows<'a>(&'a self, output: &'a str) -> impl Iterator<Item = &'a Window> {
@@ -1059,6 +1077,7 @@ impl Pila {
             thumbs: self.scene_thumbs(),
             buffers: self.overview.buffers.clone(),
             thumbnails: self.overview.thumbnails.clone(),
+            capture_thumbnails: self.overview.capture_thumbnails.clone(),
         })
     }
 
