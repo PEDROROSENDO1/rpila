@@ -194,6 +194,7 @@ impl Pila {
         // The wheel's cooldown is read when used; the rest is libinput's.
         if old.input.touchpad != self.config.input.touchpad
             || old.input.mouse != self.config.input.mouse
+            || old.input.trackpoint != self.config.input.trackpoint
         {
             if let Some(backend) = &mut self.backend {
                 backend.apply_input_config(&self.config.input);
