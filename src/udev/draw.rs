@@ -564,6 +564,11 @@ fn draw(
                         }
                     }
                     Err(err) => {
+                        // Smithay counted the swapchain slot as shown before
+                        // the commit failed: with the ages as they are the
+                        // retry could find nothing new to draw (a lock frame
+                        // marked shown that never was). Drawn whole instead.
+                        drm_output.with_compositor(|c| c.reset_buffer_ages());
                         surface.needs_redraw();
                         Outcome::Failed("queue", format!("{err:?}"))
                     }
