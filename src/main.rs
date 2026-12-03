@@ -177,9 +177,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if all_args.first().is_some_and(|arg| arg == "msg") {
         std::process::exit(ipc_client::run(&all_args[1..]));
     }
-    // Before any scope runs (`profiling` asks for a running client).
-    #[cfg(feature = "profile-with-tracy")]
-    tracy_client::Client::start();
     let mut startup_command = None;
     let mut check_config = false;
     let mut config_path = None;
@@ -284,6 +281,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.loop_signal.stop();
             }
         })?;
+    // Tracy's threads (`profile-with-tracy`): after the signals are blocked,
+    // and before any profiling scope runs (they ask for a running client).
+    #[cfg(feature = "profile-with-tracy")]
+    tracy_client::Client::start();
 
     // Slow (system font scan), so it runs in the background; title bars get
     // their text once it's done, with a redraw it asks for.

@@ -55,7 +55,9 @@ tracing = "0.1"
 # Profiling scopes (`#[profiling::function]`), as Smithay's: nothing without
 # the `profile-with-tracy` feature.
 profiling = "1.0.13"
-tracy-client = { version = "0.18", optional = true }
+# Started by `main` once the signals are blocked (`manual-lifetime`: no
+# thread of its own before), so its threads inherit that.
+tracy-client = { version = "0.18", optional = true, features = ["manual-lifetime"] }
 # An X client of Pila's own, asking Xwayland which clients are left before
 # stopping it (`xwayland.rs`, `[xwayland] idle-timeout`); the X11 test
 # clients (`tests/x11.rs`) use it too. Smithay's version, with the same
