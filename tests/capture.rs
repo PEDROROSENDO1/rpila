@@ -1235,6 +1235,41 @@ fn a_window_blocked_out_from_captures_is_black_in_them() {
     assert_eq!(read_pixel(&file, 1280, cx, cy), [0, 0, 0]);
 }
 
+/// A blocked window sliding out with its workspace is no more in a capture
+/// than once the slide ends.
+#[test]
+fn a_blocked_window_sliding_away_is_not_in_a_capture() {
+    let mut pila = TestPila::with_config(&format!(
+        "{SECRET_RULE}[animations]\nenabled = true\nspeed = 4.0\n"
+    ));
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    pila.wait("opened", |s| s["animations"]["running"] == false);
+    pila.settle();
+    pila.combo("Super+2");
+    pila.wait("sliding", |s| s["animations"]["slide"] == true);
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let frame = manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, "copy".into());
+    client.flush();
+    client.wait_logged("copy", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("copy", "Ready");
+    assert_eq!(
+        pila.state()["animations"]["slide"],
+        true,
+        "captured while sliding"
+    );
+    for y in (0..800).step_by(10) {
+        for x in (0..1280).step_by(10) {
+            assert_ne!(read_pixel(&file, 1280, x, y), [255, 0, 0], "at {x},{y}");
+        }
+    }
+}
+
 /// Captured on its own, a blocked window is all black.
 #[test]
 fn a_window_blocked_out_from_captures_is_black_captured_alone() {

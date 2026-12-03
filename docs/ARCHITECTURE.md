@@ -1272,12 +1272,12 @@ Key flows and invariants:
   layer surface carries the black boxes it's drawn as (`SceneWindow::blocked_out`,
   `SceneLayer::blocked_out`: its frame, title bar included, and each popup's geometry), and
   what would show it otherwise leaves that scene: its ghosts (`SceneGhost::blocked_out`),
-  switcher tiles, overview thumbnails and, with any blocked window, the workspace slide (drawn
-  from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
+  switcher tiles, overview thumbnails and, with any blocked window (off the `Space` too: one on
+  the workspace left is in the pictures), the workspace slide (drawn from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
   data, so a capture's damage tracker sees the same elements frame to frame. A window
   captured alone is one black box (`capture::window_elements`, `block_out::alone_element`).
   On bare metal, output captures aren't filled from the frame just composited while the
-  screen's scene shows anything blocked out (`block_out::shows_any`).
+  screen's scene shows anything blocked out (`Pila::shows_blocked`).
 - **Portal screen sharing** (`portal.rs`, `screencast.rs`, `share_picker.rs`): Pila implements
   `org.freedesktop.impl.portal.desktop.pila` on the session bus (`Pila::start_portal` when
   `Backend::serves_portal`: bare metal, or headless with a test bus; nested defers to the host).

@@ -10,13 +10,14 @@
 //! `SceneLayer::blocked_out`): a window's frame (title bar included) and each
 //! of its popups. What would show them otherwise goes from that scene: their
 //! closing or resizing ghosts, their tiles in the switcher, a workspace slide
-//! (drawn from the screen's textures; the capture shows where it ends). Each
+//! while any window is blocked, on the scene or off it (the slide is drawn
+//! from pictures of the screen; the capture shows where it ends). Each
 //! box is a `SolidColorBuffer` kept in the surface's user data
 //! (`BlackBoxes`), so a capture's damage tracker sees the same element from
 //! one frame to the next. A window captured alone is black all over
 //! (`capture::window_elements`), and on bare metal an output capture doesn't
 //! reuse the frame just shown while the screen shows something blocked out
-//! (`shows_any`).
+//! (`Pila::shows_blocked`).
 
 use std::cell::RefCell;
 
@@ -59,8 +60,10 @@ pub fn layer_blocked(layer: &LayerSurface) -> bool {
 }
 
 /// What `scene` shows of a capture: blocked windows and layer surfaces
-/// black, and what would show them otherwise left out.
-pub fn mark(scene: &mut Scene) {
+/// black, and what would show them otherwise left out. `blocked_elsewhere`:
+/// a window off the scene is blocked (one on the workspace a slide leaves
+/// is in its pictures).
+pub fn mark(scene: &mut Scene, blocked_elsewhere: bool) {
     let mut any = false;
     for entry in &mut scene.windows {
         if window_blocked(&entry.window) {
@@ -93,7 +96,7 @@ pub fn mark(scene: &mut Scene) {
             thumb.layers.retain(|entry| !layer_blocked(&entry.layer));
         }
     }
-    if any && scene.slide.is_some() {
+    if (any || blocked_elsewhere) && scene.slide.is_some() {
         scene.slide = None;
         for entry in &mut scene.windows {
             entry.slid = None;
@@ -138,9 +141,9 @@ pub(crate) fn elements(
 }
 
 /// Whether `scene` (the screen's) shows something blocked out of captures
-/// anywhere: then a capture can't be a frame shown on the screen. Anywhere,
-/// not per output: rare enough not to be worth placing popups and ghosts.
-pub fn shows_any(scene: &Scene) -> bool {
+/// anywhere (not per output: rare enough not to be worth placing popups and
+/// ghosts), a slide's pictures aside (`Pila::shows_blocked`).
+fn shows_any(scene: &Scene) -> bool {
     scene
         .windows
         .iter()
@@ -190,7 +193,25 @@ impl Pila {
     /// block out of captures marked (`mark`).
     pub fn capture_input(&self) -> FrameInput {
         let mut input = self.frame_input();
-        mark(&mut input.scene);
+        let elsewhere = self.blocked_off_scene(&input.scene);
+        mark(&mut input.scene, elsewhere);
         input
+    }
+
+    /// Whether `scene` slides between workspaces while a window is blocked,
+    /// on it or off it (the slide's pictures may hold it).
+    fn blocked_off_scene(&self, scene: &Scene) -> bool {
+        scene.slide.is_some()
+            && self
+                .space
+                .elements()
+                .chain(self.off_space_windows())
+                .any(window_blocked)
+    }
+
+    /// Whether the screen's `scene` shows something blocked out of
+    /// captures: then a capture can't be a frame shown on the screen.
+    pub fn shows_blocked(&self, scene: &Scene) -> bool {
+        shows_any(scene) || self.blocked_off_scene(scene)
     }
 }
