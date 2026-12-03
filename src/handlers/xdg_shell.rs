@@ -153,7 +153,8 @@ impl XdgShellHandler for Pila {
             return;
         };
         // While the press holds, or just after its release (`recent_press`).
-        let Some(start_data) = check_grab(&seat, surface.wl_surface(), serial)
+        let Some(start_data) = self
+            .check_grab(&seat, surface.wl_surface(), serial)
             .or_else(|| self.recent_press(surface.wl_surface(), serial))
         else {
             return;
@@ -427,27 +428,31 @@ impl Pila {
         serial: Serial,
     ) -> Option<(Window, PointerGrabStartData<Pila>)> {
         let seat = Seat::from_resource(seat)?;
-        let start_data = check_grab(&seat, surface.wl_surface(), serial)?;
+        let start_data = self.check_grab(&seat, surface.wl_surface(), serial)?;
         let window = self.window_for_surface(surface.wl_surface())?;
         Some((window, start_data))
     }
-}
 
-fn check_grab(
-    seat: &Seat<Pila>,
-    surface: &WlSurface,
-    serial: Serial,
-) -> Option<PointerGrabStartData<Pila>> {
-    let pointer = seat.get_pointer()?;
-    if !pointer.has_grab(serial) {
-        return None;
+    /// The press `seat` holds now with `serial` on `surface`'s client. Not a
+    /// drag's: its press is the drag's, which GTK still asks to move with
+    /// (GTK issue 7113).
+    fn check_grab(
+        &self,
+        seat: &Seat<Pila>,
+        surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<PointerGrabStartData<Pila>> {
+        let pointer = seat.get_pointer()?;
+        if !pointer.has_grab(serial) || self.dnd_serial == Some(serial) {
+            return None;
+        }
+        let start_data = pointer.grab_start_data()?;
+        let (focus, _) = start_data.focus.as_ref()?;
+        if !focus.surface()?.id().same_client_as(&surface.id()) {
+            return None;
+        }
+        Some(start_data)
     }
-    let start_data = pointer.grab_start_data()?;
-    let (focus, _) = start_data.focus.as_ref()?;
-    if !focus.surface()?.id().same_client_as(&surface.id()) {
-        return None;
-    }
-    Some(start_data)
 }
 
 impl Pila {

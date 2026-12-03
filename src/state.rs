@@ -247,6 +247,11 @@ pub struct Pila {
     /// The icon of the drag in progress (`handlers/mod.rs`), drawn at the
     /// pointer plus its offset.
     pub dnd_icon: Option<crate::render::DndIcon>,
+    /// The serial of the press the last pointer drag started from: a move or
+    /// resize asked for with it isn't a press to start from (GTK asks for a
+    /// move with it; `handlers/xdg_shell.rs`). Serials aren't reused, so it
+    /// stays after the drag.
+    pub dnd_serial: Option<Serial>,
     /// The window menu, while open (`window_menu.rs`).
     pub window_menu: Option<crate::window_menu::WindowMenu>,
 
@@ -591,6 +596,7 @@ impl Pila {
             seat,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
+            dnd_serial: None,
             window_menu: None,
             backend: None,
         }

@@ -889,6 +889,47 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     assert_eq!(text, "dragged text");
 }
 
+/// A move asked for with the serial of the press that started a drag (as
+/// GTK can, a header bar's drag turning into a move) doesn't take the drag
+/// over: the window stays where it is while the drag goes on.
+#[test]
+fn a_move_with_a_drags_serial_leaves_the_window_in_place() {
+    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("source").size(400, 300).create();
+    let state = pila.wait_focus("source");
+    let (x, y, ..) = rect(&window_in(&state, "source").unwrap()["geometry"]);
+    pila.move_to(x as f64 + 50.0, y as f64 + 50.0);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let source = client.data_source("drag", "dragged text");
+    source.set_actions(DndAction::Copy);
+    let manager: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
+    let serial = client.last_serial();
+    device.start_drag(Some(&source), &client.surface(window), None, serial);
+    client.toplevel(window)._move(&client.seat(), serial);
+    client.flush();
+    client.roundtrip();
+
+    pila.move_by(120.0, 80.0);
+    pila.stays("the window in place", Duration::from_millis(300), |state| {
+        rect(&window_in(state, "source").unwrap()["geometry"]).0 == x
+    });
+    pila.release("left");
+    let state = pila.settle();
+    assert_eq!(
+        rect(&window_in(&state, "source").unwrap()["geometry"]).0,
+        x,
+        "{state}"
+    );
+}
+
 /// A drop nobody accepted cancels the drag: the source hears it, the window
 /// under the pointer gets no drop, and clicks reach windows again.
 #[test]

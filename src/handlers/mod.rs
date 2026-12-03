@@ -232,6 +232,7 @@ impl WaylandDndGrabHandler for Pila {
                 };
                 let grab = DnDGrab::new_pointer(&dh, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
+                self.dnd_serial = Some(serial);
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else {
