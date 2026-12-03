@@ -216,16 +216,11 @@ impl WaylandDndGrabHandler for Pila {
         serial: Serial,
         type_: GrabType,
     ) {
-        self.dnd_icon = icon.map(|surface| crate::render::DndIcon {
-            surface,
-            offset: (0, 0).into(),
-        });
-        self.queue_redraw();
-        // An app's window attached to it is carried along (`toplevel_drag.rs`).
-        if let Some(source) = (&source as &dyn std::any::Any).downcast_ref::<WlDataSource>() {
-            self.toplevel_drag_started(source);
-        }
         let dh = self.display_handle.clone();
+        // A drag's source is a `WlDataSource` here, or Xwayland's.
+        let wayland_source = (&source as &dyn std::any::Any)
+            .downcast_ref::<WlDataSource>()
+            .cloned();
         match type_ {
             GrabType::Pointer => {
                 let Some(pointer) = seat.get_pointer() else {
@@ -248,6 +243,22 @@ impl WaylandDndGrabHandler for Pila {
                 let grab = DnDGrab::new_touch(&dh, start, source, seat);
                 touch.set_grab(self, grab, serial);
             }
+        }
+        self.dnd_icon = icon.map(|surface| crate::render::DndIcon {
+            surface,
+            offset: (0, 0).into(),
+        });
+        self.queue_redraw();
+        // An app's window attached to it is carried along (`toplevel_drag.rs`).
+        if let Some(source) = wayland_source {
+            self.toplevel_drag_started(&source);
+        }
+        // The drag starts now, not at the pointer's next move: the window it
+        // left gets its pointer leave and the surface under it the drag's
+        // enter at once. Clients wait for that around a roundtrip, and kitty
+        // cancels a drag that sends nothing by then.
+        if type_ == GrabType::Pointer {
+            self.refresh_pointer_focus();
         }
     }
 }

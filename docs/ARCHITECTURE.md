@@ -200,7 +200,12 @@ Key flows and invariants:
   nor sees what's typed.
 - **Drag and drop** (`handlers/mod.rs`): a client's `start_drag` reaches `dnd_requested`
   (`handlers/mod.rs`), which runs Smithay's `DnDGrab` on the pointer or touch point that
-  started it; Smithay's default would cancel every drag. Its icon (`Pila::dnd_icon`) is
+  started it; Smithay's default would cancel every drag. Only once the grab is set does it take
+  the icon and a carried window, and it re-picks the pointer's focus through the grab at once
+  (`refresh_pointer_focus`): the window the drag left gets its pointer leave and the surface
+  under it the drag's enter before the client's next roundtrip, not at the pointer's next move.
+  kitty waits for that around a `wl_display.sync` and cancels a drag that sends nothing by
+  then. Its icon (`Pila::dnd_icon`) is
   `Scene::dnd_icon`, drawn by `output_elements` at the pointer plus its offset (moved by the
   icon's `buffer_delta`, `handle_dnd_icon_commit`) above everything but the cursor, given frame
   callbacks with the cursor (`frame::other_trees`), redrawn as the pointer moves, and dropped

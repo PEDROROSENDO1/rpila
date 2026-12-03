@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** a drag started in kitty (a tab dragged out, for one) could make its window
+  vanish: Pila answered a drag only at the pointer's next move, kitty took the silence for a
+  drag the compositor ignored and cancelled it, and Pila closed its connection for ending a drag
+  object still in use. A drag now gets its pointer leave and drag enter as it starts.
 - **Fixed:** a window blocked out of captures (`block-out-from = "capture"`) no longer shows
   in a screen cast or screenshot taken while the share picker is open: its preview in the
   picker's list is a black box there, as it is in the switcher.

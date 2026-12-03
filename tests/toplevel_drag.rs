@@ -413,3 +413,42 @@ fn the_drag_object_can_go_once_its_drag_ends() {
     client.roundtrip();
     assert!(client.error().is_none(), "{:?}", client.error());
 }
+
+/// Pila answers a drag's start at once, before the client's next roundtrip
+/// and with the pointer still: the pointer leaves the window it started
+/// from and the drag enters the surface under it. kitty waits for that
+/// around a `wl_display.sync`, takes a drag that sends nothing as ignored,
+/// and cancels it by destroying its drag object, which ends it: Pila took
+/// that for a protocol error and closed kitty's connection.
+#[test]
+fn a_drag_is_answered_before_the_clients_next_roundtrip() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("app").size(300, 200).create();
+    let state = pila.wait_focus("app");
+    let (x, y, ..) = rect(&window_in(&state, "app").unwrap()["geometry"]);
+    let drag = press_and_prepare(&mut pila, &client, x as f64 + 40.0, y as f64 + 30.0);
+    // (No window attached: one carried isn't under the pointer for the
+    // drag to enter.)
+    // `start` ends with a roundtrip: what comes after it came too late.
+    start(&client, &drag, window);
+    let events = client.events();
+    let press = events
+        .iter()
+        .rposition(|e| matches!(e, Ev::Button { pressed: true, .. }))
+        .unwrap();
+    assert!(
+        events[press..]
+            .iter()
+            .any(|e| matches!(e, Ev::PointerLeave(_))),
+        "no pointer leave by the drag's start: {:?}",
+        &events[press..]
+    );
+    assert!(
+        client.has_logged("src", "Enter"),
+        "no drag enter by the drag's start: {:?}",
+        client.logged("src")
+    );
+    pila.release("left");
+    client.wait_logged("drag", "Cancelled");
+}
