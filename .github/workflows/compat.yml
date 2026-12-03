@@ -1,6 +1,7 @@
 # What rarely breaks but must not stay broken: pila on other distros with the
-# packages docs/INSTALL.md lists, the minimum Rust version, the Nix package and the
-# RustSec advisories. pila-git and the flake build the latest main, so this
+# packages docs/INSTALL.md lists (one of them on musl), the minimum Rust version
+# (the tests too), the Nix package and the RustSec advisories. pila-git and the
+# flake build the latest main, so this
 # doesn't wait for a release: it runs when something it depends on changes,
 # every week (distros' images and advisories change without a commit), and by
 # hand before a release (gh workflow run compat.yml).
@@ -64,6 +65,9 @@ jobs:
           workspaces: |
             . -> target
       - run: cargo build --locked
+      # The tests too: a test that needs a newer Rust fails here, not on a
+      # packager's machine running them.
+      - run: cargo check --locked --all-targets
 
   distros:
     name: Build on ${{ matrix.image }}
@@ -96,6 +100,13 @@ jobs:
               libxkbcommon-devel pipewire-devel clang-devel
               mesa-libEGL xorg-x11-server-Xwayland
               pkgconf-pkg-config
+          # musl: the libc calls (rlimits, signal masks, dlopen) built
+          # against another libc than glibc.
+          - image: alpine:latest
+            install: >-
+              apk add --no-cache build-base curl git bash
+              libseat-dev libinput-dev eudev-dev mesa-dev libxkbcommon-dev
+              pipewire-dev clang-dev xwayland pkgconf
     steps:
       - name: Packages
         run: ${{ matrix.install }}
@@ -110,7 +121,12 @@ jobs:
           key: ${{ matrix.image }}
           workspaces: |
             . -> target
+      # On musl, rustup's toolchain links statically by default, which the
+      # system libraries Pila links can't be: dynamically, as Alpine's own
+      # Rust does.
       - run: cargo build --locked
+        env:
+          RUSTFLAGS: ${{ startsWith(matrix.image, 'alpine') && '-C target-feature=-crt-static' || '' }}
       - run: ./target/debug/pila --version
 
   nix:
