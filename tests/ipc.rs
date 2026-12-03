@@ -512,6 +512,20 @@ fn an_answer_is_written_before_a_quit_ends_pila() {
 }
 
 #[test]
+fn a_hangup_or_a_termination_quits_cleanly() {
+    // A login session that ends without systemd hangs up its processes.
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        let mut pila = TestPila::start();
+        let path = pila.ipc_socket();
+        // SAFETY: a signal to our own child.
+        unsafe { libc::kill(pila.pid() as i32, signal) };
+        assert!(pila.wait_exit().success(), "signal {signal}");
+        // The cleanup after the event loop ran.
+        assert!(!path.exists(), "signal {signal}");
+    }
+}
+
+#[test]
 fn the_socket_is_private_given_to_programs_and_gone_at_the_end() {
     let mut pila = TestPila::start_with(Options {
         command: Some("printf %s \"$PILA_SOCKET\" > \"$XDG_RUNTIME_DIR/its-socket\"".into()),

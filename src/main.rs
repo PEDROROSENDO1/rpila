@@ -244,15 +244,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     spawn::raise_file_limit();
 
-    // Ctrl+C or `kill` quit like Mod+Shift+E, so the cleanup below runs;
-    // SIGCHLD reaps the programs pila started. Set up before any thread
-    // exists: the source blocks these signals in this thread, threads
-    // inherit that, and a thread that didn't block them could take one
-    // (process-directed) instead of the event loop.
+    // Ctrl+C, `kill` or a hangup (the end of a login session without
+    // systemd) quit like Mod+Shift+E, so the cleanup below runs; SIGCHLD
+    // reaps the programs pila started. Set up before any thread exists: the
+    // source blocks these signals in this thread, threads inherit that, and
+    // a thread that didn't block them could take one (process-directed)
+    // instead of the event loop.
     let mut event_loop: EventLoop<'static, Pila> = EventLoop::try_new()?;
     let signals = calloop::signals::Signals::new(&[
         calloop::signals::Signal::SIGINT,
         calloop::signals::Signal::SIGTERM,
+        calloop::signals::Signal::SIGHUP,
         calloop::signals::Signal::SIGCHLD,
     ])?;
     event_loop
