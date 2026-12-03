@@ -96,6 +96,9 @@ fn run_config_check(path: Option<&std::path::Path>) -> i32 {
         Ok(config) => config,
         Err(err) => {
             println!("{shown}: invalid\n{err}");
+            if let Some(snippet) = config::error_snippet(&err, path.as_deref()) {
+                println!("\n{snippet}");
+            }
             return 1;
         }
     };

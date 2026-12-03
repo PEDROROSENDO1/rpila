@@ -97,6 +97,34 @@ fn toml_error(text: &str, err: &toml::de::Error) -> String {
     format!("{}{message}", place.unwrap_or_default())
 }
 
+/// The line an error of `Config::read`'s points to, and a caret under its
+/// column ("line 3, column 8: ...", in the config file at `path` or, after
+/// its path, a file it includes), for `pila --check-config` to show; `None`
+/// for an error that says no place, or a file that can't be read.
+pub fn error_snippet(err: &str, path: Option<&Path>) -> Option<String> {
+    let at = err.find("line ")?;
+    let (file, place) = err.split_at(at);
+    let place = place.strip_prefix("line ")?;
+    let (line, place) = place.split_once(", column ")?;
+    let (column, _) = place.split_once(':')?;
+    let (line, column): (usize, usize) = (line.parse().ok()?, column.parse().ok()?);
+    let file = match file.strip_suffix(": ") {
+        Some(included) => PathBuf::from(included),
+        None if file.is_empty() => path?.to_path_buf(),
+        None => return None,
+    };
+    let text = std::fs::read_to_string(file).ok()?;
+    let shown = text.lines().nth(line.checked_sub(1)?)?;
+    // Columns count bytes (`toml_error`); the caret goes under characters.
+    let before = shown.get(..column.saturating_sub(1)).unwrap_or(shown);
+    let width = line.to_string().len().max(3);
+    Some(format!(
+        "{line:>width$} | {shown}\n{:>width$} | {}^",
+        "",
+        " ".repeat(before.chars().count())
+    ))
+}
+
 /// `transform` in `[[output]]`: wl_output's names.
 pub(crate) fn parse_transform(text: &str) -> Result<Transform, String> {
     Ok(match text {

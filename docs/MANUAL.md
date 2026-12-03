@@ -532,7 +532,8 @@ at startup, Pila falls back to defaults and notifies you. Valid files with likel
 two `[[output]]` blocks with the same `name`, where only the first applies) load with a warning
 notification.
 
-Run `pila --check-config` to validate your config and XKB keymap without launching Pila.
+Run `pila --check-config` to validate your config and XKB keymap without launching Pila; it
+shows the line of a mistake with a caret under where it is.
 `pila msg config` says whether the file is the one in use, and why not; a bar can follow it with
 `pila msg --json subscribe config` (see [IPC.md](IPC.md)), which doesn't need a notification
 daemon.

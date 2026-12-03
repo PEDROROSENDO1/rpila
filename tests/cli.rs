@@ -93,6 +93,30 @@ fn check_config_refuses_an_invalid_file_and_says_why() {
     );
 }
 
+/// Where the mistake is, shown: the file's line, a caret under the column,
+/// in the config file or in a file it includes.
+#[test]
+fn check_config_shows_the_line_of_a_mistake() {
+    let path = temp_config("snippet", "workspaces = 3\ngaps = \"wide\"\n");
+    let out = pila(&["--check-config", "--config", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("  2 | gaps = \"wide\"\n    |        ^"),
+        "{text}"
+    );
+
+    let included = temp_config("snippet-included", "[colors]\nbar = 12\n");
+    let path = temp_config(
+        "snippet-includes",
+        &format!("include = [{:?}]\n", included.to_str().unwrap()),
+    );
+    let out = pila(&["--check-config", "--config", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("  2 | bar = 12\n    |       ^"), "{text}");
+}
+
 /// Two `[[output]]` sections for one monitor: only the first is used, so
 /// the file is valid but the second one's settings would be lost silently.
 #[test]

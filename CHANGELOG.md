@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed:** `pila --check-config` shows the line a mistake is on, with a caret under where it
+  is, in the config file or a file it includes.
 - **Fixed:** an app that stops reading for a moment while events pile up for it (a fast mouse's
   motions over a window that's busy) is no longer disconnected once 4 KiB wait: up to a megabyte
   waits for it.
