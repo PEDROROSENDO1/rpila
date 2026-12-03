@@ -986,7 +986,10 @@ impl XwmHandler for Pila {
         // Menus and tooltips: exactly where X put them, on top, unfocused.
         let location = surface.last_configure().loc;
         let takes_keyboard = override_redirect_takes_keyboard(&surface);
-        self.map_window(Window::new_x11_window(surface.clone()), location, false);
+        let window = Window::new_x11_window(surface.clone());
+        // Its looks, and whether it's blocked out of captures with its app.
+        self.resolve_window_rules(&window);
+        self.map_window(window, location, false);
         self.queue_redraw();
         // A launcher (dmenu) grabs the keyboard in X, which only gets keys
         // while one of Xwayland's surfaces has it: it gets the keyboard, out

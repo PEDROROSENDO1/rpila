@@ -405,7 +405,12 @@ impl Pila {
     pub fn resolve_window_rules(&self, window: &Window) -> WindowProps {
         let (title, app_id) = crate::foreign_toplevel::title_and_app_id(window);
         let tag = window_tag(window);
-        let props = resolve_window(&self.config.window_rules, &app_id, &title, &tag);
+        let mut props = resolve_window(&self.config.window_rules, &app_id, &title, &tag);
+        // An X11 menu or tooltip, often of no class of its own, is blocked
+        // out of captures with its app (`block_out.rs`).
+        if props.block_out_from.is_none() {
+            props.block_out_from = self.x11_app_blocks_out(window);
+        }
         debug!(target: "pila::rules", app_id, title, tag, ?props, "window rules");
         let stored = window.user_data().get_or_insert(WindowRuleProps::default);
         *stored.0.borrow_mut() = props.clone();
@@ -529,13 +534,20 @@ impl Pila {
     /// The config changed: resolve the rules again for every window and
     /// layer surface there is (what applies only when they open stays).
     pub fn refresh_rule_props(&mut self) {
-        let windows: Vec<Window> = self
+        // X11 override-redirect windows last: they take `block-out-from`
+        // from their app's window (`Pila::x11_app_blocks_out`).
+        let mut windows: Vec<Window> = self
             .space
             .elements()
             .chain(self.windows.unmapped.iter())
             .chain(self.off_space_windows())
             .cloned()
             .collect();
+        windows.sort_by_key(|window| {
+            window
+                .x11_surface()
+                .is_some_and(|surface| surface.is_override_redirect())
+        });
         for window in &windows {
             self.resolve_window_rules(window);
             self.apply_title_bar_rule(window);

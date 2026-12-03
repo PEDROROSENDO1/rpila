@@ -17,7 +17,9 @@
 //! one frame to the next. A window captured alone is black all over
 //! (`capture::window_elements`), and on bare metal an output capture doesn't
 //! reuse the frame just shown while the screen shows something blocked out
-//! (`Pila::shows_blocked`).
+//! (`Pila::shows_blocked`). An X11 menu or tooltip (override-redirect) is
+//! blocked with its app (`Pila::x11_app_blocks_out`), whose rule it often
+//! can't match itself.
 
 use std::cell::RefCell;
 
@@ -196,6 +198,29 @@ impl Pila {
         let elsewhere = self.blocked_off_scene(&input.scene);
         mark(&mut input.scene, elsewhere);
         input
+    }
+
+    /// For an X11 override-redirect `window` (a menu, a tooltip), the
+    /// `block-out-from` of its app: the managed X11 window of the same
+    /// `_NET_WM_PID`, or the one it's transient for (toolkits set either).
+    pub(crate) fn x11_app_blocks_out(&self, window: &Window) -> Option<BlockOutFrom> {
+        let surface = window.x11_surface()?;
+        if !surface.is_override_redirect() {
+            return None;
+        }
+        let (pid, transient_for) = (surface.pid(), surface.is_transient_for());
+        self.space
+            .elements()
+            .chain(self.off_space_windows())
+            .filter(|other| {
+                other.x11_surface().is_some_and(|app| {
+                    !app.is_override_redirect()
+                        && ((pid.is_some() && app.pid() == pid)
+                            || transient_for == Some(app.window_id()))
+                })
+            })
+            .any(window_blocked)
+            .then_some(BlockOutFrom::Capture)
     }
 
     /// Whether `scene` slides between workspaces while a window is blocked,

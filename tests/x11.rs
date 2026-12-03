@@ -142,6 +142,7 @@ impl X11 {
                 class.as_bytes(),
             )
             .unwrap();
+        self.set_pid(id);
         let protocols = self.atom("WM_PROTOCOLS");
         let delete = self.atom("WM_DELETE_WINDOW");
         self.conn
@@ -191,6 +192,7 @@ impl X11 {
                     .event_mask(EventMask::KEY_PRESS | EventMask::FOCUS_CHANGE),
             )
             .unwrap();
+        self.set_pid(id);
         if let Some(kind) = kind {
             let (property, kind) = (self.atom("_NET_WM_WINDOW_TYPE"), self.atom(kind));
             self.conn
@@ -200,6 +202,21 @@ impl X11 {
         self.conn.map_window(id).unwrap();
         self.conn.flush().unwrap();
         id
+    }
+
+    /// `_NET_WM_PID`: this process, as toolkits set it on their windows,
+    /// menus included.
+    fn set_pid(&self, window: u32) {
+        let property = self.atom("_NET_WM_PID");
+        self.conn
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                property,
+                AtomEnum::CARDINAL,
+                &[std::process::id()],
+            )
+            .unwrap();
     }
 
     /// A client message to the root window, as EWMH requests are sent.
@@ -2121,4 +2138,38 @@ fn an_x11_game_hiding_its_cursor_locks_the_pointer_where_it_warps_it() {
     pila.wait("moved from the hint", |s| {
         s["pointer"]["x"] == (gx + 210) as f64 && s["pointer"]["y"] == (gy + 155) as f64
     });
+}
+
+/// A menu of an X11 app a rule blocks out of captures (an override-redirect
+/// window of the same program, unmatched by the rule itself) is black in
+/// them too.
+#[test]
+fn an_x11_menu_of_a_blocked_app_is_black_in_captures() {
+    use wayland_client::protocol::wl_shm::Format;
+    use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"Secret\"\nblock-out-from = \"capture\"\n",
+    );
+    let Some(x11) = X11::connect(&mut pila) else {
+        return;
+    };
+    x11.window("Secret", (300, 200), 0xff0000);
+    pila.wait_focus("Secret");
+    x11.menu((900, 500), (100, 80));
+    pila.wait_pixel(950.0, 540.0, [0, 255, 0, 255]);
+    pila.settle();
+
+    let client = pila.client();
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let frame = manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, "copy".into());
+    client.flush();
+    client.wait_logged("copy", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("copy", "Ready");
+    assert_eq!(
+        common::protocols::read_pixel(&file, 1280, 950, 540),
+        [0, 0, 0]
+    );
 }

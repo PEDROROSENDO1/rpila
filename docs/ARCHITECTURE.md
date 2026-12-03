@@ -1276,6 +1276,10 @@ Key flows and invariants:
   the workspace left is in the pictures), the workspace slide (drawn from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
   data, so a capture's damage tracker sees the same elements frame to frame. A window
   captured alone is one black box (`capture::window_elements`, `block_out::alone_element`).
+  An X11 override-redirect window (a menu, a tooltip; its rules resolved when it maps, as
+  `refresh_rule_props` does, last) that matches no blocking rule itself is blocked with its
+  app: the managed X11 window of the same `_NET_WM_PID` or the one it's transient for
+  (`Pila::x11_app_blocks_out`, from `resolve_window_rules`).
   On bare metal, output captures aren't filled from the frame just composited while the
   screen's scene shows anything blocked out (`Pila::shows_blocked`).
 - **Portal screen sharing** (`portal.rs`, `screencast.rs`, `share_picker.rs`): Pila implements
