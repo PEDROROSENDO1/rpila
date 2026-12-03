@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** a monitor left in HDR by another session (a game in gamescope, another desktop) no
+  longer looks washed out: Pila resets its HDR metadata and colorspace.
+- **Added:** a built-in panel mounted sideways or upside down (handhelds, tablets) is turned
+  upright as the kernel reports it, unless `[[output]] transform` says otherwise.
 - **Added:** closing a laptop's lid with an external monitor on turns the built-in screen off and
   moves its windows to the monitor; opening it turns the screen back on.
 - **Added:** `[cursor] hide-when-typing` hides the cursor when a window gets a key, and

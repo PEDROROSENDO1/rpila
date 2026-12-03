@@ -369,8 +369,10 @@ fails (for instance, two 4K displays exceeding a dock's bandwidth), Pila automat
 to lower refresh rates at the same resolution, then smaller resolutions, logging the mode chosen.
 
 Use `[[output]]` blocks in `config.toml` to configure resolution and refresh rate (`mode`), scaling
-(including fractional scales like `1.25`), `position`, rotation (`transform`), variable refresh
-rate (`adaptive-sync`), or to disable a monitor (`enabled = false`). Match monitors either by
+(including fractional scales like `1.25`), `position`, rotation (`transform`; without it, a panel
+mounted sideways or upside down, as in handhelds and tablets, is turned upright as the kernel
+reports it), variable refresh rate (`adaptive-sync`), or to disable a monitor
+(`enabled = false`). Match monitors either by
 connector (`eDP-1`, `DP-1`, `HDMI-A-1`) or by make, model, and optional serial number so settings
 follow the display regardless of which port it's plugged into. Run `wlr-randr` or check Pila's log
 to see connected monitor names, makes, and models.

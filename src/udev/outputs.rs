@@ -345,7 +345,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         let scale = config.and_then(|c| c.scale).unwrap_or(1.0);
         let transform = config
             .and_then(|c| c.transform)
-            .unwrap_or(Transform::Normal);
+            .unwrap_or(surface.panel_transform);
         surface.output.change_current_state(
             None,
             Some(transform),
@@ -627,7 +627,23 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
         return;
     };
     let scale = output_config.scale.unwrap_or(1.0);
-    let transform = output_config.transform.unwrap_or(Transform::Normal);
+    let (panel, transform) = match &state.backend {
+        Some(Backend::Udev(data)) => match data.devices.get(&id.node) {
+            Some(device) => {
+                reset_color_properties(&device.drm, &connector, &name);
+                let panel = panel_orientation(&device.drm, &connector);
+                (panel, output_config.transform.unwrap_or(panel))
+            }
+            None => (
+                Transform::Normal,
+                output_config.transform.unwrap_or(Transform::Normal),
+            ),
+        },
+        _ => (
+            Transform::Normal,
+            output_config.transform.unwrap_or(Transform::Normal),
+        ),
+    };
     let enabled = output_config.enabled.unwrap_or(true);
 
     // Where the config puts it, else right of the outputs already there.
@@ -705,6 +721,7 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
             scanout_feedback: None,
             idle_timer: false,
             render_timing: Default::default(),
+            panel_transform: panel,
 
             crtc_state: CrtcState::default(),
         },
@@ -967,9 +984,105 @@ pub(super) fn is_non_desktop(drm: &PilaDrmOutputManager, connector: &connector::
     })
 }
 
+/// The transform that puts a panel mounted as its `panel orientation` says
+/// upright (a handheld's or a tablet's): as Weston reads it.
+fn panel_transform(orientation: &str) -> Transform {
+    match orientation {
+        "Upside Down" => Transform::_180,
+        "Left Side Up" => Transform::_90,
+        "Right Side Up" => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+/// The connector's `panel orientation` as a transform: its default, which
+/// `[[output]] transform` replaces.
+pub(super) fn panel_orientation(
+    drm: &PilaDrmOutputManager,
+    connector: &connector::Info,
+) -> Transform {
+    let device = drm.device();
+    let Ok(props) = device.get_properties(connector.handle()) else {
+        return Transform::Normal;
+    };
+    props
+        .into_iter()
+        .find_map(|(handle, value)| {
+            let info = device.get_property(handle).ok()?;
+            if info.name().to_str() != Ok("panel orientation") {
+                return None;
+            }
+            match info.value_type().convert_value(value) {
+                property::Value::Enum(Some(orientation)) => {
+                    orientation.name().to_str().ok().map(panel_transform)
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or(Transform::Normal)
+}
+
+/// Put back the connector's color settings an HDR session (a game in
+/// gamescope, another desktop) may have left, which Pila doesn't set and
+/// would show washed out: no `HDR_OUTPUT_METADATA`, the `Default`
+/// `Colorspace`. Only what differs is set, before the output is set up.
+pub(super) fn reset_color_properties(
+    drm: &PilaDrmOutputManager,
+    connector: &connector::Info,
+    name: &str,
+) {
+    let device = drm.device();
+    let Ok(props) = device.get_properties(connector.handle()) else {
+        return;
+    };
+    for (handle, value) in props {
+        let Ok(info) = device.get_property(handle) else {
+            continue;
+        };
+        let wanted = match info.name().to_str() {
+            Ok("HDR_OUTPUT_METADATA") => (value != 0).then_some(0),
+            Ok("Colorspace") => match info.value_type() {
+                property::ValueType::Enum(values) => {
+                    let (raw, names) = values.values();
+                    let default = raw
+                        .iter()
+                        .zip(names)
+                        .find(|(_, v)| v.name().to_str() == Ok("Default"))
+                        .map(|(raw, _)| *raw);
+                    default.filter(|default| *default != value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(wanted) = wanted else {
+            continue;
+        };
+        let property = info.name().to_string_lossy().into_owned();
+        match device.set_property(connector.handle(), handle, wanted) {
+            Ok(()) => info!(name, property, "connector color setting reset"),
+            Err(err) => warn!(
+                name,
+                property,
+                ?err,
+                "couldn't reset a connector color setting"
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panels_orientation_is_the_transform_that_puts_it_upright() {
+        assert_eq!(panel_transform("Normal"), Transform::Normal);
+        assert_eq!(panel_transform("Upside Down"), Transform::_180);
+        assert_eq!(panel_transform("Left Side Up"), Transform::_90);
+        assert_eq!(panel_transform("Right Side Up"), Transform::_270);
+        assert_eq!(panel_transform("Unknown"), Transform::Normal);
+    }
 
     #[test]
     fn an_outputs_formats_are_told_only_if_the_renderer_reads_some() {

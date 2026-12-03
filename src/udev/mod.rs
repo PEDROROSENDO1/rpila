@@ -305,6 +305,9 @@ struct OutputSurface {
     /// What its recent frames took to be ready, for rendering late
     /// (`render_late.rs`).
     render_timing: render_late::RenderTiming,
+    /// The transform its `panel orientation` asks for, unless
+    /// `[[output]] transform` says otherwise (`outputs::panel_orientation`).
+    panel_transform: Transform,
     /// What lasts as long as the CRTC's current setup (`CrtcState`).
     crtc_state: CrtcState,
 }
