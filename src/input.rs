@@ -336,11 +336,15 @@ impl Pila {
                     cancel_drag = true;
                     return FilterResult::Intercept(None);
                 }
-                // While locked, everything goes to the locker; debug builds
-                // keep Quit to escape a nested session. A client inhibiting
-                // shortcuts gets them, but never Quit.
+                // While locked, everything goes to the locker but what
+                // `pila msg` may run then too (`runs_while_locked`: switching
+                // the layout to type a password); debug builds keep Quit to
+                // escape a nested session. A client inhibiting shortcuts gets
+                // them, but never Quit.
                 let allowed = |state: &Pila, action: &Action| {
-                    (!state.is_locked() || (cfg!(debug_assertions) && action.quits()))
+                    (!state.is_locked()
+                        || action.runs_while_locked()
+                        || (cfg!(debug_assertions) && action.quits()))
                         && (!inhibited || action.quits())
                 };
                 let sym = handle.raw_latin_sym_or_raw_current_sym();
@@ -497,7 +501,7 @@ impl Pila {
         let timer = Timer::from_duration(delay);
         let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
             // The checks a press goes through (`on_keyboard`), again.
-            let allowed = !state.is_locked()
+            let allowed = (!state.is_locked() || action.runs_while_locked())
                 && state.window_menu.is_none()
                 && (!state.shortcuts_inhibited() || action.quits());
             if !allowed {

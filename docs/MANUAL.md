@@ -399,8 +399,8 @@ the focused window there, preserving its relative placement, maximized state, or
 [Locking the screen and idling](#locking-the-screen-and-idling)). To turn monitors off manually,
 run `pila msg action power-off-monitors` (or bind it to a key). Any key press, click, or pointer
 movement wakes them, and that waking key or click is consumed so it won't accidentally trigger
-anything. Via `pila msg`, `power-off-monitors` also works while the screen is locked (keybindings
-are disabled while locked). `pila msg action power-on-monitors` wakes monitors from a script.
+anything. `power-off-monitors` also works while the screen is locked, from `pila msg` or a
+binding. `pila msg action power-on-monitors` wakes monitors from a script.
 `wlopm --off '*'` and `wlopm --on '*'` work too, though monitors powered off via `wlopm` stay off
 until `wlopm` turns them back on. `pila msg outputs` tags powered-off monitors with `[off]`.
 
@@ -593,9 +593,9 @@ Programs and session:
 - `launcher`: open the launcher (`launcher`, default `fuzzel`).
 - `show-shortcuts`: toggle the shortcuts cheatsheet.
 - `switch-layout <n|next|prev>`: switch to the `n`th keyboard layout of `[keyboard] layout`
-  (counting from 1), or the next or previous one (wrapping around).
-- `power-off-monitors`: turn every monitor off until any input; works while locked through
-  `pila msg`.
+  (counting from 1), or the next or previous one (wrapping around); works while locked, to type
+  the password in another layout.
+- `power-off-monitors`: turn every monitor off until any input; works while locked.
 - `power-on-monitors`: turn the monitors back on.
 - `confirm-quit`: quit Pila after asking.
 - `quit`: quit Pila at once.
@@ -1071,7 +1071,8 @@ It normally starts via D-Bus activation; if not, add
 Any lock screen implementing `ext-session-lock` works (`swaylock`, or a desktop shell's built-in
 locker). `Mod+L` locks the screen with `swaylock` by default; bind it to another locker in
 `[bindings]` if you use one. While locked, only the lock screen receives keyboard and pointer
-input and Pila's bindings are disabled (`Ctrl+Alt+F1..F12` VT switching still works).
+input and Pila's bindings are disabled, but for `switch-layout`, `power-off-monitors` and
+`power-on-monitors` (`Ctrl+Alt+F1..F12` VT switching still works too).
 
 Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
 `swaylock` after 15 minutes of inactivity and before system sleep, and to power off monitors after

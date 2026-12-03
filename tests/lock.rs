@@ -89,6 +89,24 @@ fn bindings_and_workspace_switches_dont_run_while_locked() {
     assert_eq!(window_in(&state, "a").unwrap()["maximized"], false);
 }
 
+/// What `pila msg` may run while locked a binding runs too: the layout a
+/// password is typed in can be switched from the lock screen.
+#[test]
+fn a_switch_layout_binding_runs_while_locked() {
+    let (mut pila, _apps, _locker, _lock) = locked_with(
+        "[keyboard]\nlayout = \"us,de\"\n[bindings]\n\"F5\" = \"switch-layout next\"\n",
+    );
+    let active = |pila: &TestPila| {
+        let out = pila.msg(&["--json", "keyboard"]);
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        answer["layouts"][1]["active"] == true
+    };
+    assert!(!active(&pila));
+    pila.key("F5");
+    pila.settle();
+    assert!(active(&pila));
+}
+
 #[test]
 fn tapping_mod_doesnt_run_the_launcher_while_locked() {
     let (mut pila, _apps, locker, _lock) = locked_with("launcher = \"exec sleep 600\"\n");

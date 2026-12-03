@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fixed:** a binding to `switch-layout`, `power-off-monitors` or `power-on-monitors` works on the
+  lock screen, as `pila msg` already did: the layout a password is typed in can be switched there.
+- **Fixed:** a GTK app asking to move its window with the press of a drag it started no longer
+  turns the drag into a window move.
+- **Fixed:** Pila quits cleanly on SIGHUP (a login session ending without systemd): Xwayland,
+  the IPC socket and the monitors' gamma were left as they were.
 - **Changed:** the Noctalia preset sets `gaps = 12`, around maximized and snapped windows as
   around Noctalia's bar.
 
