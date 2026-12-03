@@ -191,6 +191,8 @@ impl Pila {
         if old.keyboard != self.config.keyboard {
             self.apply_keyboard_config();
         }
+        // Hiding when typing is read when a key comes.
+        self.arm_cursor_hide_timer();
         // The wheel's cooldown is read when used; the rest is libinput's.
         if old.input.touchpad != self.config.input.touchpad
             || old.input.mouse != self.config.input.mouse

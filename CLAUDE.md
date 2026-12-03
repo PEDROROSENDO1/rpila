@@ -195,7 +195,9 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
       (`udev/render_late.rs`: the vblank paces it, the timer only places it in the period).
     - nested, the wait for the window's size to settle before making room for uploads
       (`winit.rs`, `RESIZE_SETTLE`).
-    - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`).
+    - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`);
+    - the cursor hidden after `[cursor] hide-after-inactive-ms` without pointer input
+      (`cursor_hide.rs`).
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).
     Idle callbacks inserted outside an event source come with a `Pila::wake` ping (see
     "Architecture").

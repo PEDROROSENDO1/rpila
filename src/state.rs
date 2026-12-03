@@ -247,6 +247,8 @@ pub struct Pila {
     /// The cursor shown: the last the client under the pointer asked for, or
     /// Pila's own (a grab's, over a resize border; `set_cursor`).
     pub cursor_status: CursorImageStatus,
+    /// The cursor hidden while typing or resting (`cursor_hide.rs`).
+    pub cursor_hide: crate::cursor_hide::CursorHide,
     /// The icon of the drag in progress (`handlers/mod.rs`), drawn at the
     /// pointer plus its offset.
     pub dnd_icon: Option<crate::render::DndIcon>,
@@ -599,6 +601,7 @@ impl Pila {
             overview: Default::default(),
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            cursor_hide: Default::default(),
             dnd_icon: None,
             dnd_serial: None,
             window_menu: None,

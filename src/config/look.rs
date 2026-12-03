@@ -333,7 +333,15 @@ pub struct CursorConfig {
     /// The cursor's size in logical pixels; `None`: `XCURSOR_SIZE`, else 24.
     /// Set, it's also the `XCURSOR_SIZE` of what Pila starts.
     pub size: Option<u32>,
+    /// A key a window gets hides the cursor until the pointer moves
+    /// (`cursor_hide.rs`).
+    pub hide_when_typing: bool,
+    /// Milliseconds without pointer input that hide the cursor; 0 never.
+    pub hide_after_inactive_ms: u32,
 }
+
+/// The longest `hide-after-inactive-ms`: an hour.
+pub(super) const MAX_HIDE_AFTER_INACTIVE_MS: u32 = 3_600_000;
 
 /// The cursor sizes `[cursor] size` takes, in logical pixels.
 pub const CURSOR_SIZES: std::ops::RangeInclusive<u32> = 8..=256;
@@ -346,6 +354,8 @@ pub(super) struct CursorFile {
     pub(super) shake_magnification: Option<f64>,
     pub(super) theme: Option<String>,
     pub(super) size: Option<u32>,
+    pub(super) hide_when_typing: Option<bool>,
+    pub(super) hide_after_inactive_ms: Option<u32>,
 }
 
 impl CursorFile {
@@ -357,7 +367,9 @@ impl CursorFile {
                 shake_to_find,
                 shake_magnification,
                 theme,
-                size
+                size,
+                hide_when_typing,
+                hide_after_inactive_ms
             }
         )
     }
@@ -380,11 +392,20 @@ impl CursorFile {
         if let Some(size) = self.size {
             in_range(size, "cursor.size", CURSOR_SIZES, "")?;
         }
+        let key = "cursor.hide-after-inactive-ms";
+        let hide_after_inactive_ms = in_range(
+            need(self.hide_after_inactive_ms, key)?,
+            key,
+            0..=MAX_HIDE_AFTER_INACTIVE_MS,
+            "ms",
+        )?;
         Ok(CursorConfig {
             shake_to_find: need(self.shake_to_find, "cursor.shake-to-find")?,
             shake_magnification: magnification,
             theme: self.theme,
             size: self.size,
+            hide_when_typing: need(self.hide_when_typing, "cursor.hide-when-typing")?,
+            hide_after_inactive_ms,
         })
     }
 }

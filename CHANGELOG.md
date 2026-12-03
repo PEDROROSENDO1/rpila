@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Added:** `[cursor] hide-when-typing` hides the cursor when a window gets a key, and
+  `hide-after-inactive-ms` after a while without pointer input, until the pointer is used. Both
+  are off by default.
 - **Added:** more libinput settings: `left-handed`, `disable-while-trackpointing`,
   `disable-on-external-mouse`, `scroll-method` and `scroll-button`, and an `[input.trackpoint]`
   section for pointing sticks. `scroll-factor` scales scrolling, nested too: a wheel's by

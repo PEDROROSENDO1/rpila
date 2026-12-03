@@ -466,6 +466,11 @@ shake-magnification = 2.0   # 1.5 to 5
 # shake-to-find = false     # disable cursor magnification
 ```
 
+**Hiding the cursor.** `hide-when-typing = true` hides the cursor when a window gets a key (not
+a modifier alone), and `hide-after-inactive-ms` hides it after that long without pointer input (0,
+the default, never does). Both are off by default; moving the pointer, clicking or scrolling
+shows it again, as the app under it last set it. A hidden cursor isn't in screen captures either.
+
 Set `theme` and `size` under `[cursor]` to override `XCURSOR_THEME` and `XCURSOR_SIZE` (defaults:
 `"default"` and `24`). Changes apply immediately on save and are exported as `XCURSOR_THEME` and
 `XCURSOR_SIZE` to newly launched apps (already-running X11 and legacy Wayland apps keep their old

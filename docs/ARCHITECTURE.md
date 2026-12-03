@@ -333,6 +333,18 @@ Key flows and invariants:
   (nested, who draws a named shape changes). A bigger cursor than the cursor plane is
   composed (Smithay falls back by itself). Turning it off in a reload puts the cursor back at
   once (`reset_shake_cursor`).
+- **Cursor hiding** (`cursor_hide.rs`, `[cursor] hide-when-typing`, `hide-after-inactive-ms`):
+  a key press forwarded to a client that isn't a modifier alone (`on_keyboard`'s `typed`) calls
+  `Pila::cursor_typed`; pointer motion, buttons, scrolling and a gesture's begin call
+  `Pila::cursor_pointer_input` in `process_input_event`, before their handlers look at the
+  cursor. Hiding swaps `Pila::cursor_status` for `Hidden` and keeps the old one in
+  `CursorHide::saved`, so the renderer, captures' cursor metadata, shake to find and the
+  nested host (`Backend::cursor_changed`) see a hidden cursor with no check of their own;
+  `SeatHandler::cursor_image` stores what clients and grabs set meanwhile there instead
+  (before its same-cursor shortcut), and pointer input puts it back. The inactivity timer is
+  armed by pointer input when there's none (and by `apply_config`), not reset by each
+  motion: when it fires it hides the cursor or waits for what's left since
+  `last_pointer_input`.
 - **Monitors** (`edid.rs`, `Pila::outputs.monitors` by output name): on a connector connecting,
   `udev/` reads its `EDID` property and `edid::parse` takes make (the PNP code), model
   and serial from the base block; a missing or invalid one leaves "Unknown". They go to

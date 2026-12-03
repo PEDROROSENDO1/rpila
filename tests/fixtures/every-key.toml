@@ -62,6 +62,8 @@ theme = "Adwaita"
 size = 24
 shake-to-find = true
 shake-magnification = 2.5
+hide-when-typing = true
+hide-after-inactive-ms = 5000
 
 [xwayland]
 idle-timeout = 30

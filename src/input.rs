@@ -134,6 +134,20 @@ impl Pila {
                 | InputEvent::GestureHoldBegin { .. }
                 | InputEvent::GestureHoldEnd { .. }
         );
+        // Using the pointer shows a cursor hidden while typing or resting
+        // (`cursor_hide.rs`), before what it does looks at the cursor.
+        if matches!(
+            event,
+            InputEvent::PointerMotion { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. }
+                | InputEvent::GestureSwipeBegin { .. }
+                | InputEvent::GesturePinchBegin { .. }
+                | InputEvent::GestureHoldBegin { .. }
+        ) {
+            self.cursor_pointer_input();
+        }
         // What it redraws (`redraw.rs`): a key or a scroll a client gets is
         // the client's to show (it commits), as is a gesture's update; a key
         // Pila acts on, a click, a swipe step Pila acts on or a gesture's
@@ -262,6 +276,9 @@ impl Pila {
         let mut tap_action = None;
         // The binding pressed is a spawn allowed on the lock screen.
         let mut when_locked = false;
+        // A key pressed for the client, not a modifier alone: typing
+        // (`cursor_hide.rs`).
+        let mut typed = false;
         // `input_from_source`, but while locked a key that isn't Pila's goes
         // to the lock surface even if an input method holds the keyboard: it
         // mustn't see what's typed there (`input_method.rs`).
@@ -438,6 +455,7 @@ impl Pila {
                     }
                     _ => {}
                 }
+                typed = key_state == KeyState::Pressed && !handle.modified_sym().is_modifier_key();
                 FilterResult::Forward
             },
         );
@@ -447,6 +465,9 @@ impl Pila {
             Some((FilterResult::Intercept(action), _)) => Some(action),
             Some((FilterResult::Forward, mods_changed)) => {
                 self.forward_key(&keyboard, keycode, key_state, serial, time, mods_changed);
+                if typed {
+                    self.cursor_typed();
+                }
                 None
             }
         };
