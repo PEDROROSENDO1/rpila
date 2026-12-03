@@ -2,7 +2,8 @@
 //! its elements bring, for finding what redraws more than it should.
 //!
 //! Every backend's frame adds the tint in front (`add`) after building its
-//! elements (`render::frame_elements`); captures don't. The damage is
+//! elements (`render::frame_elements`); captures don't, and on bare metal
+//! they aren't filled from the tinted frame (`udev/draw.rs`). The damage is
 //! measured by a tracker of the overlay's own per output, in its user data,
 //! on the elements without the tint, so the tint doesn't feed itself. It
 //! asks for no redraw: a tint stays until the output's next frame, which
