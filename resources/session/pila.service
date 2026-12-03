@@ -20,6 +20,10 @@ Before=xdg-desktop-autostart.target
 Slice=session.slice
 Type=notify
 SyslogIdentifier=pila
+# The apps Pila starts run in this service's cgroup: the kernel killing one
+# that ran out of memory leaves Pila and the session running (systemd's
+# default, stop, would end both).
+OOMPolicy=continue
 # The wrapper keeps ~/.local/state/pila/pila.log and then becomes pila (exec):
 # the service's main process, which is what systemd hears READY=1 from.
 ExecStart=@BINDIR@/pila-session --service

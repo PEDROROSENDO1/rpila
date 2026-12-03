@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** under systemd, an app the kernel kills for running out of memory no longer stops
+  `pila.service`, and the whole session with it (`OOMPolicy=continue`).
 - **Fixed:** on bare metal without in-fences in KMS (legacy KMS, NVIDIA drivers before 560.35.03), a
   frame waits for its render to finish before it's shown, a refresh period at most, instead of
   possibly being scanned out half drawn.

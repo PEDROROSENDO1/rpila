@@ -1097,6 +1097,23 @@ fn ending_the_login_session_stops_pila_service() {
     assert!(shutdown > stopped, "{calls}");
 }
 
+/// The apps Pila starts run in its service's cgroup: one the kernel kills
+/// for running out of memory mustn't stop the service, and the session with
+/// it (systemd's default `OOMPolicy=stop`).
+#[test]
+fn an_app_killed_for_memory_doesnt_stop_pila_service() {
+    let unit = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/resources/session/pila.service"
+    ))
+    .unwrap();
+    let policies: Vec<_> = unit
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("OOMPolicy="))
+        .collect();
+    assert_eq!(policies, ["continue"], "{unit}");
+}
+
 #[test]
 fn pila_service_and_pila_no_systemd_run_pila_itself() {
     for (name, arg, env) in [

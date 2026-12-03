@@ -1526,7 +1526,8 @@ Key flows and invariants:
   services of the target find `WAYLAND_DISPLAY`; `session_env` keeps `NOTIFY_SOCKET` from what
   it starts. `PILA_NO_SYSTEMD`, no user manager or no unit: the wrapper runs Pila itself as
   before (and `scripts/tty`, `scripts/check` never use the service). Per-app scopes
-  (`app-*.scope`) aren't done.
+  (`app-*.scope`) aren't done: apps run in the service's cgroup, and `OOMPolicy=continue` keeps
+  the kernel's killing one that ran out of memory from stopping the service.
 - **Session environment** (`spawn.rs`: `Pila::spawn`, `start_session`):
   - *Child environment:* Spawned processes receive `[environment]` (`Config::environment`, merged
     from example then user config; Pila's own process env is untouched) overridden by Pila's
