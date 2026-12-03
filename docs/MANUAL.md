@@ -738,7 +738,8 @@ comes from Pila's defaults, and your own settings go below it. It:
 - lets `/usr/bin/noctalia` capture without asking when `[permissions] enforce = true`: its lock
   screen takes a picture of the desktop each time the session locks, and a prompt would come up
   just then;
-- includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors.
+- includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors;
+- sets `gaps = 12`, space around maximized and snapped windows like that around Noctalia's bar.
 
 Pila's title bars, window switcher and panels take Noctalia's palette once you enable its template
 for Pila in Noctalia's own config (`~/.config/noctalia/config.toml`). Packages install it in

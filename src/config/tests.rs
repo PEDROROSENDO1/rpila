@@ -1290,6 +1290,7 @@ fn the_noctalia_preset_puts_noctalia_in_the_default_tools_place() {
     let config = Config::from_toml(include_str!("../../resources/noctalia.toml"), &no_env)
         .unwrap_or_else(|err| panic!("resources/noctalia.toml: {err}"));
     assert_eq!(config.autostart, ["noctalia"]);
+    assert_eq!(config.gaps, 12);
     assert_eq!(
         config.launcher.as_deref(),
         Some("noctalia msg panel-toggle launcher")

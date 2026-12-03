@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Changed:** the Noctalia preset sets `gaps = 12`, around maximized and snapped windows as
+  around Noctalia's bar.
+
 ## 0.11.0 (2026-12-02)
 
 - **Added:** `title-bar = true` in a `[[window-rule]]` puts Pila's title bar, with its buttons and
