@@ -287,8 +287,8 @@ impl Pila {
     /// The environment of everything pila starts. Its output goes to pila's
     /// log (stderr) instead of the terminal pila was started from (on a TTY,
     /// the console), and it doesn't read that terminal. It starts with no
-    /// signals blocked: pila blocks SIGINT, SIGTERM and SIGCHLD for its
-    /// signal source (`main.rs`), and a blocked mask survives exec, so
+    /// signals blocked: pila blocks SIGINT, SIGTERM, SIGHUP and SIGCHLD for
+    /// its signal source (`main.rs`), and a blocked mask survives exec, so
     /// programs would otherwise ignore `kill` and Ctrl+C, and so would
     /// everything they start. It gets the limit of open files Pila was
     /// started with (`raise_file_limit`), and the variables of

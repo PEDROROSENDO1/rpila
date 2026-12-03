@@ -259,7 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // reaps the programs pila started. Set up before any thread exists: the
     // source blocks these signals in this thread, threads inherit that, and
     // a thread that didn't block them could take one (process-directed)
-    // instead of the event loop.
+    // instead of the event loop. What starts a program unblocks them for it
+    // (`Pila::session_env`, `xwayland::with_signals_unblocked`, whose list
+    // must name the same signals).
     let mut event_loop: EventLoop<'static, Pila> = EventLoop::try_new()?;
     let signals = calloop::signals::Signals::new(&[
         calloop::signals::Signal::SIGINT,
