@@ -208,8 +208,8 @@ pub struct SceneOverview {
     pub outputs: Vec<(String, Rectangle<i32, Logical>)>,
     /// The selected window's place.
     pub selected: Option<Rectangle<i32, Logical>>,
-    /// Its outline's corners: the windows' radius and corners (`None`:
-    /// square).
+    /// Its outline's corners: the window's own, as it's shown, out by the
+    /// outline's width (`None`: square, as the window is).
     pub rounding: Option<(f64, crate::rounded::Corners)>,
     /// How far it's shown (0 to 1): the dimming and outline fade with it.
     pub shown: f32,
@@ -1062,8 +1062,15 @@ impl Pila {
             self.overview_slots()
                 .into_iter()
                 .find(|slot| &slot.window == window)
-                .map(|slot| slot.rect)
         });
+        // The window's own corners (none filling its output, all of them for
+        // an app drawing its own), shrunk with it, and the outline's width.
+        let rounding = selected.as_ref().and_then(|slot| {
+            let (_, shape) = self.window_roundings(&slot.window, slot.frame.loc);
+            let shrunk = f64::from(slot.rect.size.w) / f64::from(slot.frame.size.w.max(1));
+            shape.map(|r| (r.radius * shrunk + f64::from(OUTLINE), r.corners))
+        });
+        let selected = selected.map(|slot| slot.rect);
         Some(SceneOverview {
             outputs: self
                 .space
@@ -1071,8 +1078,7 @@ impl Pila {
                 .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?)))
                 .collect(),
             selected,
-            rounding: crate::panel::rounding(&self.config)
-                .map(|(radius, corners)| (radius + f64::from(OUTLINE), corners)),
+            rounding,
             shown: self.overview_shown(self.animation_time()) as f32,
             thumbs: self.scene_thumbs(),
             buffers: self.overview.buffers.clone(),

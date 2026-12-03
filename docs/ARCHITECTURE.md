@@ -1007,8 +1007,9 @@ Key flows and invariants:
     each window onto its overview slot (`overview_scene_windows`; minimized windows built via
     `scene_window_at`), preserving title bars, corners, and shadows and pacing frame callbacks on
     the slot's output (`frame::send_frames`). `overview_elements` draws the dimming and accent
-    selection outline (`snap-preview`) above lower layers while keeping upper panels visible (and
-    preventing fullscreen windows from hiding `Top` via `top_layer_covered`). Commits on shown
+    selection outline (`snap-preview`; its corners the selected window's own, from
+    `Pila::window_roundings`, shrunk with it) above lower layers while keeping upper panels visible
+    (and preventing fullscreen windows from hiding `Top` via `top_layer_covered`). Commits on shown
     windows redraw their output (`overview_committed`). The top workspace strip
     (`Pila::overview_strip`, `scene_thumbs`, `render::draw_thumbnail`) renders live per-workspace
     thumbnails into cached textures (`Overview::thumbnails`, each with its own damage tracker,

@@ -961,3 +961,45 @@ fn a_window_unmapped_on_another_workspace_leaves_its_thumbnail() {
     std::thread::sleep(Duration::from_millis(300));
     pila.settle();
 }
+
+/// The selected window's outline takes the window's own corners: square
+/// around a maximized one, which is (not the config's rounding, its square
+/// corners poking out past the outline's), rounded around a rounded one.
+#[test]
+fn the_selected_windows_outline_takes_its_corners() {
+    let mut pila = TestPila::with_config("corner-radius = 16\nrounded-corners = \"all\"\n");
+    let client = pila.client();
+    client.window("round").size(600, 400).create();
+    pila.wait_focus("round");
+    client.window("max").maximized().create();
+    pila.wait_focus("max");
+    pila.settle();
+    let state = open(&mut pila);
+    pila.settle();
+    assert_eq!(state["overview"]["selected"], "max");
+    // Just inside the outline's corner, and on its side.
+    let corner = |(x, y, ..): (i64, i64, i64, i64)| ((x - 3) as f64, (y - 3) as f64);
+    let side = |(x, y, _, h): (i64, i64, i64, i64)| ((x - 2) as f64, (y + h / 2) as f64);
+    let max = slot(&state, "max");
+    let (cx, cy) = corner(max);
+    assert!(
+        near(pila.pixel(cx, cy), ACCENT),
+        "a square corner around it"
+    );
+    let (sx, sy) = side(max);
+    assert!(near(pila.pixel(sx, sy), ACCENT), "its side");
+
+    let round = slot(&state, "round");
+    let (x, y) = center(round);
+    pila.move_to(x, y);
+    pila.wait("it selected", |s| s["overview"]["selected"] == "round");
+    pila.settle();
+    let (sx, sy) = side(round);
+    assert!(near(pila.pixel(sx, sy), ACCENT), "its side");
+    let (cx, cy) = corner(round);
+    assert!(
+        !near(pila.pixel(cx, cy), ACCENT),
+        "a rounded corner around it"
+    );
+}
+

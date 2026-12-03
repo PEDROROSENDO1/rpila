@@ -384,31 +384,24 @@ impl Pila {
         Some(self.scene_window_at(window, loc, focused, hovered, now))
     }
 
-    /// `scene_window` for a window whose geometry is at `loc`, on the
-    /// `Space` or not (a minimized one the overview shows).
-    pub(crate) fn scene_window_at(
+    /// `window`'s shape with its geometry at `loc`, and that of a blur
+    /// behind it (`SceneWindow::rounding`, `SceneWindow::backdrop_rounding`).
+    pub(crate) fn window_roundings(
         &self,
         window: &Window,
         loc: Point<i32, Logical>,
-        focused: Option<&Window>,
-        hovered: Option<&(Window, TitleBarPart)>,
-        now: Option<std::time::Duration>,
-    ) -> SceneWindow {
+    ) -> (
+        Option<crate::rounded::Rounding>,
+        Option<crate::rounded::Rounding>,
+    ) {
         let bar_rect = decoration::title_bar_rect(window, loc);
-        let (_, fullscreen) = fill_state(window);
         let fills_output = self.fills_output(window);
         // Past its geometry a client draws what a shadow would be (GTK), and
         // its own corners with it: the global radius leaves it to them, or
         // Pila's rounded cut and the client's shadow make a double corner.
         // A rule's radius still rounds it.
-        let draws_own_shadow = !window.geometry().contains_rect(window.bbox());
-        let (rule_radius, alpha, shadow_rule) = crate::rules::with_window_props(window, |props| {
-            (
-                props.corner_radius,
-                props.opacity.unwrap_or(1.0) as f32,
-                props.shadow,
-            )
-        });
+        let draws_own_shadow = draws_own_shadow(window);
+        let rule_radius = crate::rules::with_window_props(window, |props| props.corner_radius);
         let shape = |radius, corners| {
             crate::rounded::Rounding::new(
                 Rectangle::new(loc, window.geometry().size),
@@ -439,6 +432,27 @@ impl Pila {
                 corners
             },
         );
+        (rounding, backdrop_rounding)
+    }
+
+    /// `scene_window` for a window whose geometry is at `loc`, on the
+    /// `Space` or not (a minimized one the overview shows).
+    pub(crate) fn scene_window_at(
+        &self,
+        window: &Window,
+        loc: Point<i32, Logical>,
+        focused: Option<&Window>,
+        hovered: Option<&(Window, TitleBarPart)>,
+        now: Option<std::time::Duration>,
+    ) -> SceneWindow {
+        let bar_rect = decoration::title_bar_rect(window, loc);
+        let (_, fullscreen) = fill_state(window);
+        let fills_output = self.fills_output(window);
+        let draws_own_shadow = draws_own_shadow(window);
+        let (alpha, shadow_rule) = crate::rules::with_window_props(window, |props| {
+            (props.opacity.unwrap_or(1.0) as f32, props.shadow)
+        });
+        let (rounding, backdrop_rounding) = self.window_roundings(window, loc);
         let hover = hovered.filter(|(w, _)| w == window).map(|(_, part)| *part);
         let title_bar = bar_rect.map(|rect| SceneTitleBar {
             rect,
@@ -537,4 +551,10 @@ impl Under {
 pub enum Hit {
     Surface(WlSurface, Point<f64, Logical>),
     Decoration(Decoration),
+}
+
+/// Whether a client draws past `window`'s geometry what a shadow would be
+/// (GTK), and its own corners with it.
+fn draws_own_shadow(window: &Window) -> bool {
+    !window.geometry().contains_rect(window.bbox())
 }
