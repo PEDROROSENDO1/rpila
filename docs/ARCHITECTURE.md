@@ -1012,7 +1012,9 @@ Key flows and invariants:
     (and preventing fullscreen windows from hiding `Top` via `top_layer_covered`). Commits on shown
     windows redraw their output (`overview_committed`). The top workspace strip
     (`Pila::overview_strip`, `scene_thumbs`, `render::draw_thumbnail`) renders live per-workspace
-    thumbnails into cached textures (`Overview::thumbnails`, each with its own damage tracker,
+    thumbnails of each output's usable area (`SceneThumb::area`: what panels leave, which
+    thumbnails don't draw, so a maximized window fills its thumbnail; `strip` gives them its shape)
+    into cached textures (`Overview::thumbnails`, each with its own damage tracker,
     over a background of its output's own: `Buffers::thumb_backgrounds`, as one sized to each
     output in turn changes on every pass with outputs of different sizes; receiving frame callbacks and redrawing on commits via `overview_committed`, and when a window leaves: `Pila::forget_window`), with the active
     workspace bordered in the accent color and the hovered one in `hover`.

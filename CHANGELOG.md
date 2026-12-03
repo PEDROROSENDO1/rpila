@@ -6,6 +6,9 @@
   vanish: Pila answered a drag only at the pointer's next move, kitty took the silence for a
   drag the compositor ignored and cancelled it, and Pila closed its connection for ending a drag
   object still in use. A drag now gets its pointer leave and drag enter as it starts.
+- **Changed:** the overview's workspace thumbnails show the part of each monitor panels leave
+  free, so a maximized window fills its thumbnail instead of leaving a strip of wallpaper where
+  the bar is.
 - **Fixed:** the overview's outline around the selected window takes the window's own corners
   (square around a maximized one), so its corners no longer poke out past the outline's.
 - **Fixed:** a window blocked out of captures (`block-out-from = "capture"`) no longer shows

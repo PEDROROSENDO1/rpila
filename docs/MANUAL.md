@@ -231,7 +231,8 @@ wallpaper while keeping your bar visible.
 - Other keybindings close the overview and run normally, except workspace-switching bindings
   (`Mod+1`–`Mod+9`, etc.), which switch workspaces while keeping the overview open.
 - When you have more than one workspace, a live workspace strip appears at the top of each monitor
-  with the active workspace highlighted in the accent color. Click a workspace to switch to it, or
+  with the active workspace highlighted in the accent color. Each thumbnail shows the part of the
+  monitor your panels leave free (they aren't drawn in it), so a maximized window fills it. Click a workspace to switch to it, or
   drag any window onto a workspace thumbnail to move it there (dropping it anywhere else returns it
   to its spot).
 

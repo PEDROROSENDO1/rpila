@@ -1003,3 +1003,49 @@ fn the_selected_windows_outline_takes_its_corners() {
     );
 }
 
+/// A workspace's thumbnail shows the part of the output panels leave, of
+/// its shape: a maximized window fills it, as it fills that part of the
+/// screen, with no strip of wallpaper where the bar is (which thumbnails
+/// don't draw).
+#[test]
+fn a_thumbnail_shows_what_panels_leave_a_maximized_window_filling_it() {
+    use common::protocols::LayerSpec;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let (bar, _) = client.layer_surface(
+        "bar",
+        &LayerSpec {
+            layer: Layer::Top,
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            size: (0, 60),
+            exclusive_zone: 60,
+            ..LayerSpec::default()
+        },
+        [255, 30, 30, 30],
+    );
+    client.wait_surface_configured(bar);
+    const GREEN: [u8; 4] = [255, 40, 200, 60];
+    client.window("max").maximized().color(GREEN).create();
+    pila.wait_focus("max");
+    pila.settle();
+    let state = open(&mut pila);
+    pila.settle();
+    let thumb = strip(&state)
+        .into_iter()
+        .find(|t| t["active"] == true)
+        .unwrap();
+    let (x, y, w, h) = rect(&thumb["rect"]);
+    // The usable area is 1280x740.
+    let shape = w as f64 / h as f64;
+    assert!((shape - 1280.0 / 740.0).abs() < 0.03, "{w}x{h}");
+    // Its bottom row is the window's, not the wallpaper's.
+    let px = pila.pixel((x + w / 2) as f64, (y + h - 2) as f64);
+    assert!(
+        (0..3).all(|i| (px[i] as i32 - [40, 200, 60][i]).abs() < 40),
+        "the window at the thumbnail's bottom: {px:?}"
+    );
+}
+

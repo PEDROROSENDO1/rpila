@@ -98,8 +98,11 @@ pub struct Thumb {
 #[derive(Clone)]
 pub struct SceneThumb {
     pub output: String,
-    /// The output's place and size: the thumbnail shows all of it.
+    /// The output's place and size.
     pub output_geo: Rectangle<i32, Logical>,
+    /// The part of it the thumbnail shows: what panels leave (a maximized
+    /// window fills it, as it fills that part of the screen).
+    pub area: Rectangle<i32, Logical>,
     pub workspace: usize,
     pub rect: Rectangle<i32, Logical>,
     /// The active workspace's, bordered in the accent color.
@@ -184,9 +187,9 @@ struct Buffers {
     /// Each thumbnail's border.
     thumb_borders: HashMap<(String, usize), SolidColorBuffer>,
     /// What's under the windows of each output's thumbnails, by output: one
-    /// for all, sized to each output in turn, would change with every
-    /// thumbnail of outputs of different sizes, and every thumbnail would be
-    /// drawn again on every frame.
+    /// for all, sized to each output's usable area in turn, would change
+    /// with every thumbnail of outputs of different sizes, and every
+    /// thumbnail would be drawn again on every frame.
     thumb_backgrounds: HashMap<String, SolidColorBuffer>,
 }
 
@@ -245,15 +248,15 @@ impl SceneOverview {
     }
 }
 
-/// An output's usable `area` (of an output of `size`) shared between the
-/// strip of `count` workspace thumbnails on top (none for one workspace) and
-/// the windows below: the thumbnails, of the output's shape, centered in a
-/// row, and the windows' area inside `MARGIN`.
+/// An output's usable `area` shared between the strip of `count` workspace
+/// thumbnails on top (none for one workspace) and the windows below: the
+/// thumbnails, of the area's shape (they show it), centered in a row, and
+/// the windows' area inside `MARGIN`.
 pub fn strip(
     area: Rectangle<i32, Logical>,
-    size: Size<i32, Logical>,
     count: usize,
 ) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>) {
+    let size = area.size;
     let inner = |top: i32| {
         Rectangle::new(
             (area.loc.x + MARGIN, top).into(),
@@ -817,8 +820,7 @@ impl Pila {
     /// `output`'s workspace strip and the area its windows are laid out in.
     fn overview_areas(&self, output: &Output) -> Option<(Vec<Thumb>, Rectangle<i32, Logical>)> {
         let area = self.output_area(output, true)?;
-        let size = self.space.output_geometry(output)?.size;
-        let (rects, windows) = strip(area, size, self.config.workspaces);
+        let (rects, windows) = strip(area, self.config.workspaces);
         let thumbs = rects
             .into_iter()
             .enumerate()
@@ -1020,9 +1022,11 @@ impl Pila {
             .into_iter()
             .filter_map(|thumb| {
                 let output_geo = self.space.output_geometry(&thumb.output)?;
+                let area = self.output_area(&thumb.output, true)?;
                 Some(SceneThumb {
                     output: thumb.output.name(),
                     output_geo,
+                    area,
                     workspace: thumb.workspace,
                     rect: thumb.rect,
                     active: thumb.workspace == active,
@@ -1031,7 +1035,7 @@ impl Pila {
                         .iter()
                         .filter(|(workspace, entry)| {
                             workspace.is_none_or(|w| w == thumb.workspace)
-                                && entry.bounds.overlaps(output_geo)
+                                && entry.bounds.overlaps(area)
                         })
                         .map(|(_, entry)| entry.clone())
                         .collect(),
@@ -1230,7 +1234,7 @@ fn thumbnail(
     >,
     Size<i32, smithay::utils::Physical>,
 )> {
-    let fit = f64::from(thumb.rect.size.w) / f64::from(thumb.output_geo.size.w.max(1));
+    let fit = f64::from(thumb.rect.size.w) / f64::from(thumb.area.size.w.max(1));
     let inner = Scale::from((scale.x * fit, scale.y * fit));
     let size = crate::render::texture_size(thumb.rect, scale);
     let key = (thumb.output.clone(), thumb.workspace);
@@ -1244,15 +1248,15 @@ fn thumbnail(
     let background = buffers
         .thumb_backgrounds
         .entry(thumb.output.clone())
-        .or_insert_with(|| SolidColorBuffer::new(thumb.output_geo.size, colors.background));
-    background.update(thumb.output_geo.size, colors.background);
+        .or_insert_with(|| SolidColorBuffer::new(thumb.area.size, colors.background));
+    background.update(thumb.area.size, colors.background);
     if !crate::render::draw_thumbnail(
         renderer,
         target,
         &thumb.windows,
         &thumb.layers,
         background,
-        thumb.output_geo,
+        thumb.area,
         inner,
     ) {
         return None;
@@ -1322,16 +1326,16 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_is_a_row_of_thumbnails_of_the_outputs_shape_above_the_windows() {
+    fn the_strip_is_a_row_of_thumbnails_of_the_usable_areas_shape_above_the_windows() {
         let area = rect(0, 30, 1920, 1050);
-        let (thumbs, windows) = strip(area, size(1920, 1080), 4);
+        let (thumbs, windows) = strip(area, 4);
         assert_eq!(thumbs.len(), 4);
         let h = (1050.0 * STRIP_SHARE).floor() as i32;
         for (i, thumb) in thumbs.iter().enumerate() {
             assert_eq!(thumb.size.h, h);
             assert_eq!(
                 thumb.size.w,
-                (f64::from(h) * 1920.0 / 1080.0).floor() as i32
+                (f64::from(h) * 1920.0 / 1050.0).floor() as i32
             );
             assert_eq!(thumb.loc.y, 30 + STRIP_TOP);
             if i > 0 {
@@ -1350,10 +1354,10 @@ mod tests {
     #[test]
     fn many_thumbnails_shrink_to_fit_and_one_workspace_has_none() {
         let area = rect(0, 0, 1000, 800);
-        let (thumbs, _) = strip(area, size(1000, 800), 9);
+        let (thumbs, _) = strip(area, 9);
         let last = thumbs.last().unwrap();
         assert!(thumbs[0].loc.x >= MARGIN && last.loc.x + last.size.w <= 1000 - MARGIN);
-        let (thumbs, windows) = strip(area, size(1000, 800), 1);
+        let (thumbs, windows) = strip(area, 1);
         assert!(thumbs.is_empty());
         assert_eq!(
             windows,
