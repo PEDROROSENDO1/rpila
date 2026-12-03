@@ -65,13 +65,17 @@ Config keys, actions and `pila msg` requests and fields can change when a better
 it, but never by accident:
 
 - **Adding** a config key, value form, action, or IPC field: add new keys and actions to
-  `tests/fixtures/every-key.toml` (`tests/compat.rs` fails otherwise).
+  `tests/fixtures/every-key.toml` (`tests/compat.rs` fails otherwise), then write
+  `tests/fixtures/compat-snapshot.txt` again with `PILA_UPDATE_COMPAT=1 cargo test --test compat`.
 - **Renaming, removing or changing what one does** breaks configs and scripts that use it.
-  Document it under its own heading in `CHANGELOG.md` with how to adapt, and bump `protocol` for
-  IPC changes (`docs/IPC.md`, *Stability guarantees*). Keeping an old name working (a serde
-  `alias`, a second spelling in `Action::parse`) is optional.
+  Note it under Unreleased in `CHANGELOG.md` as a `**Removed (breaking):**` or
+  `**Changed (breaking):**` entry naming it, with how to adapt, and bump `protocol` for IPC
+  changes (`docs/IPC.md`, *Stability guarantees*). Keeping an old name working (a serde `alias`,
+  a second spelling in `Action::parse`) is optional.
 - `tests/fixtures/every-key.toml` and the field lists in `tests/compat.rs` hold what Pila takes
-  now: a break takes its line out in the same commit, so one that isn't meant fails there.
+  now: a break takes its line out in the same commit. `compat-snapshot.txt` holds what they held
+  last, and `compat::nothing_relied_on_goes_without_a_breaking_note` fails on anything gone from
+  it that no `(breaking)` entry under Unreleased names; then the update writes it again.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the internals: the `Pila` state struct,
 backends, render loop, and how protocols and features are wired up.

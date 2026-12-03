@@ -155,8 +155,8 @@ fn the_config_with_every_key_binds_every_action() {
     }
 }
 
-/// The fields each kind of object has had since `protocol` 1, as
-/// `docs/IPC.md` lists them. Only ever add to these.
+/// The fields each kind of object has, as `docs/IPC.md` lists them. A field
+/// goes from here only on purpose, as a break (`compat-snapshot.txt`).
 const WINDOW: &[&str] = &[
     "id",
     "app_id",
@@ -354,4 +354,133 @@ fn ipc_answers_and_events_keep_their_fields() {
         }
         seen.insert(kind);
     }
+}
+
+// --- Breaks on purpose only ----------------------------------------------------
+
+const SNAPSHOT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/compat-snapshot.txt"
+);
+
+/// What users' configs and scripts rely on, one per line: every key of
+/// every-key.toml (`config input.mouse.accel-speed`), every action it binds
+/// (`action maximize`) and every IPC field listed above (`ipc window
+/// app_id`).
+fn relied_on() -> BTreeSet<String> {
+    fn walk(path: &str, table: &toml::Table, out: &mut BTreeSet<String>) {
+        for (key, value) in table {
+            let at = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            match value {
+                // Their keys are the user's (key combos, gestures); their
+                // values, actions.
+                // Its keys are variables' names, the user's.
+                toml::Value::Table(_) if path.is_empty() && key == "environment" => {
+                    out.insert(format!("config {key}"));
+                }
+                toml::Value::Table(t)
+                    if path.is_empty() && ["bindings", "gestures"].contains(&key.as_str()) =>
+                {
+                    for action in t.values().filter_map(|v| v.as_str()) {
+                        let name = action.split_whitespace().next().unwrap_or(action);
+                        out.insert(format!("action {name}"));
+                    }
+                }
+                toml::Value::Table(t) => walk(&at, t, out),
+                toml::Value::Array(items)
+                    if items.iter().all(|i| i.is_table()) && !items.is_empty() =>
+                {
+                    for item in items.iter().filter_map(|i| i.as_table()) {
+                        walk(&at, item, out);
+                    }
+                }
+                _ => {
+                    out.insert(format!("config {at}"));
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk("", &every_key(), &mut out);
+    let lists: [(&str, &[&str]); 7] = [
+        ("window", WINDOW),
+        ("output", OUTPUT),
+        ("workspace", WORKSPACE),
+        ("layout", LAYOUT),
+        ("switch", SWITCH),
+        ("config", CONFIG),
+        ("colors", COLORS),
+    ];
+    for (kind, fields) in lists {
+        for field in fields {
+            out.insert(format!("ipc {kind} {field}"));
+        }
+    }
+    out
+}
+
+/// The text of CHANGELOG.md's `(breaking)` entries under Unreleased.
+fn breaking_notes() -> String {
+    let changelog =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CHANGELOG.md")).unwrap();
+    let unreleased = changelog
+        .split("\n## ")
+        .find(|section| section.starts_with("Unreleased"))
+        .unwrap_or("");
+    unreleased
+        .split("\n- ")
+        .filter(|entry| entry.contains("(breaking)"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Nothing users rely on goes without a `(breaking)` entry under Unreleased
+/// in CHANGELOG.md naming it (CONTRIBUTING.md, "Compatibility"):
+/// `compat-snapshot.txt` holds what they relied on last, and
+/// `PILA_UPDATE_COMPAT=1 cargo test --test compat` writes it again (for an
+/// addition, or a removal noted).
+#[test]
+fn nothing_relied_on_goes_without_a_breaking_note() {
+    let now = relied_on();
+    let before: BTreeSet<String> = std::fs::read_to_string(SNAPSHOT)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let notes = breaking_notes();
+    let unnoted: Vec<&String> = before
+        .difference(&now)
+        .filter(|entry| {
+            let name = entry.rsplit([' ', '.']).next().unwrap_or(entry);
+            !notes.contains(name)
+        })
+        .collect();
+    assert!(
+        unnoted.is_empty(),
+        "gone with no (breaking) entry under Unreleased in CHANGELOG.md naming them: \
+         {unnoted:?} (CONTRIBUTING.md, \"Compatibility\")"
+    );
+    if now == before {
+        return;
+    }
+    if std::env::var("PILA_UPDATE_COMPAT").is_ok_and(|v| v == "1") {
+        let mut text: String = now.iter().map(|line| format!("{line}\n")).collect();
+        text.insert_str(
+            0,
+            "# What users' configs and scripts rely on (tests/compat.rs).\n",
+        );
+        std::fs::write(SNAPSHOT, text).unwrap();
+        return;
+    }
+    let added: Vec<_> = now.difference(&before).collect();
+    let gone: Vec<_> = before.difference(&now).collect();
+    panic!(
+        "tests/fixtures/compat-snapshot.txt is out of date (added {added:?}, gone {gone:?}): \
+         PILA_UPDATE_COMPAT=1 cargo test --test compat"
+    );
 }

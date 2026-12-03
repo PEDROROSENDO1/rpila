@@ -315,10 +315,8 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   and the man page `docs/pila.1` (tests check that both list every default binding, and the
   man page every flag and variable of `USAGE`). A feature users see gets its place in the
   manual.
-  Config keys, actions and `pila msg` fields may be renamed or removed: a break gets its own
-  heading in `CHANGELOG.md` with how to adapt (an IPC one bumps `protocol`) and takes its line out
-  of `tests/fixtures/every-key.toml` or `tests/compat.rs`' field lists, which hold what Pila takes
-  now (CONTRIBUTING.md, "Compatibility").
+  Config keys, actions and `pila msg` fields may be renamed or removed, each with a `(breaking)`
+  entry in `CHANGELOG.md` (CONTRIBUTING.md, "Compatibility").
 
 ## Reference code
 
