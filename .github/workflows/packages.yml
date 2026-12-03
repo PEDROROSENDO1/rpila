@@ -1,6 +1,8 @@
 # The .deb and .rpm of a release, pila's and pila-desktop's (a metapackage: the
 # tools of the default configuration): built when one is published, installed on
-# clean systems and started there, then attached to it. By hand (gh workflow run
+# clean systems and started there, then attached to it, with the crates it builds
+# from for building offline (pila-<version>-vendor.tar.xz, for distro packagers:
+# the Smithay fork is a git dependency). By hand (gh workflow run
 # packages.yml) it stops before attaching, and the packages are the run's
 # artifacts. Once attached, repos.yml puts them in the APT and DNF repositories.
 # nfpm is pinned by checksum, the actions by commit.
@@ -87,6 +89,28 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # `cargo vendor`'s directory and the .cargo/config.toml that builds from it:
+  # extracted in the source tree, `cargo build --offline --locked` needs no
+  # network, git dependencies included.
+  vendor:
+    name: Vendored crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Vendor
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p .cargo dist
+          cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml
+          tar -cJf "dist/pila-$version-vendor.tar.xz" vendor .cargo/config.toml
+          (cd dist && sha256sum -- * > "pila-$version-vendor.tar.xz.sha256")
+          ls -l dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vendor
+          path: dist/*
+          if-no-files-found: error
+
   test:
     name: Install on ${{ matrix.image }}
     needs: build
@@ -161,7 +185,7 @@ jobs:
   attach:
     name: Attach to the release
     if: github.event_name == 'release'
-    needs: test
+    needs: [test, vendor]
     runs-on: ubuntu-latest
     # The only job that writes: it uploads the packages to the release.
     permissions:
@@ -171,7 +195,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: (cd dist && sha256sum -- * > SHA256SUMS)
+      # The packages' (repos.yml checks them); the vendored crates have their own.
+      - run: (cd dist && sha256sum -- *.deb *.rpm > SHA256SUMS)
       - run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -26,7 +26,9 @@ tags and GitHub releases are created with the authenticated `gh` CLI.
    `awk '/^## X /{on=1;next} /^## /{if(on)exit} on' CHANGELOG.md > <scratchpad>/notes.md`, then
    run `gh release create vX --verify-tag --title "pila X" --notes-file <scratchpad>/notes.md`.
    - Publishing triggers `packages.yml`, which builds, clean-install-tests, and attaches the `.deb`
-     and `.rpm` packages. Confirm it passes.
+     and `.rpm` packages with their `SHA256SUMS`, plus `pila-<version>-vendor.tar.xz` and its
+     `.sha256` (`cargo vendor`'s crates and `.cargo/config.toml`, for offline distro builds).
+     Confirm it passes.
    - Its completion triggers `repos.yml`, which rebuilds and verifies the APT and DNF repositories
      (its `verify` jobs retry while GitHub Pages' cache refreshes). Confirm it passes too.
 4. **AUR `pkgver` bump (`pila-git: pkgver for vX`):** Update `PKGBUILD` and `.SRCINFO`. Compute

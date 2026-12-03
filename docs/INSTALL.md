@@ -59,6 +59,9 @@ Package names on common distros (names may vary slightly between releases):
 | Alpine | `libseat-dev libinput-dev eudev-dev mesa-dev libxkbcommon-dev pipewire-dev clang-dev xwayland pkgconf` |
 
 Build with `cargo build --release`, or run `scripts/install` to build and install everything.
+For a build without network access (a distro's build system), each release has
+`pila-<version>-vendor.tar.xz`: extracted in the source tree, it holds every crate and the
+`.cargo/config.toml` that uses them, so `cargo build --release --offline --locked` works.
 `scripts/install` checks for these dependencies before compiling and prints any missing ones (set
 `LIBCLANG_PATH` if your `libclang` lives in a non-standard directory).
 
