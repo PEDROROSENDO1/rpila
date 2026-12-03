@@ -1206,10 +1206,18 @@ impl Pila {
             return;
         }
 
+        // `scroll-factor`, on what apps get: not on a wheel binding's notches.
+        let factor = self.config.input.scroll_factor(source);
         let amount = |axis| {
+            factor
+                * event
+                    .amount(axis)
+                    .unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0)
+        };
+        let v120 = |axis| {
             event
-                .amount(axis)
-                .unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0)
+                .amount_v120(axis)
+                .map(|discrete| (discrete * factor).round() as i32)
         };
         let [bound_horizontal, bound_vertical] = self.wheel_bindings::<I>(&event);
         let horizontal = if bound_horizontal {
@@ -1229,14 +1237,14 @@ impl Pila {
         let mut frame = AxisFrame::new(event.time()).source(source);
         if horizontal != 0.0 {
             frame = frame.value(Axis::Horizontal, horizontal);
-            if let Some(discrete) = event.amount_v120(Axis::Horizontal) {
-                frame = frame.v120(Axis::Horizontal, discrete as i32);
+            if let Some(discrete) = v120(Axis::Horizontal) {
+                frame = frame.v120(Axis::Horizontal, discrete);
             }
         }
         if vertical != 0.0 {
             frame = frame.value(Axis::Vertical, vertical);
-            if let Some(discrete) = event.amount_v120(Axis::Vertical) {
-                frame = frame.v120(Axis::Vertical, discrete as i32);
+            if let Some(discrete) = v120(Axis::Vertical) {
+                frame = frame.v120(Axis::Vertical, discrete);
             }
         }
         if source == AxisSource::Finger {

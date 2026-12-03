@@ -928,6 +928,51 @@ fn scrolling_reaches_the_window_under_the_pointer() {
     )));
 }
 
+/// `scroll-factor` scales what reaches the window by how the scroll was
+/// made: a wheel's by `[input.mouse]`'s (its `value120` too), fingers' by
+/// `[input.touchpad]`'s, a held button's (continuous) by
+/// `[input.trackpoint]`'s.
+#[test]
+fn scroll_factor_scales_each_kind_of_scrolling() {
+    let mut pila = TestPila::with_config(
+        "[input.mouse]\nscroll-factor = 2.0\n[input.touchpad]\nscroll-factor = 0.5\n\
+         [input.trackpoint]\nscroll-factor = 3.0\n",
+    );
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
+    pila.scroll("wheel", 0.0, 1.0);
+    client.wait("a wheel notch, doubled", |s| {
+        s.events.iter().any(|e| {
+            matches!(
+                e,
+                Ev::AxisV120 {
+                    horizontal: false,
+                    value: 240
+                }
+            )
+        }) && s
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 30.0))
+    });
+    pila.scroll("finger", -7.5, 0.0);
+    client.wait("a touchpad scroll, halved", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: true, value } if *value == -3.75))
+    });
+    pila.scroll("continuous", 0.0, 2.0);
+    client.wait("a trackpoint scroll, tripled", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 6.0))
+    });
+}
+
 /// A window that destroys its decoration object draws its own decorations
 /// from its next commit: Pila's title bar goes, and stays gone when it maps
 /// again.

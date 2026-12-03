@@ -105,6 +105,12 @@ accel-profile = "adaptive"
 disable-while-typing = true
 click-method = "clickfinger"
 middle-emulation = false
+disable-while-trackpointing = true
+disable-on-external-mouse = false
+scroll-method = "two-finger"
+scroll-factor = 0.8
+left-handed = false
+scroll-button = 0
 
 [input.mouse]
 natural-scroll = false
@@ -115,6 +121,27 @@ middle-emulation = true
 tap = false
 disable-while-typing = false
 click-method = "button-areas"
+left-handed = false
+scroll-method = "on-button-down"
+scroll-button = 275
+scroll-factor = 1.2
+disable-while-trackpointing = false
+disable-on-external-mouse = false
+
+[input.trackpoint]
+tap = false
+natural-scroll = false
+accel-speed = 0.2
+accel-profile = "adaptive"
+disable-while-typing = false
+disable-while-trackpointing = false
+disable-on-external-mouse = false
+click-method = "button-areas"
+middle-emulation = true
+left-handed = false
+scroll-method = "on-button-down"
+scroll-button = 274
+scroll-factor = 1.5
 
 [bindings]
 # Every action, and every way of writing a key combo.

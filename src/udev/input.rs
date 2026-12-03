@@ -1,5 +1,5 @@
 //! Input devices on bare metal: keyboards for their LEDs, `[input]` on
-//! touchpads and mice.
+//! touchpads, mice and trackpoints.
 
 use super::*;
 
@@ -32,18 +32,31 @@ pub(super) fn on_input_device(state: &mut Pila, event: &mut InputEvent<LibinputI
 }
 
 /// The `[input]` section for a device: touchpads are the devices that can
-/// tap; other pointing devices are mice. `None` for anything else.
+/// tap, trackpoints those udev tags as pointing sticks; other pointing
+/// devices are mice. `None` for anything else.
 pub(super) fn pointer_config<'a>(
     device: &libinput::Device,
     input: &'a InputConfig,
 ) -> Option<&'a PointerConfig> {
     if device.config_tap_finger_count() > 0 {
         Some(&input.touchpad)
-    } else if device.has_capability(libinput::DeviceCapability::Pointer) {
-        Some(&input.mouse)
-    } else {
+    } else if !device.has_capability(libinput::DeviceCapability::Pointer) {
         None
+    } else if is_pointing_stick(device) {
+        Some(&input.trackpoint)
+    } else {
+        Some(&input.mouse)
     }
+}
+
+/// Whether udev tags `device` as a pointing stick (a trackpoint), as
+/// libinput itself tells them apart.
+fn is_pointing_stick(device: &libinput::Device) -> bool {
+    // SAFETY: the udev context is libinput's own: the device comes from
+    // the context `udev_device` asks for, and the crate takes a reference
+    // of its own on what it returns.
+    let udev = unsafe { device.udev_device() };
+    udev.is_some_and(|udev| udev.property_value("ID_INPUT_POINTINGSTICK").is_some())
 }
 
 /// Apply `[input.touchpad]` or `[input.mouse]` to a device. Unset options
@@ -91,6 +104,52 @@ pub(super) fn configure_pointer(device: &mut libinput::Device, config: &PointerC
             .disable_while_typing
             .unwrap_or_else(|| device.config_dwt_default_enabled());
         check("disable-while-typing", device.config_dwt_set_enabled(dwt));
+    }
+    if device.config_dwtp_is_available() {
+        let dwtp = config
+            .disable_while_trackpointing
+            .unwrap_or_else(|| device.config_dwtp_default_enabled());
+        check(
+            "disable-while-trackpointing",
+            device.config_dwtp_set_enabled(dwtp),
+        );
+    }
+    let external = libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE;
+    if device.config_send_events_modes().contains(external) {
+        // libinput's default is always enabled.
+        let mode = match config.disable_on_external_mouse {
+            Some(true) => external,
+            Some(false) | None => libinput::SendEventsMode::ENABLED,
+        };
+        check(
+            "disable-on-external-mouse",
+            device.config_send_events_set_mode(mode),
+        );
+    }
+    if device.config_left_handed_is_available() {
+        let left = config
+            .left_handed
+            .unwrap_or_else(|| device.config_left_handed_default());
+        check("left-handed", device.config_left_handed_set(left));
+    }
+    let scroll = match config.scroll_method {
+        Some(ScrollMethod::TwoFinger) => Some(libinput::ScrollMethod::TwoFinger),
+        Some(ScrollMethod::Edge) => Some(libinput::ScrollMethod::Edge),
+        Some(ScrollMethod::OnButtonDown) => Some(libinput::ScrollMethod::OnButtonDown),
+        Some(ScrollMethod::NoScroll) => Some(libinput::ScrollMethod::NoScroll),
+        None => device.config_scroll_default_method(),
+    };
+    if let Some(scroll) = scroll.filter(|m| device.config_scroll_methods().contains(m)) {
+        check("scroll-method", device.config_scroll_set_method(scroll));
+    }
+    if device
+        .config_scroll_methods()
+        .contains(&libinput::ScrollMethod::OnButtonDown)
+    {
+        let button = config
+            .scroll_button
+            .unwrap_or_else(|| device.config_scroll_default_button());
+        check("scroll-button", device.config_scroll_set_button(button));
     }
     let method = match config.click_method {
         Some(ClickMethod::ButtonAreas) => Some(libinput::ClickMethod::ButtonAreas),

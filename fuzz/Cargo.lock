@@ -1334,6 +1334,7 @@ dependencies = [
  "calloop",
  "cosmic-text",
  "drm-ffi",
+ "input",
  "libc",
  "pipewire",
  "png",

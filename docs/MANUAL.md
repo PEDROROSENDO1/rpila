@@ -425,13 +425,23 @@ with `pila msg keyboard` or stream changes with `pila msg subscribe keyboard`.
 Lock at startup and re-enables it whenever a reloaded `[keyboard]` section loads a new keymap. Run
 `pila --check-config` to catch invalid XKB layout names before saving.
 
-**Mouse and touchpad.** `[input.touchpad]` and `[input.mouse]` configure natural scrolling
-(`natural-scroll`), pointer speed and acceleration profile (`accel-speed`, -1.0 to 1.0;
-`accel-profile`, `"adaptive"` or `"flat"`), tap-to-click (`tap`, on by default for touchpads),
-`disable-while-typing`, the clickpad's `click-method` (`"clickfinger"` or `"button-areas"`), and
-middle-click emulation (`middle-emulation`). Omitted options keep libinput's device defaults. Mouse
-wheel bindings work with modifiers (such as `Mod` + wheel for workspaces, controlled by
-`wheel-binding-cooldown`).
+**Mouse, touchpad and trackpoint.** `[input.touchpad]`, `[input.mouse]` and `[input.trackpoint]`
+(pointing sticks) configure natural scrolling (`natural-scroll`), pointer speed and acceleration
+profile (`accel-speed`, -1.0 to 1.0; `accel-profile`, `"adaptive"` or `"flat"`), tap-to-click
+(`tap`, on by default for touchpads), `disable-while-typing`, `disable-while-trackpointing` (the
+touchpad ignored while the trackpoint is used), `disable-on-external-mouse` (the touchpad off while
+a mouse is plugged in), the clickpad's `click-method` (`"clickfinger"` or `"button-areas"`),
+middle-click emulation (`middle-emulation`), swapped buttons (`left-handed`), how the device
+scrolls (`scroll-method`: `"two-finger"`, `"edge"`, `"on-button-down"` or `"no-scroll"`) and the
+button `on-button-down` scrolls with (`scroll-button`, a Linux input event code: 274 is the middle
+button, 275 and 276 the side ones). Omitted options keep libinput's device defaults; these apply
+on a TTY, where Pila reads the devices itself.
+
+`scroll-factor` (above 0, up to 10) multiplies how far a scroll goes, nested too. It goes by how
+the scroll is made rather than by device: a wheel's by `[input.mouse]`, fingers' by
+`[input.touchpad]`, and a held button's (`on-button-down`, as trackpoints scroll) by
+`[input.trackpoint]`. Mouse wheel bindings work with modifiers (such as `Mod` + wheel for
+workspaces, controlled by `wheel-binding-cooldown`) and count the wheel's notches as they come.
 
 **Touchpad gestures.** Default swipes handled by Pila:
 

@@ -423,8 +423,11 @@ Key flows and invariants:
     handling, since logind suspends closed laptops when no external monitor is on).
     `fullscreen_request` honors the requested output (`set_fill_state_on`).
   - *Input, gestures, and transforms:* Libinput devices receive keyboard LEDs and
-    `[input.touchpad]`/`[input.mouse]` settings (`configure_pointer`; touchpads identified by tap
-    capability). Relative pointer motion uses `pointer_motion` and clamps to outputs. Touchpad
+    `[input.touchpad]`/`[input.mouse]`/`[input.trackpoint]` settings (`configure_pointer`;
+    touchpads identified by tap capability, trackpoints by udev's `ID_INPUT_POINTINGSTICK`:
+    `pointer_config`). `scroll-factor` isn't libinput's: `Pila::on_pointer_axis` multiplies
+    what clients get (value and `value120`, not wheel bindings' notches) by
+    `InputConfig::scroll_factor`, chosen by the axis source, so it holds on every backend. Relative pointer motion uses `pointer_motion` and clamps to outputs. Touchpad
     gestures (`gestures.rs`) forward via pointer-gestures except swipes whose finger count is bound
     in `[gestures]` (`Pila::input.swipe`: locked direction, thresholded trigger, continuous stepping
     for window switching; suppressed when locked or shortcuts-inhibited; begin/end redraw all

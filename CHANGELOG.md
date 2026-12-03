@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Added:** more libinput settings: `left-handed`, `disable-while-trackpointing`,
+  `disable-on-external-mouse`, `scroll-method` and `scroll-button`, and an `[input.trackpoint]`
+  section for pointing sticks. `scroll-factor` scales scrolling, nested too: a wheel's by
+  `[input.mouse]`, a touchpad's by `[input.touchpad]`, a held button's by `[input.trackpoint]`.
 - **Added:** programs Pila starts get an activation token (`XDG_ACTIVATION_TOKEN`,
   `DESKTOP_STARTUP_ID`): launching an app that's already running and only shows its window again
   (a chat app, a music player) brings that window to the front, from another workspace or

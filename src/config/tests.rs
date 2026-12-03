@@ -602,6 +602,42 @@ fn input_settings_keep_defaults_for_what_is_unset() {
 }
 
 #[test]
+fn the_trackpoint_left_hand_and_scrolling_settings_are_read() {
+    let config = Config::from_toml(
+        r#"
+        [input.touchpad]
+        disable-while-trackpointing = true
+        disable-on-external-mouse = true
+        scroll-method = "edge"
+        scroll-factor = 0.5
+        [input.mouse]
+        left-handed = true
+        scroll-method = "on-button-down"
+        scroll-button = 275
+        [input.trackpoint]
+        scroll-factor = 1.5
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let input = &config.input;
+    assert_eq!(input.touchpad.disable_while_trackpointing, Some(true));
+    assert_eq!(input.touchpad.disable_on_external_mouse, Some(true));
+    assert_eq!(input.touchpad.scroll_method, Some(ScrollMethod::Edge));
+    assert_eq!(input.mouse.left_handed, Some(true));
+    assert_eq!(input.mouse.scroll_method, Some(ScrollMethod::OnButtonDown));
+    assert_eq!(input.mouse.scroll_button, Some(275));
+    use smithay::backend::input::AxisSource;
+    assert_eq!(input.scroll_factor(AxisSource::Finger), 0.5);
+    assert_eq!(input.scroll_factor(AxisSource::Continuous), 1.5);
+    assert_eq!(input.scroll_factor(AxisSource::Wheel), 1.0);
+    assert_eq!(
+        Config::from_toml("", &no_env).unwrap().input.trackpoint,
+        PointerConfig::default()
+    );
+}
+
+#[test]
 fn wheel_binding_cooldown_is_0_to_1000_ms() {
     for ms in [0, 1000] {
         let text = format!("[input]\nwheel-binding-cooldown = {ms}");
@@ -1435,6 +1471,7 @@ fn every_default_comes_from_the_example() {
             "environment",
             "input.touchpad",
             "input.mouse",
+            "input.trackpoint",
         ]
         .contains(&table.as_str())
             || (table.is_empty() && ["launcher", "autostart", "include"].contains(&key));
@@ -1733,6 +1770,9 @@ fn mistakes_are_reported() {
     assert!(err("[input.mouse]\naccel-speed = 2.0").contains("outside"));
     assert!(err("[input.touchpad]\nclick-method = \"tap\"").contains("unknown variant"));
     assert!(err("[input.touchpad]\nnatural = true").contains("unknown field"));
+    assert!(err("[input.trackpoint]\nscroll-factor = 0").contains("outside"));
+    assert!(err("[input.mouse]\nscroll-factor = 11").contains("outside"));
+    assert!(err("[input.mouse]\nscroll-method = \"wheel\"").contains("unknown variant"));
 }
 
 /// `include`'s files in a fresh directory: the config file's text and each

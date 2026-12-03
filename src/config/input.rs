@@ -1,7 +1,7 @@
 //! Input devices: the keyboard (`[keyboard]`, its keymap checked with xkbcommon) and pointers (`[input]`).
 
 use serde::Deserialize;
-use smithay::input::keyboard::xkb;
+use smithay::{backend::input::AxisSource, input::keyboard::xkb};
 
 use super::{need, or_example};
 
@@ -139,9 +139,21 @@ pub enum ClickMethod {
     Clickfinger,
 }
 
-/// `[input.touchpad]` / `[input.mouse]`: libinput settings for one kind of
-/// device, on a TTY (nested, the host handles input). `None` leaves
-/// libinput's default; options a device doesn't support are skipped.
+/// When a device scrolls (`scroll-method`): with two fingers, along a
+/// touchpad's edge, while a button is held (trackpoints), or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollMethod {
+    TwoFinger,
+    Edge,
+    OnButtonDown,
+    NoScroll,
+}
+
+/// `[input.touchpad]` / `[input.mouse]` / `[input.trackpoint]`: libinput
+/// settings for one kind of device, on a TTY (nested, the host handles
+/// input), and `scroll-factor`, Pila's own. `None` leaves libinput's default;
+/// options a device doesn't support are skipped.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PointerConfig {
@@ -153,10 +165,26 @@ pub struct PointerConfig {
     pub accel_profile: Option<AccelProfile>,
     /// Ignore the touchpad briefly while typing.
     pub disable_while_typing: Option<bool>,
+    /// Ignore the touchpad while the trackpoint is used.
+    pub disable_while_trackpointing: Option<bool>,
+    /// Turn the touchpad off while a mouse is plugged in.
+    pub disable_on_external_mouse: Option<bool>,
     pub click_method: Option<ClickMethod>,
     /// Pressing left and right together is a middle click.
     pub middle_emulation: Option<bool>,
+    /// The buttons swapped, for the left hand.
+    pub left_handed: Option<bool>,
+    pub scroll_method: Option<ScrollMethod>,
+    /// The button `on-button-down` scrolls with, as a Linux input event code
+    /// (`BTN_MIDDLE` is 274).
+    pub scroll_button: Option<u32>,
+    /// What the scroll is multiplied by before apps get it
+    /// (`input.rs::on_pointer_axis`); unset, 1.
+    pub scroll_factor: Option<f64>,
 }
+
+/// The largest `scroll-factor`.
+const MAX_SCROLL_FACTOR: f64 = 10.0;
 
 impl PointerConfig {
     pub(super) fn or_example(self, example: Self) -> Self {
@@ -169,8 +197,14 @@ impl PointerConfig {
                 accel_speed,
                 accel_profile,
                 disable_while_typing,
+                disable_while_trackpointing,
+                disable_on_external_mouse,
                 click_method,
-                middle_emulation
+                middle_emulation,
+                left_handed,
+                scroll_method,
+                scroll_button,
+                scroll_factor
             }
         )
     }
@@ -183,6 +217,14 @@ impl PointerConfig {
                 ));
             }
         }
+        if let Some(factor) = self.scroll_factor {
+            if !(factor > 0.0 && factor <= MAX_SCROLL_FACTOR) {
+                return Err(format!(
+                    "[input.{section}] scroll-factor {factor} is outside 0..{MAX_SCROLL_FACTOR} \
+                     (above 0)"
+                ));
+            }
+        }
         Ok(self)
     }
 }
@@ -192,10 +234,27 @@ impl PointerConfig {
 pub struct InputConfig {
     pub touchpad: PointerConfig,
     pub mouse: PointerConfig,
+    /// Pointing sticks (udev's `ID_INPUT_POINTINGSTICK`).
+    pub trackpoint: PointerConfig,
     /// The least time between two runs of a mouse wheel binding, in
     /// milliseconds: the notches of a quick turn inside it are dropped
     /// (`input.rs::wheel_bindings`). 0 runs one a notch.
     pub wheel_binding_cooldown: u32,
+}
+
+impl InputConfig {
+    /// What a scroll is multiplied by before apps get it (`scroll-factor`),
+    /// by how it was made: a wheel's is the mouse's, fingers' the
+    /// touchpad's, a held button's (continuous: a trackpoint's middle
+    /// button) the trackpoint's. Not by device, so it holds on every backend.
+    pub fn scroll_factor(&self, source: AxisSource) -> f64 {
+        let section = match source {
+            AxisSource::Finger => &self.touchpad,
+            AxisSource::Continuous => &self.trackpoint,
+            AxisSource::Wheel | AxisSource::WheelTilt => &self.mouse,
+        };
+        section.scroll_factor.unwrap_or(1.0)
+    }
 }
 
 /// The longest `wheel-binding-cooldown`, in milliseconds.
@@ -207,6 +266,7 @@ pub(super) const MAX_WHEEL_BINDING_COOLDOWN: u32 = 1000;
 pub(super) struct InputFile {
     pub(super) touchpad: Option<PointerConfig>,
     pub(super) mouse: Option<PointerConfig>,
+    pub(super) trackpoint: Option<PointerConfig>,
     #[serde(rename = "wheel-binding-cooldown")]
     pub(super) wheel_binding_cooldown: Option<u32>,
 }

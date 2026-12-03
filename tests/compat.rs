@@ -100,6 +100,7 @@ fn the_config_with_every_key_has_every_key() {
         ("input", "[input]"),
         ("input.touchpad", "[input.touchpad]"),
         ("input.mouse", "[input.mouse]"),
+        ("input.trackpoint", "[input.trackpoint]"),
         ("output", "[[output]]\nname = \"X\""),
         ("permissions", "[permissions]"),
         (

@@ -88,7 +88,7 @@ pub use secondary::apply_other_gpus;
 
 use crate::{
     backend::Backend,
-    config::{AccelProfile, ClickMethod, InputConfig, OutputConfig, PointerConfig},
+    config::{AccelProfile, ClickMethod, InputConfig, OutputConfig, PointerConfig, ScrollMethod},
     frame,
     output_management::{HeadInfo, ModeInfo},
     render::{self, PilaRenderElement},

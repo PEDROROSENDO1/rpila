@@ -248,14 +248,21 @@ numlock = false                  # enable Num Lock at startup and on keymap relo
 wheel-binding-cooldown = 150
 
 # Omitted device options keep libinput defaults; unsupported options are
-# ignored.
+# ignored. Every option works in each of the three sections. scroll-factor is
+# Pila's own (nested too) and goes by how the scroll is made: a wheel's by
+# [input.mouse], fingers' by [input.touchpad], a held button's by
+# [input.trackpoint].
 [input.touchpad]
 # natural-scroll = true            # e.g.: content follows finger direction
 # accel-speed = 0.3                # e.g.: -1.0 (slowest) to 1.0 (fastest)
 # accel-profile = "flat"           # e.g.: "adaptive" or "flat"
 # disable-while-typing = true      # e.g.: ignore palm touches while typing
+# disable-while-trackpointing = true  # e.g.: ignore it while the trackpoint moves
+# disable-on-external-mouse = true # e.g.: off while a mouse is plugged in
 # click-method = "clickfinger"     # e.g.: "clickfinger" or "button-areas"
 # middle-emulation = true          # e.g.: left + right click = middle click
+# scroll-method = "edge"           # e.g.: "two-finger", "edge", "on-button-down" or "no-scroll"
+# scroll-factor = 0.5              # e.g.: scroll half as far (above 0, up to 10)
 tap = true                       # tap to click
 
 # Same libinput options for mice and trackballs.
@@ -264,6 +271,16 @@ tap = true                       # tap to click
 # accel-speed = -0.5               # e.g.
 # accel-profile = "flat"           # e.g.: disable pointer acceleration
 # middle-emulation = true          # e.g.
+# left-handed = true               # e.g.: swap the buttons
+# scroll-method = "on-button-down" # e.g.: scroll by moving it with a button held (trackballs)
+# scroll-button = 275              # e.g.: that button, a Linux input code (274 middle, 275 side)
+# scroll-factor = 2.0              # e.g.: twice as far per wheel notch
+
+# Same libinput options for trackpoints (pointing sticks).
+[input.trackpoint]
+# accel-speed = 0.5                # e.g.
+# scroll-button = 274              # e.g.: the button it scrolls with (274 middle)
+# scroll-factor = 1.5              # e.g.
 
 [bindings]
 # Add, override, or remove bindings (set to "none" to unbind).

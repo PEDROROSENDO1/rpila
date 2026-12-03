@@ -40,6 +40,10 @@ wayland-scanner = "0.31"
 # added it to the C one, which Pila doesn't link.
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+# libinput (`udev/input.rs`), the version Smithay uses, with what Smithay
+# doesn't ask for: disable-while-trackpointing (libinput 1.21, from 2022) and
+# a device's udev properties (a pointing stick is a trackpoint).
+input = { version = "0.10", default-features = false, features = ["libinput_1_21", "udev"] }
 # Connector scanning for the DRM backend; same source as the copy in Smithay's
 # tree. Its EDID support (`display-info`) is off: it binds
 # libdisplay-info 0.1/0.2 and current distros ship 0.3. `edid.rs` reads what

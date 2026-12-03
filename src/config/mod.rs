@@ -1234,6 +1234,11 @@ impl Config {
         let input = InputConfig {
             touchpad: pointer(file.input.touchpad, example.input.touchpad, "touchpad")?,
             mouse: pointer(file.input.mouse, example.input.mouse, "mouse")?,
+            trackpoint: pointer(
+                file.input.trackpoint,
+                example.input.trackpoint,
+                "trackpoint",
+            )?,
             wheel_binding_cooldown: in_range(
                 need(
                     file.input
