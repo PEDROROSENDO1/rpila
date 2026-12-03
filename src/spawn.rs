@@ -251,9 +251,11 @@ impl Pila {
         for var in OTHER_COMPOSITORS_ENV {
             set(var, None);
         }
-        // systemd's socket for `pila.service` is Pila's alone: a child that
-        // speaks the protocol would answer for Pila.
+        // systemd's socket for `pila.service` (or another service manager's
+        // descriptor) is Pila's alone: a child that speaks the protocol would
+        // answer for Pila.
         set(crate::sd_notify::NOTIFY_SOCKET, None);
+        set(crate::sd_notify::NOTIFY_FD, None);
         let socket = self.ipc_socket.as_ref();
         set(
             "PILA_SOCKET",

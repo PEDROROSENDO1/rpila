@@ -375,6 +375,58 @@ fn pila_tells_systemd_once_it_is_ready_and_keeps_its_socket_from_children() {
     assert!(systemd.recv(&mut message).is_err(), "a second message");
 }
 
+/// dinit's readiness (`ready-notification = pipevar:NOTIFY_FD`), s6's alike:
+/// a line written to an inherited descriptor once ready, which what Pila
+/// starts gets neither the variable nor the descriptor of.
+#[test]
+fn pila_tells_a_notify_fd_once_it_is_ready_and_keeps_it_from_children() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut fds = [0; 2];
+    // The writing end inherited by pila (no close-on-exec), as from dinit;
+    // the reading end the test's alone.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) },
+        0
+    );
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::fstat(fds[0], &mut stat) }, 0);
+    let inode = stat.st_ino;
+    let pila = TestPila::start_with(Options {
+        config: "autostart = [\"env > $XDG_RUNTIME_DIR/env; ls -l /proc/self/fd > $XDG_RUNTIME_DIR/fds\"]\n"
+            .into(),
+        env: vec![("NOTIFY_FD".into(), fds[1].to_string())],
+        ..Options::default()
+    });
+    drop(write);
+    let mut poll = libc::pollfd {
+        fd: fds[0],
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = TIMEOUT.as_millis() as i32;
+    assert_eq!(
+        unsafe { libc::poll(&mut poll, 1, ms) },
+        1,
+        "nothing on NOTIFY_FD"
+    );
+    let mut message = [0u8; 64];
+    let len = unsafe { libc::read(fds[0], message.as_mut_ptr().cast(), message.len()) };
+    assert_eq!(&message[..len.max(0) as usize], b"READY=1\n");
+    drop(read);
+    let env = pila.wait_file("env");
+    assert!(
+        !env.lines().any(|l| l.starts_with("NOTIFY_FD=")),
+        "NOTIFY_FD reached the startup program:\n{env}"
+    );
+    let fds_listing = pila.wait_file("fds");
+    assert!(
+        !fds_listing.contains(&format!("pipe:[{inode}]")),
+        "the startup program has the descriptor:\n{fds_listing}"
+    );
+}
+
 #[test]
 fn a_command_line_command_replaces_autostart() {
     let pila = TestPila::start_with(Options {

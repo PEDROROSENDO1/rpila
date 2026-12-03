@@ -1524,7 +1524,9 @@ Key flows and invariants:
   service's (`SyslogIdentifier=pila`). Pila sends `READY=1` (`sd_notify::ready`, once, no
   libsystemd) at the first `run_pending_startup`, after the export below or its timeout, so the
   services of the target find `WAYLAND_DISPLAY`; `session_env` keeps `NOTIFY_SOCKET` from what
-  it starts. `PILA_NO_SYSTEMD`, no user manager or no unit: the wrapper runs Pila itself as
+  it starts. Other service managers (dinit's `pipevar:NOTIFY_FD`) get `READY=1` and a newline on
+  the descriptor `NOTIFY_FD` names, then closed; `sd_notify::claim_notify_fd` makes it
+  close-on-exec at startup, before anything is started, and `session_env` drops the variable. `PILA_NO_SYSTEMD`, no user manager or no unit: the wrapper runs Pila itself as
   before (and `scripts/tty`, `scripts/check` never use the service). Per-app scopes
   (`app-*.scope`) aren't done: apps run in the service's cgroup, and `OOMPolicy=continue` keeps
   the kernel's killing one that ran out of memory from stopping the service.

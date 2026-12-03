@@ -243,6 +243,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(run_config_check(config_path.as_deref()));
     }
     spawn::raise_file_limit();
+    // Before anything is started, which must not inherit it.
+    pila::sd_notify::claim_notify_fd();
 
     // Ctrl+C, `kill` or a hangup (the end of a login session without
     // systemd) quit like Mod+Shift+E, so the cleanup below runs; SIGCHLD

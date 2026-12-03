@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** Pila tells service managers other than systemd that the session is ready, by the
+  descriptor in `NOTIFY_FD` (dinit's `ready-notification = pipevar:NOTIFY_FD`).
 - **Added:** `pila msg config` says whether the config file is the one in use and, if it isn't,
   why (it couldn't be read at startup, or the last save couldn't be reloaded), with its warnings;
   `subscribe config` follows it. A bar can show a broken config without a notification daemon.
