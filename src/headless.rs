@@ -1065,6 +1065,7 @@ fn prepare(state: &mut Pila, index: usize, lock_pending: bool) -> Prepared {
 /// Draw output `index` from `input` (shared by the outputs of a pass), with
 /// `cpu` already spent on it (`prepare`, the scene's share). Returns whether
 /// the output now shows the scene (for a pending lock: a locked frame).
+#[profiling::function]
 fn render_output(
     state: &mut Pila,
     index: usize,
@@ -1123,7 +1124,7 @@ fn render_output(
 
     // Named cursors are left out unless magnified, as nested (the host
     // would draw them).
-    let elements = render::frame_elements(
+    let mut elements = render::frame_elements(
         renderer,
         blur,
         cursor_theme,
@@ -1138,6 +1139,7 @@ fn render_output(
         let _ = tracker.damage_output(1, &elements);
         *suspect = None;
     }
+    crate::debug_damage::add(&output, output_geo.size, scale, &mut elements);
     // The texture keeps the last frame: age 1, or 0 to draw it whole. A
     // frame confirming a lock keeps nothing of the unlocked screen.
     let age = if o.drawn && !lock_pending { 1 } else { 0 };

@@ -52,6 +52,7 @@ pub(super) fn render_all(state: &mut Pila) {
 /// Draw one output, unless it has a frame in flight (then it's drawn at the
 /// next vblank) or nothing changed. `at_vblank`: called right after one, so
 /// the frame is due at the next (`frame_stats.rs`).
+#[profiling::function]
 pub(super) fn render_output(state: &mut Pila, id: OutputId, at_vblank: bool) {
     let Some(ready) = prepare(state, id) else {
         return;
@@ -265,6 +266,7 @@ enum Outcome {
     Queued { first: bool },
 }
 
+#[profiling::function]
 fn draw(
     state: &mut Pila,
     ready: Ready,
@@ -352,7 +354,7 @@ fn draw(
     // How long before its vblank a held frame was ready, if it is already.
     let mut spare = None;
 
-    let elements = render::frame_elements(
+    let mut elements = render::frame_elements(
         renderer,
         blur,
         cursor_theme,
@@ -362,6 +364,7 @@ fn draw(
         scale,
         pointer_here,
     );
+    crate::debug_damage::add(&output, output_geo.size, scale, &mut elements);
 
     let cursor_wl_surface = input.cursor_wl_surface();
     // Captures filled from this frame, and the time they took.

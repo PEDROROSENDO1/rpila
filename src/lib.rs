@@ -33,6 +33,7 @@ pub mod config_reload;
 pub mod copy_thread;
 pub mod cursor;
 pub mod cursor_hide;
+pub mod debug_damage;
 pub mod decoration;
 pub mod edid;
 pub mod ext_workspace;

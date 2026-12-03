@@ -63,6 +63,8 @@ Environment (overrides the config file):
                  Keymap when the config's [keyboard] leaves it empty
   RUST_LOG       Log filter (default: info); pila::frames=debug logs frame
                  times and missed refreshes per output
+  PILA_DEBUG_DAMAGE
+                 1: each frame tints red what it redraws, until the next
 
 The config file is reloaded when it changes (all but autostart).
 
@@ -175,6 +177,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if all_args.first().is_some_and(|arg| arg == "msg") {
         std::process::exit(ipc_client::run(&all_args[1..]));
     }
+    // Before any scope runs (`profiling` asks for a running client).
+    #[cfg(feature = "profile-with-tracy")]
+    tracy_client::Client::start();
     let mut startup_command = None;
     let mut check_config = false;
     let mut config_path = None;

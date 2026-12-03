@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::client::{Decorations, Window};
+use common::client::{damaged_pixel, Decorations, Window};
 use common::protocols::{LayerSpec, Placement, Surf};
 use common::*;
 use std::time::Duration;
@@ -1637,4 +1637,51 @@ fn a_rule_refusing_a_window_its_blur_refuses_its_popups_theirs() {
     set_blur_region(&mut pila, &client, popup, &[(0, 0, 200, 180)]);
     assert_eq!(pila.pixel(636.0, 400.0), CLEAR);
     assert_eq!(pila.state()["blur"]["entries"], 0);
+}
+
+/// `PILA_DEBUG_DAMAGE=1`: a frame tints red what it redraws, and only that.
+#[test]
+fn debug_damage_tints_what_a_frame_redraws() {
+    let mut pila = TestPila::start_with(Options {
+        env: vec![("PILA_DEBUG_DAMAGE".into(), "1".into())],
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(300, 200)
+        .color([0xff, 0, 0, 0xff])
+        .create();
+    pila.wait_focus("a");
+    client.roundtrip();
+    pila.settle();
+    let (x, y, ..) = pila.geometry("a");
+    let at = |px: i64, py: i64| ((x + px) as f64, (y + py) as f64);
+    let (cx, cy) = at(200, 150);
+    let px = pila.pixel(cx, cy);
+    assert!(
+        px[0] > 50 && px[2] < 200,
+        "the window just drawn is tinted: {px:?}"
+    );
+
+    // A new buffer with only its top-left corner damaged.
+    client.draw_damaged(window, &[(0, 0, 100, 100)], [0, 0, 0xff]);
+    client.roundtrip();
+    pila.settle();
+    let [r, g, b, _] = damaged_pixel(50, 50);
+    let tinted = |c: u8, tint: f64| (tint + f64::from(c) * 0.75).round() as i64;
+    let expected = [tinted(r, 63.75), tinted(g, 0.0), tinted(b, 0.0)];
+    let (dx, dy) = at(50, 50);
+    let px = pila.pixel(dx, dy);
+    for (got, want) in px.iter().zip(expected) {
+        assert!(
+            (i64::from(*got) - want).abs() <= 2,
+            "the damage is tinted: {px:?}, not {expected:?}"
+        );
+    }
+    assert_eq!(
+        pila.pixel(cx, cy),
+        [0, 0, 255, 255],
+        "the rest isn't any more"
+    );
 }

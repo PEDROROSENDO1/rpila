@@ -1175,6 +1175,8 @@ impl Pila {
     /// concerns that output now, the rest once per event-loop iteration
     /// however many outputs were drawn (`after_frames`).
     pub fn post_render(&mut self, output: &Output) {
+        // A frame for the profiler (`profile-with-tracy`): one per output drawn.
+        profiling::finish_frame!();
         self.update_surface_scales(output);
         layer_map_for_output(output).cleanup();
         self.signal_barriers_on(output);
@@ -1189,6 +1191,7 @@ impl Pila {
     /// screencopies if an output was drawn or one may have something new
     /// without (`capture_due`). Session saves and keyboard layout events every
     /// iteration.
+    #[profiling::function]
     pub fn after_frames(&mut self) {
         let started = std::time::Instant::now();
         let (housekeeping, captures) = self.after_frames_work();

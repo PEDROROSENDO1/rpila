@@ -295,6 +295,7 @@ fn reserve_uploads_when_settled(state: &Pila, resized_at: Rc<Cell<Option<Instant
 }
 
 /// Draw the frame; whether one was submitted.
+#[profiling::function]
 fn redraw(state: &mut Pila, output: &Output, damage_tracker: &mut OutputDamageTracker) -> bool {
     // A destroyed cursor surface falls back to the default arrow.
     if matches!(&state.cursor_status, CursorImageStatus::Surface(s) if !s.is_alive()) {
@@ -335,7 +336,7 @@ fn redraw(state: &mut Pila, output: &Output, damage_tracker: &mut OutputDamageTr
     let (damage, render_states) = match backend.bind() {
         Ok((renderer, mut framebuffer)) => {
             // Nested, the host draws named cursors unless they're magnified.
-            let elements = render::frame_elements(
+            let mut elements = render::frame_elements(
                 renderer,
                 blur,
                 cursor_theme,
@@ -345,6 +346,7 @@ fn redraw(state: &mut Pila, output: &Output, damage_tracker: &mut OutputDamageTr
                 scale,
                 true,
             );
+            crate::debug_damage::add(output, output_geo.size, scale, &mut elements);
             match damage_tracker.render_output(
                 renderer,
                 &mut framebuffer,

@@ -679,6 +679,7 @@ impl Pila {
     /// session's first), from `after_frames`: after a frame drawn, or with
     /// `capture_due`. `input` is the scene of this pass, built by the first
     /// capture that needs it (`after_frames` shares it with the screencopies).
+    #[profiling::function]
     pub fn process_captures(&mut self, input: &mut Option<crate::render::FrameInput>) {
         if !self.capture.sessions.iter().any(|s| s.pending) {
             return;

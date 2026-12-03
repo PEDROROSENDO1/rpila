@@ -110,6 +110,19 @@ process itself rather than the Pila subprocess, so it explores more slowly; give
 `Fuzz` workflow (`.github/workflows/fuzz.yml`) runs every target for a few minutes every week, or by
 hand with `gh workflow run fuzz.yml`, and saves any crash artifacts.
 
+## Profiling
+
+Frame times come from `RUST_LOG=pila::frames=debug` and `scripts/check` (see
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), "Frame statistics"). Two tools go further:
+
+- **Tracy:** `cargo build --release --features profile-with-tracy` builds Pila with profiling scopes,
+  its own and Smithay's, and GPU spans of its rendering; connect the
+  [Tracy](https://github.com/wolfpld/tracy) profiler (of the protocol version the `tracy-client-sys`
+  crate in `Cargo.lock` speaks) while it runs. Without the feature the scopes compile to nothing.
+- **Damage:** `PILA_DEBUG_DAMAGE=1` tints red what each frame redraws, until the next frame, on
+  every backend: what lights up while nothing moves, or lights up more than what moves, redraws
+  more than it should.
+
 ## Development environment
 
 Pila is developed inside a Docker dev container on Linux, running from within Pila (or another

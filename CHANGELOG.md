@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** `PILA_DEBUG_DAMAGE=1` tints red what each frame redraws, and the
+  `profile-with-tracy` build feature profiles Pila with Tracy (for developers).
 - **Added:** `block-out-from = "capture"` in a `[[window-rule]]` or `[[layer-rule]]` shows a
   window (its menus too) or a layer surface as a black box in every capture: screen shares,
   recordings, screenshots, the color picker. It shows on the screen as usual.

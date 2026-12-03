@@ -52,6 +52,10 @@ smithay-drm-extras = { version = "0.1", default-features = false }
 # Named cursors on bare metal (the nested host draws its own).
 xcursor = "0.3"
 tracing = "0.1"
+# Profiling scopes (`#[profiling::function]`), as Smithay's: nothing without
+# the `profile-with-tracy` feature.
+profiling = "1.0.13"
+tracy-client = { version = "0.18", optional = true }
 # An X client of Pila's own, asking Xwayland which clients are left before
 # stopping it (`xwayland.rs`, `[xwayland] idle-timeout`); the X11 test
 # clients (`tests/x11.rs`) use it too. Smithay's version, with the same
@@ -118,6 +122,17 @@ features = [
     "renderer_multi",
     # X11 apps (`xwayland.rs`)
     "xwayland",
+]
+
+[features]
+# Profiling with Tracy (CPU scopes, Pila's and Smithay's, and GPU spans):
+# `cargo build --release --features profile-with-tracy`, then connect the
+# Tracy profiler of the protocol version tracy-client's tracy-client-sys
+# speaks. Off by default: the scopes compile to nothing without it.
+profile-with-tracy = [
+    "profiling/profile-with-tracy",
+    "smithay/tracy_gpu_profiling",
+    "dep:tracy-client",
 ]
 
 # Integration tests (`tests/`): synthetic Wayland clients driving a headless

@@ -1906,6 +1906,7 @@ pub fn screen_elements(
 /// (`screen_elements`), then the scene (`output_elements`). What every
 /// backend draws, and what the headless redraw check compares.
 #[allow(clippy::too_many_arguments)]
+#[profiling::function]
 pub fn frame_elements(
     renderer: &mut GlesRenderer,
     blur: &mut BlurCache,
@@ -1985,6 +1986,7 @@ pub fn pointer_elements(
 /// The scene's elements on the output `output_name` at `output_geo`,
 /// relative to `origin` (the output's top-left, or a region's), with the
 /// blurred backdrops prepared for that output first.
+#[profiling::function]
 pub fn output_elements(
     renderer: &mut GlesRenderer,
     blur: &mut BlurCache,

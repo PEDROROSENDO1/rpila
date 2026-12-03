@@ -394,6 +394,10 @@ leaves them unset.
 .TP
 .B RUST_LOG
 Log verbosity filter (default: info; use debug for detailed diagnostics).
+.TP
+.B PILA_DEBUG_DAMAGE
+Set to 1 to tint red what each frame redraws (until the next frame), to find
+what redraws more than it should.
 .PP
 Programs launched by Pila receive
 .BR WAYLAND_DISPLAY ,

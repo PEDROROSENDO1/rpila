@@ -654,6 +654,14 @@ Key flows and invariants:
   (`latency_frames`, `latency_avg_ms`, `latency_max_ms`). `scripts/check` judges these
   lines and reports the idle redraws per output, the GPU time and latency per output and the
   loop's work.
+- **Profiling and the damage overlay** (`debug_damage.rs`, `profile-with-tracy`): the Cargo
+  feature `profile-with-tracy` turns `#[profiling::function]` scopes (scene, elements, each
+  backend's draw, `after_frames`, captures), Smithay's own and its GPU spans into Tracy zones,
+  `main` starting the client and `post_render` marking a frame per output drawn; without it they
+  compile to nothing. `PILA_DEBUG_DAMAGE=1` puts in front of each frame's elements, on every
+  backend, red tints over the damage those elements bring (`debug_damage::add`), measured by a
+  tracker of its own per output on the elements without the tints; it asks for no redraw, so a
+  tint stays until that output's next frame. Captures and the headless redraw check never see it.
 - **Pointer grabs** (`grabs/move_grab.rs`, `grabs/resize_grab.rs`, `grabs/button_grab.rs`): Mod+drag installs the
   move/resize grab *before* the press is
   forwarded, so the client never sees that click. Move/resize grabs show their own cursor

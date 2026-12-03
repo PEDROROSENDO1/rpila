@@ -243,6 +243,7 @@ impl Pila {
     /// Layer surfaces and mapped windows front to back, with what's needed to
     /// draw title bars. Collected up front so a backend can render without
     /// borrowing `self`.
+    #[profiling::function]
     pub fn scene(&self) -> Scene {
         if self.is_locked() {
             let lock_surfaces = self
