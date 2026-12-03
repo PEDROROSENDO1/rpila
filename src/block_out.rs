@@ -1,0 +1,196 @@
+//! `block-out-from = "capture"` (`[[window-rule]]`, `[[layer-rule]]`): what a
+//! rule blocks out shows on the screen as usual and is a black box in every
+//! capture: output, region and window captures (ext-image-copy-capture,
+//! wlr-screencopy), the portal's screen casts and screenshots, the color
+//! picker and the share picker's previews.
+//!
+//! The screen's scene is never marked. Captures draw from a scene of their
+//! own (`Pila::capture_input`) where blocked windows and layer surfaces carry
+//! the black boxes they're drawn as (`SceneWindow::blocked_out`,
+//! `SceneLayer::blocked_out`): a window's frame (title bar included) and each
+//! of its popups. What would show them otherwise goes from that scene: their
+//! closing or resizing ghosts, their tiles in the switcher, a workspace slide
+//! (drawn from the screen's textures; the capture shows where it ends). Each
+//! box is a `SolidColorBuffer` kept in the surface's user data
+//! (`BlackBoxes`), so a capture's damage tracker sees the same element from
+//! one frame to the next. A window captured alone is black all over
+//! (`capture::window_elements`), and on bare metal an output capture doesn't
+//! reuse the frame just shown while the screen shows something blocked out
+//! (`shows_any`).
+
+use std::cell::RefCell;
+
+use smithay::{
+    backend::renderer::{element::solid::SolidColorBuffer, gles::GlesRenderer},
+    desktop::{LayerSurface, PopupManager, Window},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, Rectangle, Scale},
+    wayland::seat::WaylandFocus,
+};
+
+use crate::{
+    render::{FrameInput, PilaRenderElement, Scene},
+    rules::BlockOutFrom,
+    Pila,
+};
+
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The black boxes a blocked surface was last drawn as in a scene, in its
+/// user data.
+#[derive(Default)]
+struct BlackBoxes(RefCell<Vec<SolidColorBuffer>>);
+
+/// The black box a blocked window is captured alone as, in its user data
+/// (apart from `BlackBoxes`: both may be drawn in the same iteration).
+#[derive(Default)]
+struct AloneBox(RefCell<SolidColorBuffer>);
+
+/// Whether a rule blocks `window` out of captures.
+pub fn window_blocked(window: &Window) -> bool {
+    crate::rules::with_window_props(window, |props| {
+        props.block_out_from == Some(BlockOutFrom::Capture)
+    })
+}
+
+/// Whether a rule blocks `layer` out of captures.
+pub fn layer_blocked(layer: &LayerSurface) -> bool {
+    crate::rules::layer_props(layer).block_out_from == Some(BlockOutFrom::Capture)
+}
+
+/// What `scene` shows of a capture: blocked windows and layer surfaces
+/// black, and what would show them otherwise left out.
+pub fn mark(scene: &mut Scene) {
+    let mut any = false;
+    for entry in &mut scene.windows {
+        if window_blocked(&entry.window) {
+            let mut boxes = vec![entry.frame_rect()];
+            if let Some(surface) = entry.window.wl_surface() {
+                let base = entry.render_location + entry.window.geometry().loc;
+                boxes.extend(popup_boxes(&surface, base));
+            }
+            entry.blocked_out = Some(boxes);
+            any = true;
+        }
+    }
+    for entry in scene.upper.iter_mut().chain(&mut scene.lower) {
+        if layer_blocked(&entry.layer) {
+            let geometry = entry.layer.geometry();
+            let mut boxes = vec![Rectangle::new(entry.location + geometry.loc, geometry.size)];
+            boxes.extend(popup_boxes(entry.layer.wl_surface(), entry.location));
+            entry.blocked_out = Some(boxes);
+            any = true;
+        }
+    }
+    scene.ghosts.retain(|ghost| !ghost.blocked_out);
+    scene.layer_ghosts.retain(|ghost| !ghost.blocked_out);
+    if let Some(switcher) = &mut scene.switcher {
+        switcher.tiles.retain(|tile| !window_blocked(&tile.window));
+    }
+    if let Some(overview) = &mut scene.overview {
+        for thumb in &mut overview.thumbs {
+            thumb.windows.retain(|entry| !window_blocked(&entry.window));
+            thumb.layers.retain(|entry| !layer_blocked(&entry.layer));
+        }
+    }
+    if any && scene.slide.is_some() {
+        scene.slide = None;
+        for entry in &mut scene.windows {
+            entry.slid = None;
+        }
+    }
+}
+
+/// Where `root`'s popups are, global, its own geometry's origin at `base`.
+fn popup_boxes(root: &WlSurface, base: Point<i32, Logical>) -> Vec<Rectangle<i32, Logical>> {
+    PopupManager::popups_for_surface(root)
+        .map(|(popup, offset)| Rectangle::new(base + offset, popup.geometry().size))
+        .collect()
+}
+
+/// The black boxes `rects` (global) of the surface whose user data is
+/// `data`, relative to `output_location`.
+pub(crate) fn elements(
+    renderer: &mut GlesRenderer,
+    data: &smithay::utils::user_data::UserDataMap,
+    rects: &[Rectangle<i32, Logical>],
+    output_location: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<PilaRenderElement> {
+    let boxes = data.get_or_insert(BlackBoxes::default);
+    let mut buffers = boxes.0.borrow_mut();
+    buffers.resize_with(rects.len(), Default::default);
+    rects
+        .iter()
+        .zip(buffers.iter_mut())
+        .map(|(rect, buffer)| {
+            buffer.update(rect.size, BLACK);
+            crate::render::solid_element(
+                renderer,
+                buffer,
+                rect.loc - output_location,
+                None,
+                1.0,
+                scale,
+            )
+        })
+        .collect()
+}
+
+/// Whether `scene` (the screen's) shows something blocked out of captures
+/// anywhere: then a capture can't be a frame shown on the screen. Anywhere,
+/// not per output: rare enough not to be worth placing popups and ghosts.
+pub fn shows_any(scene: &Scene) -> bool {
+    scene
+        .windows
+        .iter()
+        .any(|entry| window_blocked(&entry.window))
+        || scene
+            .upper
+            .iter()
+            .chain(&scene.lower)
+            .any(|entry| layer_blocked(&entry.layer))
+        || scene
+            .ghosts
+            .iter()
+            .chain(&scene.layer_ghosts)
+            .any(|ghost| ghost.blocked_out)
+        || scene.switcher.as_ref().is_some_and(|switcher| {
+            switcher
+                .tiles
+                .iter()
+                .any(|tile| window_blocked(&tile.window))
+        })
+        || scene.overview.as_ref().is_some_and(|overview| {
+            overview.thumbs.iter().any(|thumb| {
+                thumb
+                    .windows
+                    .iter()
+                    .any(|entry| window_blocked(&entry.window))
+                    || thumb.layers.iter().any(|entry| layer_blocked(&entry.layer))
+            })
+        })
+}
+
+/// `window`, blocked out, captured alone: black over its geometry, the
+/// buffer's origin at its top-left.
+pub(crate) fn alone_element(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    scale: Scale<f64>,
+) -> PilaRenderElement {
+    let alone = window.user_data().get_or_insert(AloneBox::default);
+    let mut buffer = alone.0.borrow_mut();
+    buffer.update(window.geometry().size, BLACK);
+    crate::render::solid_element(renderer, &buffer, Point::default(), None, 1.0, scale)
+}
+
+impl Pila {
+    /// The scene and cursor for a capture: `frame_input` with what rules
+    /// block out of captures marked (`mark`).
+    pub fn capture_input(&self) -> FrameInput {
+        let mut input = self.frame_input();
+        mark(&mut input.scene);
+        input
+    }
+}

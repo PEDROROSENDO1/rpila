@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Added:** `block-out-from = "capture"` in a `[[window-rule]]` or `[[layer-rule]]` shows a
+  window (its menus too) or a layer surface as a black box in every capture: screen shares,
+  recordings, screenshots, the color picker. It shows on the screen as usual.
 - **Fixed:** a monitor left in HDR by another session (a game in gamescope, another desktop) no
   longer looks washed out: Pila resets its HDR metadata and colorspace.
 - **Added:** a built-in panel mounted sideways or upside down (handhelds, tablets) is turned

@@ -1198,7 +1198,8 @@ Key flows and invariants:
   through `rules::with_window_props` (no copy); a reload also re-fits filled windows
   (a bar shown or hidden moves them). Layer properties: `animations` and
   `blur` (`blur_rects`: `true` the whole surface, `false` none, unset the client's
-  region). Each applied rule logs on `pila::rules` for `scripts/check`.
+  region). Both kinds: `block-out-from = "capture"` (see "Blocked out of captures").
+  Each applied rule logs on `pila::rules` for `scripts/check`.
 - **System bell** (`bell.rs`, xdg-system-bell): visual only. The ringing window (its root
   window for a subsurface or popup; the focused window when the client names none) gets a
   short `BellFlash` in its user data, which `scene()` turns into a solid element drawn just
@@ -1255,6 +1256,19 @@ Key flows and invariants:
   that may bring nothing), at most once per refresh; `copy_with_damage` queues in `Pila::capture.screencopies` gated by per-manager
   `Captures::screencopy_trackers` (dropped on copy failure like `Session::start_over`). Mode/scale
   changes or removed outputs fail pending frames immediately (`fail_screencopies_of`).
+- **Blocked out of captures** (`block_out.rs`, rules' `block-out-from = "capture"`): the
+  screen's scene is never marked. Every capture (ext-image-copy-capture, screencopy, screen
+  casts, screenshots, the color picker, the share picker's previews) draws from
+  `Pila::capture_input`, `frame_input` with `block_out::mark` applied: a blocked window or
+  layer surface carries the black boxes it's drawn as (`SceneWindow::blocked_out`,
+  `SceneLayer::blocked_out`: its frame, title bar included, and each popup's geometry), and
+  what would show it otherwise leaves that scene: its ghosts (`SceneGhost::blocked_out`),
+  switcher tiles, overview thumbnails and, with any blocked window, the workspace slide (drawn
+  from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
+  data, so a capture's damage tracker sees the same elements frame to frame. A window
+  captured alone is one black box (`capture::window_elements`, `block_out::alone_element`).
+  On bare metal, output captures aren't filled from the frame just composited while the
+  screen's scene shows anything blocked out (`block_out::shows_any`).
 - **Portal screen sharing** (`portal.rs`, `screencast.rs`, `share_picker.rs`): Pila implements
   `org.freedesktop.impl.portal.desktop.pila` on the session bus (`Pila::start_portal` when
   `Backend::serves_portal`: bare metal, or headless with a test bus; nested defers to the host).

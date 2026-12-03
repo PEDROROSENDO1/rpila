@@ -146,7 +146,7 @@ impl Pila {
         let scale = output_scale(&output);
         // The pixel under the pointer, its top-left the texture's.
         let origin = location.to_i32_floor();
-        let input = self.frame_input();
+        let input = self.capture_input();
         let clear = render::clear_color(&input.scene);
         let Pila {
             backend,

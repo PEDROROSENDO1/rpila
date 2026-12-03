@@ -1026,6 +1026,7 @@ impl Pila {
                             blur: Vec::new(),
                             popup_blur: Vec::new(),
                             effect: None,
+                            blocked_out: None,
                         })
                         .collect(),
                 })

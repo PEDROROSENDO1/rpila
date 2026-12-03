@@ -533,6 +533,11 @@ tray = true
 # open-on-output = "eDP-1"
 # open-focused = false
 #
+# [[window-rule]]
+# app-id = "org.keepassxc.KeePassXC"
+# block-out-from = "capture"       # black in screen shares, screenshots and recordings
+#                                  #   (menus too), shown as usual on the screen
+#
 # # Find layer namespaces with `RUST_LOG=pila=debug` or `scripts/layer-namespaces`.
 #
 # [[layer-rule]]
@@ -542,6 +547,10 @@ tray = true
 # [[layer-rule]]
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
+#
+# [[layer-rule]]
+# namespace = "notifications"
+# block-out-from = "capture"       # keep notifications out of screen shares
 #
 # # Direct screen-capture permission rules (used when `[permissions] enforce = true`).
 # # Matches a client's executable path with `*` wildcards; rules apply in order,

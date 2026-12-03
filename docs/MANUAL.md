@@ -1235,10 +1235,25 @@ Rules customize individual windows or layer surfaces. A `[[window-rule]]` matche
 `title`, or `tag` (supporting `*` wildcards) and can override: `animations`, `open-on-workspace`,
 `open-on-output`, `open-focused`, `size`, `position`, `open-maximized`, `open-fullscreen`,
 `always-on-top`, `all-workspaces`, `title-bar`, `corner-radius`, `opacity`, `blur`, `popup-blur`,
-`popup-corner-radius`, and `shadow`. Rules re-evaluate whenever a window's title or app ID changes
+`popup-corner-radius`, `shadow`, and `block-out-from`. Rules re-evaluate whenever a window's title or app ID changes
 (such as a browser switching tabs) and when the config is reloaded, except for open-time properties (`open-*`, `size`, `position`,
 `always-on-top`, `all-workspaces`). A `[[layer-rule]]` matches bars, launchers, and notifications
-by `namespace` and controls `animations` and `blur`.
+by `namespace` and controls `animations`, `blur`, and `block-out-from`.
+
+`block-out-from = "capture"` keeps a window (its menus too) or a layer surface out of every
+capture: screen shares, recordings, screenshots, the color picker and the share picker's previews
+show a black box where it is, and a capture of that window alone is black. It shows on the screen
+as usual. Use it for a password manager, or for notifications during a screen share:
+
+```toml
+[[window-rule]]
+app-id = "org.keepassxc.KeePassXC"
+block-out-from = "capture"
+
+[[layer-rule]]
+namespace = "notifications"
+block-out-from = "capture"
+```
 
 `title-bar = false` hides Pila's title bar; `title-bar = true` puts it on a window that draws its
 own decorations, for an app whose window can't be resized or maximized with the mouse otherwise

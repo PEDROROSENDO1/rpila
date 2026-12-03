@@ -310,6 +310,9 @@ pub struct SceneLayer {
     pub popup_blur: Vec<PopupBlur>,
     /// While it appears: drawn through a texture (`animation.rs`).
     pub effect: Option<WindowEffect>,
+    /// In a capture's scene, blocked out by a rule: drawn as these black
+    /// boxes, global (`block_out.rs`).
+    pub blocked_out: Option<Vec<Rectangle<i32, Logical>>>,
 }
 
 impl SceneLayer {
@@ -355,6 +358,9 @@ pub struct SceneWindow {
     /// Fullscreen, and its frames may tear: its app asks (`tearing.rs`) and
     /// the config allows it.
     pub tearing: bool,
+    /// In a capture's scene, blocked out by a rule: drawn as these black
+    /// boxes, global (`block_out.rs`).
+    pub blocked_out: Option<Vec<Rectangle<i32, Logical>>>,
 }
 
 impl SceneWindow {
@@ -392,7 +398,7 @@ impl SceneWindow {
     }
 
     /// Its geometry plus title bar: what animations scale about.
-    fn frame_rect(&self) -> Rectangle<i32, Logical> {
+    pub(crate) fn frame_rect(&self) -> Rectangle<i32, Logical> {
         let geo = Rectangle::new(
             self.render_location + self.window.geometry().loc,
             self.window.geometry().size,
@@ -674,6 +680,16 @@ fn layer_elements(
 ) -> Vec<PilaRenderElement> {
     let mut elements = Vec::new();
     for entry in layers.iter().filter(|entry| layer_shows(entry, visible)) {
+        if let Some(boxes) = &entry.blocked_out {
+            elements.extend(crate::block_out::elements(
+                renderer,
+                entry.layer.user_data(),
+                boxes,
+                output_location,
+                scale,
+            ));
+            continue;
+        }
         let mut plain = |renderer: &mut GlesRenderer, origin: Point<i32, Logical>, scale| {
             let backdrop = match &mut backdrop {
                 Some(backdrop) if !entry.popup_blur.is_empty() => Some(&mut **backdrop as _),
@@ -804,6 +820,16 @@ fn window_elements(
             None => entry.slid.is_some() || entry.bounds.overlaps(area),
         };
         if !visible.is_none_or(shows) {
+            continue;
+        }
+        if let Some(boxes) = &entry.blocked_out {
+            elements.extend(crate::block_out::elements(
+                renderer,
+                entry.window.user_data(),
+                boxes,
+                output_location,
+                scale,
+            ));
             continue;
         }
         match &entry.effect {

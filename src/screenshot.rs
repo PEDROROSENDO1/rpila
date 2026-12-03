@@ -70,7 +70,7 @@ impl Pila {
         if size.w <= 0 || size.h <= 0 {
             return reply.send(Err(Refused::Cancelled));
         }
-        let input = self.frame_input();
+        let input = self.capture_input();
         let outputs: Vec<(String, Rectangle<i32, Logical>)> = self
             .space
             .outputs()

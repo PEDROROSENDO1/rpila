@@ -1198,6 +1198,89 @@ fn capture_frames_are_one_per_refresh() {
     let _ = pila;
 }
 
+// --- Blocked out of captures ---------------------------------------------------
+
+const SECRET_RULE: &str = "[[window-rule]]\napp-id = \"secret\"\nblock-out-from = \"capture\"\n";
+
+/// A window a rule blocks out of captures shows on the screen, and is a
+/// black box, title bar included, in an output's capture and a screencopy.
+#[test]
+fn a_window_blocked_out_from_captures_is_black_in_them() {
+    let mut pila = TestPila::with_config(SECRET_RULE);
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    let (x, y, ..) = rect(&pila.window("secret")["geometry"]);
+    let (cx, cy) = ((x + 200) as i32, (y + 150) as i32);
+    pila.settle();
+    assert_eq!(pila.pixel(cx as f64, cy as f64), [255, 0, 0, 255]);
+
+    let source = output_source(&client, "HEADLESS-1");
+    let (session, size) = session(&client, &source, "session");
+    let (_frame, file) = capture(&client, &session, size, "frame");
+    client.wait_logged("frame", "Ready");
+    assert_eq!(read_pixel(&file, 1280, cx, cy), [0, 0, 0]);
+    // Its title bar too; the screen around it as it is.
+    assert_eq!(read_pixel(&file, 1280, cx, y as i32 - 10), [0, 0, 0]);
+    assert_eq!(read_pixel(&file, 1280, 5, 795), BACKGROUND);
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let frame = manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, "copy".into());
+    client.flush();
+    client.wait_logged("copy", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("copy", "Ready");
+    assert_eq!(read_pixel(&file, 1280, cx, cy), [0, 0, 0]);
+}
+
+/// Captured on its own, a blocked window is all black.
+#[test]
+fn a_window_blocked_out_from_captures_is_black_captured_alone() {
+    let mut pila = TestPila::with_config(SECRET_RULE);
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_window("secret");
+    pila.settle();
+    let source = window_source(&client, "secret");
+    let (session, size) = session(&client, &source, "session");
+    assert_eq!(size, (400, 300));
+    let (_frame, file) = capture(&client, &session, size, "frame");
+    client.wait_logged("frame", "Ready");
+    for (px, py) in [(1, 1), (200, 150), (398, 298)] {
+        assert_eq!(read_pixel(&file, 400, px, py), [0, 0, 0], "at {px},{py}");
+    }
+}
+
+/// A layer surface a rule blocks out is a black box in captures.
+#[test]
+fn a_layer_surface_blocked_out_from_captures_is_black_in_them() {
+    let mut pila = TestPila::with_config(
+        "[[layer-rule]]\nnamespace = \"secret\"\nblock-out-from = \"capture\"\n",
+    );
+    let client = pila.client();
+    let (surface, _) = client.layer_surface(
+        "secret",
+        &LayerSpec {
+            layer: Layer::Top,
+            size: (200, 200),
+            ..LayerSpec::default()
+        },
+        RED,
+    );
+    client.wait_surface_configured(surface);
+    pila.settle();
+    // Centered: 540,300 to 740,500.
+    assert_eq!(pila.pixel(640.0, 400.0), [255, 0, 0, 255]);
+    let source = output_source(&client, "HEADLESS-1");
+    let (session, size) = session(&client, &source, "session");
+    let (_frame, file) = capture(&client, &session, size, "frame");
+    client.wait_logged("frame", "Ready");
+    assert_eq!(read_pixel(&file, 1280, 640, 400), [0, 0, 0]);
+    assert_eq!(read_pixel(&file, 1280, 5, 795), BACKGROUND);
+}
+
 // --- Capture indicator -------------------------------------------------------
 
 const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];

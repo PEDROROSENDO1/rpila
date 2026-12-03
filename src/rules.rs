@@ -85,6 +85,15 @@ pub struct WindowRuleFile {
     shadow: Option<bool>,
     always_on_top: Option<bool>,
     all_workspaces: Option<bool>,
+    block_out_from: Option<BlockOutFrom>,
+}
+
+/// What a window or layer surface is drawn as a black box in
+/// (`block-out-from`): screen captures of every kind (`Pila::capture_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockOutFrom {
+    Capture,
 }
 
 /// The range of `opacity`: never fully transparent.
@@ -152,6 +161,8 @@ pub struct WindowProps {
     /// When it opens: above the others, or on all workspaces (`stacking.rs`).
     pub always_on_top: Option<bool>,
     pub all_workspaces: Option<bool>,
+    /// Black in captures, as it and its popups are.
+    pub block_out_from: Option<BlockOutFrom>,
 }
 
 impl WindowProps {
@@ -173,6 +184,7 @@ impl WindowProps {
         self.shadow = other.shadow.or(self.shadow);
         self.always_on_top = other.always_on_top.or(self.always_on_top);
         self.all_workspaces = other.all_workspaces.or(self.all_workspaces);
+        self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 
     /// Whether `kind` plays for this window.
@@ -197,12 +209,15 @@ pub struct LayerProps {
     /// `true`: blur behind all of it; `false`: never; unset: where the
     /// client asks (ext-background-effect).
     pub blur: Option<bool>,
+    /// Black in captures.
+    pub block_out_from: Option<BlockOutFrom>,
 }
 
 impl LayerProps {
     fn merge(&mut self, other: &LayerProps) {
         self.animations = other.animations.or(self.animations);
         self.blur = other.blur.or(self.blur);
+        self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 }
 
@@ -217,11 +232,12 @@ pub struct WindowRule {
 
 /// A `[[layer-rule]]` (nothing in it to validate).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LayerRule {
     namespace: Option<String>,
     animations: Option<bool>,
     blur: Option<bool>,
+    block_out_from: Option<BlockOutFrom>,
 }
 
 impl WindowRuleFile {
@@ -305,6 +321,7 @@ impl WindowRuleFile {
                 shadow: self.shadow,
                 always_on_top: self.always_on_top,
                 all_workspaces: self.all_workspaces,
+                block_out_from: self.block_out_from,
             },
         })
     }
@@ -329,6 +346,7 @@ pub fn resolve_layer(rules: &[LayerRule], namespace: &str) -> LayerProps {
             props.merge(&LayerProps {
                 animations: rule.animations,
                 blur: rule.blur,
+                block_out_from: rule.block_out_from,
             });
         }
     }
@@ -680,11 +698,13 @@ mod tests {
                 namespace: Some("shell-*".into()),
                 animations: Some(false),
                 blur: None,
+                block_out_from: None,
             },
             LayerRule {
                 namespace: Some("shell-bar-*".into()),
                 animations: None,
                 blur: Some(true),
+                block_out_from: None,
             },
         ];
         let bar = resolve_layer(&rules, "shell-bar-main");

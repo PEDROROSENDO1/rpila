@@ -288,6 +288,7 @@ impl Pila {
                     effect: self.layer_effect(&layer, location, now),
                     layer,
                     location,
+                    blocked_out: None,
                 })
                 .collect()
         };
@@ -495,6 +496,7 @@ impl Pila {
                 && window
                     .wl_surface()
                     .is_some_and(|surface| crate::tearing::wants_async(&surface)),
+            blocked_out: None,
         }
     }
 }

@@ -21,6 +21,7 @@ pub mod animation;
 pub mod app_shortcuts;
 pub mod backend;
 pub mod bell;
+pub mod block_out;
 pub mod blur;
 pub mod capture;
 pub mod capture_indicator;

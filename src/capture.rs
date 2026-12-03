@@ -351,12 +351,16 @@ impl Captures {
 
 /// A capture session (`Captures::sessions`).
 /// A window's elements for a capture of it alone: the buffer's origin at
-/// the top-left of its geometry.
+/// the top-left of its geometry. Black if a rule blocks it out of captures
+/// (`block_out.rs`).
 pub(crate) fn window_elements(
     renderer: &mut GlesRenderer,
     window: &Window,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
+    if crate::block_out::window_blocked(window) {
+        return vec![crate::block_out::alone_element(renderer, window, scale)];
+    }
     let loc: Point<i32, Physical> =
         (Point::default() - window.geometry().loc).to_physical_precise_round(scale);
     AsRenderElements::<GlesRenderer>::render_elements(window, renderer, loc, scale, 1.0)
@@ -733,7 +737,7 @@ impl Pila {
 
         // Everything taken from `self` before borrowing the renderer.
         self.capture.building = Some(Instant::now());
-        let input = &*input.get_or_insert_with(|| self.frame_input());
+        let input = &*input.get_or_insert_with(|| self.capture_input());
         let scene = &input.scene;
         let (origin, window) = match &session.target {
             Target::Output(_) | Target::Region(..) => {

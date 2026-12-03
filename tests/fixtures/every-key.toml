@@ -269,6 +269,7 @@ all-workspaces = true
 [[window-rule]]
 title = "Video"
 open-fullscreen = true
+block-out-from = "capture"
 
 [[layer-rule]]
 namespace = "my-shell-*"
@@ -277,6 +278,7 @@ animations = false
 [[layer-rule]]
 namespace = "waybar"
 blur = true
+block-out-from = "capture"
 
 [[permission]]
 executable = "/usr/bin/grim"

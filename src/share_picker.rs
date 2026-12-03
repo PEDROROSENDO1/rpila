@@ -1231,7 +1231,7 @@ impl Pila {
                 Some((name.clone(), *rect, self.space.output_geometry(output)?))
             })
             .collect();
-        let input = &*input.get_or_insert_with(|| self.frame_input());
+        let input = &*input.get_or_insert_with(|| self.capture_input());
         let background = crate::render::clear_color(&input.scene);
         let Some(backend) = self.backend.as_mut() else {
             return;

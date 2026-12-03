@@ -288,6 +288,9 @@ fn draw(
         .unwrap_or(now_instant);
     let scene = &input.scene;
     let pointer_here = output_geo.to_f64().contains(input.pointer);
+    // What rules block out of captures is on the screen: they're drawn from
+    // a scene of their own (`block_out.rs`).
+    let blocks_out = crate::block_out::shows_any(scene);
     let scale = crate::scale::output_scale(&output);
 
     let direct_scanout = state.config.direct_scanout;
@@ -420,7 +423,7 @@ fn draw(
                         }
                         surface.refused_scanout = refused;
                     }
-                    if !result.is_empty {
+                    if !result.is_empty && !blocks_out {
                         // Captures of this output take the frame just
                         // composited, blitted, rather than drawing the scene
                         // again (`Captures::take_composited`). All of it:

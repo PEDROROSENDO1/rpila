@@ -809,7 +809,7 @@ impl Pila {
                 return;
             }
         };
-        let input = &*input.get_or_insert_with(|| self.frame_input());
+        let input = &*input.get_or_insert_with(|| self.capture_input());
         // The pointer shows over an output's stream, over a region's where
         // it's in it, and over a window's where it's over the window (and
         // the window on the screen).

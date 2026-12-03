@@ -263,7 +263,7 @@ impl Pila {
 
         // Everything taken from `self` before borrowing the renderer.
         self.capture.building = Some(Instant::now());
-        let input = &*input.get_or_insert_with(|| self.frame_input());
+        let input = &*input.get_or_insert_with(|| self.capture_input());
         let origin = geo.loc + region.loc;
         let scale = output_scale(&output);
         let clear = render::clear_color(&input.scene);

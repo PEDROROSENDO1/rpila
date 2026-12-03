@@ -200,6 +200,9 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct SceneGhost {
     pub snapshot: Snapshot,
+    /// Of a window or layer surface a rule blocks out of captures, which
+    /// leave it out (`block_out.rs`).
+    pub blocked_out: bool,
     pub before: usize,
     pub transform: Transform,
     /// Instead of `transform`'s scaling: where its frame goes.
@@ -734,6 +737,7 @@ impl Pila {
             };
             Some(SceneGhost {
                 snapshot: r.snapshot.clone(),
+                blocked_out: crate::block_out::window_blocked(&r.window),
                 before,
                 transform: Transform {
                     alpha: alpha as f32,
@@ -760,6 +764,7 @@ impl Pila {
                     .map_or(0, |i| i + 1);
                 SceneGhost {
                     snapshot: ghost.snapshot.clone(),
+                    blocked_out: crate::block_out::window_blocked(&ghost.window),
                     before,
                     transform: ghost.style.transform(ghost.visibility.value(now)),
                     frame: None,
@@ -1286,6 +1291,7 @@ impl Pila {
             .iter()
             .map(|ghost| SceneGhost {
                 snapshot: ghost.snapshot.clone(),
+                blocked_out: crate::block_out::layer_blocked(&ghost.layer),
                 before: 0,
                 transform: Style::Layer.transform(ghost.visibility.value(now)),
                 frame: None,
