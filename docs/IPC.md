@@ -69,8 +69,7 @@ that leave more than 1 MiB of unread responses buffered are disconnected.
 
 Query responses include a `protocol` integer (currently `2`). New requests and fields may be added
 at any time, so clients should ignore unknown fields. Removing a request or a field, or changing its
-meaning, will increment `protocol`; before Pila 1.0 that may happen (each in `CHANGELOG.md`, with
-how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-permission`. Available actions match those documented in `config.example.toml`.
+meaning, will increment `protocol` (each in `CHANGELOG.md`, with how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-permission`. Available actions match those documented in `config.example.toml`.
 
 ## Requests
 

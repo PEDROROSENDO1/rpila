@@ -1,8 +1,9 @@
-//! What users and other programs rely on keeps working: a config with every
-//! key Pila takes (`tests/fixtures/every-key.toml`), every action's name and
-//! every field of `pila msg --json`'s answers and events (`docs/IPC.md`,
-//! "What's guaranteed"). Adding is free; these fail when something is taken
-//! away or renamed.
+//! What users and other programs rely on breaks only on purpose: a config
+//! with every key Pila takes (`tests/fixtures/every-key.toml`), every
+//! action's name and every field of `pila msg --json`'s answers and events
+//! (`docs/IPC.md`, "Stability guarantees"). These fail when something is
+//! taken away or renamed; a break meant (CONTRIBUTING.md, "Compatibility")
+//! takes its line out here.
 
 mod common;
 

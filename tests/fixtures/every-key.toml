@@ -1,9 +1,9 @@
 # Every key Pila's config takes, in every form it takes, as users may have written them.
 # tests/compat.rs checks that Pila still reads it, and that it names every key Pila knows.
 #
-# Add to it when Pila gets a key, a value form or an action; never take anything out or
-# change it: a line that stops working here is a user's config that stops working. Renaming
-# something keeps the old name working (see CONTRIBUTING.md, "Compatibility").
+# Add to it when Pila gets a key, a value form or an action. A line that stops working here
+# is a user's config that stops working: take one out only for a break meant, noted in
+# CHANGELOG.md (see CONTRIBUTING.md, "Compatibility").
 
 include = ["colors.toml"]  # not there: skipped
 mod = "super"

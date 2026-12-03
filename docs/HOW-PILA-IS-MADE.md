@@ -95,9 +95,9 @@ Some bugs have no obvious visual symptom, so the test suite checks them continuo
   outputs, always-on-top, monitors plugged and unplugged, the session locked and unlocked) and
   checks the invariants after every step. A failing sequence is shrunk to the shortest one that
   still fails. Its first hunts found four bugs that no hand-written test had covered.
-- **Backwards compatibility:** `tests/compat.rs` maintains a config file containing every key Pila
-  has ever accepted, catching any change that would break existing user configs or `pila msg`
-  scripts.
+- **Compatibility:** `tests/compat.rs` maintains a config file containing every key Pila accepts,
+  and the fields of `pila msg`'s answers, so a change that breaks user configs or scripts is made
+  on purpose, with a `CHANGELOG.md` note, never by accident.
 
 ### Performance
 

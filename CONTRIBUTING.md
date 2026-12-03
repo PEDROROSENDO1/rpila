@@ -61,17 +61,17 @@ marks (`i18n::tr`, `i18n::tr_with`, `i18n::tr_later` on a literal), written agai
 
 ## Compatibility
 
-Existing user configs and `pila msg` scripts must continue to work across upgrades:
+Config keys, actions and `pila msg` requests and fields can change when a better design calls for
+it, but never by accident:
 
-- **Adding** a config key, value form, action, or IPC field is always fine. Add new keys and
-  actions to `tests/fixtures/every-key.toml` (`tests/compat.rs` fails otherwise).
-- **Renaming** must keep the old name working via a serde `alias` or a secondary spelling in
-  `Action::parse`, and note the new name in `CHANGELOG.md`.
-- **Removing** a key or changing its behavior is a breaking change. Avoid it unless strictly necessary,
-  document it under its own heading in `CHANGELOG.md` with migration steps, and bump `protocol` for
-  IPC changes (`docs/IPC.md`, *Stability guarantees*).
-- `tests/fixtures/every-key.toml` and the field lists in `tests/compat.rs` are append-only:
-  removing a line there means breaking a real config or script.
+- **Adding** a config key, value form, action, or IPC field: add new keys and actions to
+  `tests/fixtures/every-key.toml` (`tests/compat.rs` fails otherwise).
+- **Renaming, removing or changing what one does** breaks configs and scripts that use it.
+  Document it under its own heading in `CHANGELOG.md` with how to adapt, and bump `protocol` for
+  IPC changes (`docs/IPC.md`, *Stability guarantees*). Keeping an old name working (a serde
+  `alias`, a second spelling in `Action::parse`) is optional.
+- `tests/fixtures/every-key.toml` and the field lists in `tests/compat.rs` hold what Pila takes
+  now: a break takes its line out in the same commit, so one that isn't meant fails there.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the internals: the `Pila` state struct,
 backends, render loop, and how protocols and features are wired up.
