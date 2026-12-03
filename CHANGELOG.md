@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.2 (2026-12-03)
+
 - **Fixed:** a drag started in kitty (a tab dragged out, for one) could make its window
   vanish: Pila answered a drag only at the pointer's next move, kitty took the silence for a
   drag the compositor ignored and cancelled it, and Pila closed its connection for ending a drag
