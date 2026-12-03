@@ -176,7 +176,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
   (see Commands). What each logged number means: the `frame-stats` skill.
 - **Rules:**
   - Nothing blocks the event loop: I/O, D-Bus and font loading go to threads or run in the
-    background, like `text.rs` and `export_environment`.
+    background, like `text.rs` and `export_environment`; but for the render where KMS can't
+    take its fence (`udev/draw.rs::wait_for_render`).
   - Work is proportional to damage; expensive paths (offscreen textures, blur, captures) run
     only while they're needed.
   - Frames are paced by vblank (udev) or the host's frame callbacks (nested), never by

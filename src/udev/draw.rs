@@ -1011,7 +1011,10 @@ where
 /// (`render_to_wait_for`), as Smithay's own output manager does: else the
 /// scanout may show it half drawn. A refresh period at most, so a GPU that
 /// stops answering doesn't hold the event loop longer; the frame is queued
-/// then, late anyway.
+/// then, late anyway. The one wait on the event loop the performance rules
+/// accept (CLAUDE.md): queueing from the fence's own event source would
+/// need a fence exported as a sync file, which some of these drivers don't
+/// give, and it's only there.
 fn wait_for_render(output: &Output, sync: &smithay::backend::renderer::sync::SyncPoint) {
     use smithay::backend::egl::fence::EGLFence;
     let Some(fence) = sync.get::<EGLFence>() else {
