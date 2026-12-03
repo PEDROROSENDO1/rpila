@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** on bare metal without in-fences in KMS (legacy KMS, NVIDIA drivers before 560.35.03), a
+  frame waits for its render to finish before it's shown, a refresh period at most, instead of
+  possibly being scanned out half drawn.
 - **Fixed:** a binding to `switch-layout`, `power-off-monitors` or `power-on-monitors` works on the
   lock screen, as `pila msg` already did: the layout a password is typed in can be switched there.
 - **Fixed:** a GTK app asking to move its window with the press of a drag it started no longer

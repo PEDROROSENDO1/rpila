@@ -438,7 +438,9 @@ Key flows and invariants:
   `render.rs` (backend-neutral, but on `GlesRenderer`: `PilaRenderElement` is concrete,
   since Pila's custom shaders need `GlesFrame`), and renders them: nested and headless
   through the damage tracker's `render_output` directly, bare metal through its `DrmOutput`
-  (`render_frame`, `queue_frame`). Smithay's `space::render_output` isn't used because it can't
+  (`render_frame`, `queue_frame`; where KMS can't wait for the render itself, no in-fences on
+  legacy KMS or older NVIDIA drivers, `udev/draw.rs::wait_for_render` waits for it first, a
+  refresh period at most). Smithay's `space::render_output` isn't used because it can't
   interleave title bars with windows. Afterwards `frame.rs` (backend-neutral) records each
   drawn surface's primary output from the render states, sends presentation-time feedback
   once the frame is submitted, and sends frame callbacks only to surfaces whose primary

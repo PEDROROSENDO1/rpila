@@ -368,6 +368,8 @@ fn draw(
     let mut direct = false;
     // What the GPU drew, to measure its time (`frame_stats.rs`).
     let mut gpu = None;
+    // The render to wait for before queueing, where KMS can't (`wait_for_render`).
+    let mut needs_sync = None;
     let clear = render::clear_color(scene);
     // A fullscreen game that asks for it gets its frames shown at once, torn
     // (`tearing.rs`): an asynchronous page flip, which Smithay makes only when
@@ -385,6 +387,7 @@ fn draw(
             match drm_output.render_frame(renderer, &elements, clear, flags, presentation) {
                 Ok(result) => {
                     direct = matches!(result.primary_element, PrimaryPlaneElement::Element(_));
+                    needs_sync = render_to_wait_for(&result);
                     match &result.primary_element {
                         PrimaryPlaneElement::Swapchain(element) => {
                             surface.swapchain_format = Some(element.buffer().format());
@@ -461,6 +464,7 @@ fn draw(
             drm_output
                 .render_frame(lent, &elements, clear, flags, presentation)
                 .map(|result| {
+                    needs_sync = render_to_wait_for(&result);
                     if let PrimaryPlaneElement::Swapchain(element) = &result.primary_element {
                         gpu = GpuFrame::new(&element.sync, now, clock.now().into());
                     }
@@ -502,6 +506,9 @@ fn draw(
             } else {
                 let feedback =
                     frame::presentation_feedback(scene, cursor_wl_surface, &output, &states);
+                if let Some(sync) = &needs_sync {
+                    wait_for_render(&output, sync);
+                }
                 let queue_started = std::time::Instant::now();
                 match drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
@@ -968,6 +975,53 @@ fn lock_shown(outputs: impl IntoIterator<Item = (bool, LockFrame)>) -> bool {
         .into_iter()
         .filter(|(on, _)| *on)
         .all(|(_, frame)| frame == LockFrame::Shown)
+}
+
+/// The render a frame's scanout must wait for when KMS can't be told to
+/// (`RenderFrameResult::needs_sync`: legacy KMS, NVIDIA drivers before
+/// 560.35.03, a fence that can't be exported as a sync file).
+fn render_to_wait_for<B: smithay::backend::allocator::Buffer, F, E>(
+    result: &smithay::backend::drm::compositor::RenderFrameResult<'_, B, F, E>,
+) -> Option<smithay::backend::renderer::sync::SyncPoint>
+where
+    F: smithay::backend::drm::Framebuffer,
+{
+    match &result.primary_element {
+        PrimaryPlaneElement::Swapchain(element) if result.needs_sync() => {
+            Some(element.sync.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Wait for a frame's render before queueing it where KMS can't
+/// (`render_to_wait_for`), as Smithay's own output manager does: else the
+/// scanout may show it half drawn. A refresh period at most, so a GPU that
+/// stops answering doesn't hold the event loop longer; the frame is queued
+/// then, late anyway.
+fn wait_for_render(output: &Output, sync: &smithay::backend::renderer::sync::SyncPoint) {
+    use smithay::backend::egl::fence::EGLFence;
+    let Some(fence) = sync.get::<EGLFence>() else {
+        return;
+    };
+    let bound = crate::frame_stats::refresh_period(output);
+    let started = std::time::Instant::now();
+    let done = fence.client_wait(Some(bound), false).unwrap_or(false);
+    let waited = started.elapsed();
+    if done {
+        tracing::trace!(
+            target: "pila::frames",
+            output = output.name(),
+            wait_ms = waited.as_secs_f64() * 1000.0,
+            "waited for the render to queue it"
+        );
+    } else {
+        warn!(
+            output = output.name(),
+            wait_ms = waited.as_secs_f64() * 1000.0,
+            "the render isn't done after a refresh period: queued anyway"
+        );
+    }
 }
 
 #[cfg(test)]
