@@ -1320,9 +1320,112 @@ fn a_blocked_window_in_the_overview_is_black_where_it_shows() {
 
 /// A blur over a blocked window is blurred once for the screen and once for
 /// captures, not again each time one draws after the other: what's behind
-/// it differs (the window, its black box).
+/// it differs (the window, its black box). So too with the switcher or the
+/// overview open, which draw it again (its tile, its thumbnail).
 #[test]
 fn a_blur_over_a_blocked_window_isnt_blurred_again_by_each_capture() {
+    for open in [None, Some("Super+Tab"), Some("Super+w")] {
+        assert_eq!(
+            blur_passes_per_capture(open),
+            0,
+            "blur passes while only a window far away changed, with {open:?}"
+        );
+    }
+}
+
+/// A blur over a blocked window's ghost, as it closes, is the captures' own
+/// too: kept apart from the screen's, the two of them kept.
+#[test]
+fn a_blur_over_a_blocked_windows_ghost_is_the_captures_own() {
+    let mut pila = TestPila::with_config(&format!(
+        "{SECRET_RULE}position = [500, 300]\n\
+         [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
+         size = [200, 200]\nposition = [540, 300]\nalways-on-top = true\n\
+         [animations]\nenabled = true\nspeed = 4.0\nwindow-close = 1000\n"
+    ));
+    let client = pila.client();
+    client.window("glass").color([0, 0, 0, 0]).create();
+    pila.wait_focus("glass");
+    pila.settle();
+    let entries = |pila: &mut TestPila| pila.state()["blur"]["entries"].as_u64().unwrap();
+    capture_output_pixels(&client, "nothing blocked");
+    assert_eq!(entries(&mut pila), 1, "the screen's, nothing blocked");
+    let secret = client.window("secret").size(300, 200).color(RED).create();
+    pila.wait_focus("secret");
+    pila.settle();
+    capture_output_pixels(&client, "it");
+    assert_eq!(entries(&mut pila), 2, "the screen's and the captures'");
+    client.destroy(secret);
+    pila.wait("it closing", |s| s["animations"]["ghosts"] == 1);
+    capture_output_pixels(&client, "its ghost");
+    assert_eq!(entries(&mut pila), 2, "the captures' kept for its ghost");
+    assert_eq!(pila.state()["animations"]["ghosts"], 1, "over too soon");
+}
+
+/// So too in the overview when the blocked window is on another workspace,
+/// in its thumbnail alone: a panel's blur over the workspace strip is the
+/// captures' own, kept while the screen draws again (the pointer moving).
+#[test]
+fn a_blur_over_a_blocked_windows_thumbnail_isnt_blurred_again_by_each_capture() {
+    let mut pila = TestPila::with_config(&format!(
+        "workspaces = 2\n{SECRET_RULE}position = [0, 0]\n\
+         [[layer-rule]]\nnamespace = \"glass\"\nblur = true\n"
+    ));
+    let client = pila.client();
+    pila.combo("Super+2");
+    let secret = client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    pila.combo("Super+1");
+    pila.wait("back on the first", |s| s["focused"].is_null());
+    let (glass, _) = client.layer_surface(
+        "glass",
+        &LayerSpec {
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            size: (0, 300),
+            ..LayerSpec::default()
+        },
+        [0, 0, 0, 0],
+    );
+    client.wait_surface_configured(glass);
+    pila.combo("Super+w");
+    pila.wait("the overview", |s| s["overview"]["open"] == true);
+    pila.move_to(600.0, 600.0);
+    pila.settle();
+
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let copy = |name: &str| {
+        let frame =
+            manager.capture_output(0, &client.output("HEADLESS-1"), &client.qh, name.into());
+        client.flush();
+        client.wait_logged(name, "BufferDone");
+        let (buffer, _file) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+        frame.copy(&buffer);
+        client.flush();
+        client.wait_logged(name, "Ready");
+    };
+    copy("first");
+    pila.move_to(610.0, 600.0);
+    pila.settle();
+    copy("second");
+    let before = pila.settle()["blur"]["blurred"].as_u64().unwrap();
+    for i in 0..5 {
+        pila.move_to(600.0 + f64::from(i % 2) * 10.0, 600.0);
+        pila.settle();
+        copy(&format!("copy{i}"));
+    }
+    let blurred = pila.settle()["blur"]["blurred"].as_u64().unwrap() - before;
+    assert_eq!(blurred, 0, "blur passes while only the pointer moved");
+    // The glass does blur the strip: its thumbnail changing is blurred.
+    client.draw(secret, None);
+    client.roundtrip();
+    let after = pila.settle()["blur"]["blurred"].as_u64().unwrap();
+    assert!(after > before, "no blur of the strip at all");
+}
+
+/// The blur passes, with `open` pressed (and held: the switcher stays), of
+/// a few captures each after a window far from the blur changed.
+fn blur_passes_per_capture(open: Option<&str>) -> u64 {
     let mut pila = TestPila::with_config(&format!(
         "{SECRET_RULE}position = [500, 300]\n\
          [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
@@ -1336,6 +1439,19 @@ fn a_blur_over_a_blocked_window_isnt_blurred_again_by_each_capture() {
     pila.wait_focus("glass");
     let far = client.window("far").size(100, 100).create();
     pila.wait_focus("far");
+    pila.settle();
+    match open {
+        Some("Super+Tab") => {
+            pila.key_press("Super");
+            pila.key("Tab");
+            pila.wait("the switcher", |s| s["switcher_view"]["shown"] == true);
+        }
+        Some(keys) => {
+            pila.combo(keys);
+            pila.wait("the overview", |s| s["overview"]["open"] == true);
+        }
+        None => {}
+    }
     pila.settle();
 
     let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
@@ -1361,11 +1477,7 @@ fn a_blur_over_a_blocked_window_isnt_blurred_again_by_each_capture() {
         pila.settle();
         copy(&format!("copy{i}"));
     }
-    let blurred = pila.settle()["blur"]["blurred"].as_u64().unwrap() - before;
-    assert_eq!(
-        blurred, 0,
-        "blur passes while only a window far away changed"
-    );
+    pila.settle()["blur"]["blurred"].as_u64().unwrap() - before
 }
 
 /// The overview's workspace thumbnails drawn for a capture with a blocked
@@ -1456,7 +1568,7 @@ fn a_layer_surface_blocked_out_from_captures_is_black_in_them() {
 
 /// A drag's icon from an app whose window is blocked out of captures (a
 /// thumbnail of what's dragged, often) shows under the pointer on the
-/// screen, and isn't in a capture.
+/// screen, and isn't in a capture; another app's is.
 #[test]
 fn a_drag_icon_of_a_blocked_app_is_not_in_captures() {
     use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
@@ -1495,6 +1607,36 @@ fn a_drag_icon_of_a_blocked_app_is_not_in_captures() {
     assert_eq!(pixel_at(&pixels, 820, 620), BACKGROUND, "in a capture");
     pila.release("left");
     client.wait_logged("drag", "Cancelled");
+
+    // Another app, with no window blocked: its drag's icon is captured.
+    let other = pila.client();
+    let window = other.window("plain").size(300, 200).create();
+    pila.wait_focus("plain");
+    let (x, y, ..) = rect(&pila.window("plain")["geometry"]);
+    pila.move_to(x as f64 + 50.0, y as f64 + 50.0);
+    pila.press("left");
+    other.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+    });
+    let source = other.data_source("drag", "dragged text");
+    source.set_actions(DndAction::Copy);
+    let manager: WlDataDeviceManager = other.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&other.seat(), &other.qh, "src".into());
+    let icon = other.painted_surface(ICON, (40, 40));
+    let serial = other.last_serial();
+    device.start_drag(Some(&source), &other.surface(window), Some(&icon), serial);
+    other.flush();
+    other.roundtrip();
+    pila.move_to(800.0, 600.0);
+    other.roundtrip();
+    pila.settle();
+    assert_eq!(pila.pixel(820.0, 620.0), [255, 0, 255, 255]);
+    let pixels = capture_output_pixels(&client, "another app's drag");
+    assert_eq!(pixel_at(&pixels, 820, 620), [255, 0, 255], "in a capture");
+    pila.release("left");
+    other.wait_logged("drag", "Cancelled");
 }
 
 /// The overview shows a blocked window twice, at its place and in its
@@ -1540,6 +1682,130 @@ fn a_blocked_window_in_the_overview_brings_no_damage_of_its_own() {
         client.draw(other, None);
         client.wait_logged(name, "Ready");
     }
+}
+
+/// Whether `pixels` (`capture_output_pixels`) have some of the not blocked
+/// layer surface's blue, faded or not.
+fn has_blue(pixels: &[u8]) -> bool {
+    pixels.as_chunks::<4>().0.iter().any(|px| {
+        let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+        b > r + 40 && b > g + 40
+    })
+}
+
+/// Layer surfaces fading in and out (a launcher, a notification), one
+/// blocked out of captures and one not: the blocked one's red is in no
+/// capture, steady or fading either way; the other's blue is in each.
+#[test]
+fn a_blocked_layer_surface_is_in_no_capture_fading_in_or_out() {
+    let mut pila = TestPila::with_config(
+        "[[layer-rule]]\nnamespace = \"secret\"\nblock-out-from = \"capture\"\n\
+         [animations]\nenabled = true\nspeed = 4.0\nlayer = 1000\n",
+    );
+    let client = pila.client();
+    let spec = |anchor: Anchor| LayerSpec {
+        anchor,
+        margin: (0, 100, 0, 100),
+        ..LayerSpec::default()
+    };
+    let (secret, secret_layer) = client.layer_surface("secret", &spec(Anchor::Left), RED);
+    let (plain, plain_layer) =
+        client.layer_surface("plain", &spec(Anchor::Right), [255, 0, 0, 255]);
+    client.wait_surface_configured(secret);
+    client.wait_surface_configured(plain);
+    // Its left edge 100 from the output's, centered: 100,350 to 300,450.
+    pila.wait_pixel_is(200.0, 400.0, "it fading in, reddish", |px| {
+        i32::from(px[0]) > i32::from(px[1]) + 80
+    });
+    let pixels = assert_no_red_in_a_capture(&client, "fading in");
+    assert!(has_blue(&pixels), "the other fading in");
+    assert_eq!(pila.state()["animations"]["running"], true, "over too soon");
+    pila.settle();
+    let pixels = assert_no_red_in_a_capture(&client, "steady");
+    assert!(has_blue(&pixels), "the other");
+
+    for (layer, surface) in [(secret_layer, secret), (plain_layer, plain)] {
+        layer.destroy();
+        client.wl_surface_of(surface).destroy();
+    }
+    client.flush();
+    pila.wait("them fading out", |s| s["animations"]["layer_ghosts"] == 2);
+    let pixels = assert_no_red_in_a_capture(&client, "fading out");
+    assert!(has_blue(&pixels), "the other fading out");
+    assert_eq!(pila.state()["animations"]["running"], true, "over too soon");
+}
+
+/// A blocked window on the second output, captured there: black where it
+/// is on that output, and its tile in the switcher shown there, each box
+/// placed from that output's corner.
+#[test]
+fn a_blocked_window_on_another_output_is_black_where_it_is() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: format!("{SECRET_RULE}position = [1380, 100]\n"),
+        ..Default::default()
+    });
+    let client = pila.client();
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    pila.settle();
+    assert_eq!(pila.pixel(1430.0, 150.0), [255, 0, 0, 255], "on the screen");
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let frame = manager.capture_output(0, &client.output("B"), &client.qh, "b".into());
+    client.flush();
+    client.wait_logged("b", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1024, 768), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("b", "Ready");
+    assert_eq!(
+        read_pixel(&file, 1024, 150, 150),
+        [0, 0, 0],
+        "in its capture"
+    );
+    assert_eq!(read_pixel(&file, 1024, 900, 700), BACKGROUND, "around it");
+    frame.destroy();
+
+    client
+        .window("other")
+        .size(200, 150)
+        .color([255, 0, 0, 255])
+        .create();
+    pila.wait_focus("other");
+    // The switcher opens on the pointer's output.
+    pila.move_to(1800.0, 600.0);
+    pila.key_press("Super");
+    pila.key("Tab");
+    let state = pila.wait("the switcher on B", |s| {
+        s["switcher_view"]["shown"] == true && s["switcher_view"]["output"] == "B"
+    });
+    pila.settle();
+    let tile = state["switcher_view"]["tiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["app_id"] == "secret")
+        .map(|t| rect(&t["rect"]))
+        .unwrap();
+    let (tx, ty) = (tile.0 + tile.2 / 2, tile.1 + tile.3 / 3);
+    assert_eq!(
+        pila.pixel(tx as f64, ty as f64),
+        [255, 0, 0, 255],
+        "its tile"
+    );
+    let frame = manager.capture_output(0, &client.output("B"), &client.qh, "tile".into());
+    client.flush();
+    client.wait_logged("tile", "BufferDone");
+    let (buffer, file) = client.capture_buffer((1024, 768), Format::Xrgb8888);
+    frame.copy(&buffer);
+    client.flush();
+    client.wait_logged("tile", "Ready");
+    assert_eq!(
+        read_pixel(&file, 1024, (tx - 1280) as i32, ty as i32),
+        [0, 0, 0],
+        "its tile in B's capture"
+    );
+    pila.key_release("Super");
 }
 
 /// A screencopy of the whole output (HEADLESS-1, 1280x800): its pixels,
@@ -1588,16 +1854,22 @@ fn assert_no_red_in_a_capture(client: &Client, what: &str) -> Vec<u8> {
 }
 
 /// Every way Pila draws a window, swept with one blocked out of captures
-/// (and a popup of it): opening, steady, maximizing, minimizing, its tile in
-/// the switcher, the overview opening, open and closing, going fullscreen, a
-/// workspace slide each way, and closing. No capture taken meanwhile shows
-/// any of its red. A new way to draw a window goes in here too, with what
-/// `block_out::mark` does about it.
+/// (with a popup, and a client-side shadow as GTK draws, so its geometry
+/// doesn't start at its surface's corner): opening, steady, maximizing,
+/// minimizing, its tile in the switcher, the overview opening, open and
+/// closing, going fullscreen, a workspace slide each way, and closing. A
+/// translucent window with a blurred backdrop stays over part of it all
+/// along: what's blurred behind it in a capture must be the capture's own.
+/// No capture taken meanwhile shows any of its red. First, a slide with
+/// nothing blocked is captured as it shows. A new way to draw a window goes
+/// in here too, with what `block_out::mark` does about it.
 #[test]
 fn a_blocked_window_is_in_no_capture_whatever_draws_it() {
     let mut pila = TestPila::with_config(&format!(
         "{SECRET_RULE}position = [100, 100]\n\
          [[window-rule]]\napp-id = \"other\"\nposition = [800, 400]\n\
+         [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
+         size = [200, 200]\nposition = [250, 200]\nalways-on-top = true\n\
          [animations]\nenabled = true\nspeed = 4.0\nwindow-open = 1000\n\
          window-close = 1000\nminimize = 1000\nmaximize = 1000\nworkspace = 1000\n\
          overview = 1000\n"
@@ -1622,9 +1894,38 @@ fn a_blocked_window_is_in_no_capture_whatever_draws_it() {
         );
     };
 
-    let secret = client.window("secret").size(400, 300).color(RED).create();
+    // A slide with nothing blocked: captured as it shows, its pictures.
+    pila.combo("Super+2");
+    pila.wait("sliding, nothing blocked", |s| {
+        s["animations"]["slide"] == true
+    });
+    let pixels = assert_no_red_in_a_capture(&client, "sliding, nothing blocked");
+    still(&mut pila, "sliding, nothing blocked");
+    assert!(
+        pixels.as_chunks::<4>().0.iter().any(|px| {
+            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+            b > r + 40 && b > g + 40
+        }),
+        "the slide's pictures (the other window) in a capture with nothing blocked"
+    );
+    pila.settle();
+    pila.combo("Super+1");
+    pila.wait_focus("other");
+    pila.settle();
+
+    client.window("glass").color([0, 0, 0, 0]).create();
+    pila.wait_focus("glass");
+    pila.settle();
+
+    let secret = client
+        .window("secret")
+        .size(400, 300)
+        .csd_shadow(20)
+        .color(RED)
+        .create();
     // Captured once it's red enough on the screen to be seen in a capture.
-    pila.wait_pixel_is(300.0, 250.0, "it opening, reddish", |px| {
+    // Where the glass isn't over it.
+    pila.wait_pixel_is(200.0, 250.0, "it opening, reddish", |px| {
         i32::from(px[0]) > i32::from(px[1]) + 80
     });
     assert_no_red_in_a_capture(&client, "opening");
@@ -1641,13 +1942,13 @@ fn a_blocked_window_is_in_no_capture_whatever_draws_it() {
     let (_, popup) = client.popup("menu", Ok(secret), &placement, false, RED);
     pila.wait_pixel((x + 440) as f64, (y + 330) as f64, [255, 0, 0, 255]);
     assert_eq!(
-        pila.pixel((x + 200) as f64, (y + 150) as f64),
+        pila.pixel((x + 50) as f64, (y + 50) as f64),
         [255, 0, 0, 255],
         "it on the screen"
     );
     pila.settle();
     let pixels = assert_no_red_in_a_capture(&client, "steady, with a popup");
-    assert_eq!(pixel_at(&pixels, x as i32 + 200, y as i32 + 150), [0, 0, 0]);
+    assert_eq!(pixel_at(&pixels, x as i32 + 50, y as i32 + 50), [0, 0, 0]);
     assert_eq!(
         pixel_at(&pixels, x as i32 + 440, y as i32 + 330),
         [0, 0, 0],
@@ -1740,6 +2041,13 @@ fn a_blocked_window_is_in_no_capture_whatever_draws_it() {
     pila.wait("it closing", |s| s["animations"]["ghosts"] == 1);
     assert_no_red_in_a_capture(&client, "closing");
     still(&mut pila, "closing");
+    // Its ghost alone is blocked too: no slide's pictures with it.
+    pila.combo("Super+2");
+    pila.wait("sliding away from it closing", |s| {
+        s["animations"]["slide"] == true && s["animations"]["ghosts"] == 1
+    });
+    assert_no_red_in_a_capture(&client, "sliding away from it closing");
+    still(&mut pila, "sliding away from it closing");
 }
 
 // --- Capture indicator -------------------------------------------------------

@@ -155,6 +155,9 @@ pub struct WorkspaceSlide {
     /// drawn as usual.
     carried: Vec<Window>,
     textures: SlideTextures,
+    /// Its pictures hold a window or ghost blocked out of captures, which
+    /// drop the slide while it runs (`block_out.rs`): a ghost's outlasts it.
+    holds_blocked: bool,
 }
 
 /// The slide as it's drawn this frame (`Scene::slide`).
@@ -166,6 +169,8 @@ pub struct SceneSlide {
     pub old: Vec<(Rectangle<i32, Logical>, TextureRenderBuffer<GlesTexture>)>,
     pub carried: Vec<Window>,
     pub textures: SlideTextures,
+    /// `WorkspaceSlide::holds_blocked`.
+    pub holds_blocked: bool,
 }
 
 impl SceneSlide {
@@ -214,6 +219,11 @@ impl Pila {
             .into_iter()
             .filter(|w| !carried.contains(&w.window))
             .collect();
+        let holds_blocked = running.as_ref().is_some_and(|slide| slide.holds_blocked)
+            || ghosts.iter().any(|ghost| ghost.blocked_out)
+            || windows
+                .iter()
+                .any(|w| crate::block_out::window_blocked(&w.window));
         let outputs: Vec<_> = self
             .space
             .outputs()
@@ -291,6 +301,7 @@ impl Pila {
             old,
             carried,
             textures: Rc::new(RefCell::new(textures)),
+            holds_blocked,
         });
         self.queue_redraw();
     }
@@ -393,6 +404,7 @@ impl Pila {
                 .collect(),
             carried: slide.carried.clone(),
             textures: slide.textures.clone(),
+            holds_blocked: slide.holds_blocked,
         })
     }
 

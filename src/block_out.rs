@@ -114,10 +114,10 @@ pub fn mark(scene: &mut Scene, blocked_elsewhere: bool, icon_blocked: bool) -> b
     } = scene;
     let mut any = mark_windows(windows);
     any |= mark_layers(upper.iter_mut().chain(lower));
-    let count = ghosts.len() + layer_ghosts.len();
+    any |= ghosts.iter().any(|ghost| ghost.blocked_out)
+        || layer_ghosts.iter().any(|ghost| ghost.blocked_out);
     ghosts.retain(|ghost| !ghost.blocked_out);
     layer_ghosts.retain(|ghost| !ghost.blocked_out);
-    any |= count != ghosts.len() + layer_ghosts.len();
     if let Some(switcher) = switcher {
         for tile in &mut switcher.tiles {
             tile.blocked_out = window_blocked(&tile.window);
@@ -337,14 +337,17 @@ impl Pila {
     }
 
     /// Whether `scene` slides between workspaces while a window is blocked,
-    /// on it or off it (the slide's pictures may hold it).
+    /// on it or off it, or with pictures that hold one (a ghost's, which
+    /// outlasts it): the slide's pictures may show it.
     fn blocked_off_scene(&self, scene: &Scene) -> bool {
-        scene.slide.is_some()
-            && self
-                .space
-                .elements()
-                .chain(self.off_space_windows())
-                .any(window_blocked)
+        scene.slide.as_ref().is_some_and(|slide| {
+            slide.holds_blocked
+                || self
+                    .space
+                    .elements()
+                    .chain(self.off_space_windows())
+                    .any(window_blocked)
+        })
     }
 
     /// Whether `scene` shows a drag's icon from an app (a client) with a

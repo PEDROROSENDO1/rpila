@@ -1070,6 +1070,51 @@ fn a_blocked_windows_preview_in_the_picker_is_black_in_a_cast() {
     assert_eq!(frame.rgba(x, y), [0, 0, 0, 255], "its preview in the cast");
 }
 
+/// With the picker open during a cast, a capture keeps blurred backdrops of
+/// its own while something is blocked (a layer surface, not one of the
+/// picker's windows), and none while nothing is.
+#[test]
+fn the_picker_keeps_captures_apart_only_while_something_is_blocked() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    let (mut pila, bus, pipewire) = start_with("HEADLESS-1:1280x720");
+    pila.write_config(
+        "[[layer-rule]]\nnamespace = \"secret\"\nblock-out-from = \"capture\"\n\
+         [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
+         size = [200, 200]\nposition = [1000, 450]\n",
+    );
+    pila.wait_log("config reloaded");
+    let client = pila.client();
+    client.window("glass").color([0, 0, 0, 0]).create();
+    pila.wait_focus("glass");
+    pila.move_to(5.0, 700.0);
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let node = share(&mut pila, &mut portal, "cast");
+    let consumer = pipewire.consume(node);
+    consumer.wait_frame("the screen", |f| f.width == 1280 && f.height == 720);
+    let _second = portal.request_sources("second", "org.example.Browser", 1, 3);
+    wait_picker(&mut pila);
+    pila.settle();
+    let entries = |pila: &mut TestPila| pila.state()["blur"]["entries"].as_u64().unwrap();
+    assert_eq!(entries(&mut pila), 1, "the screen's alone, nothing blocked");
+
+    let (surface, _) = client.layer_surface(
+        "secret",
+        &common::protocols::LayerSpec {
+            anchor: Anchor::Top | Anchor::Left,
+            size: (200, 200),
+            ..Default::default()
+        },
+        [255, 255, 0, 0],
+    );
+    client.wait_surface_configured(surface);
+    consumer.wait_frame("it black in the cast", |f| {
+        f.width == 1280 && f.rgba(100, 100) == [0, 0, 0, 255]
+    });
+    pila.settle();
+    assert_eq!(entries(&mut pila), 2, "the screen's and the captures'");
+}
+
 /// An app that may share only windows sees them alone, the one used last
 /// selected first.
 #[test]

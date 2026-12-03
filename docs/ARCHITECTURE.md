@@ -1276,8 +1276,9 @@ Key flows and invariants:
   shared with the screen left alone), and what would show it otherwise leaves that scene: its
   ghosts (`SceneGhost::blocked_out`), a drag's icon from its app (`Pila::dnd_icon_blocked`: the
   icon is its client's, which no rule matches) and, with any blocked window (off the `Space` too:
-  one on the workspace left is in the pictures), the workspace slide (drawn from the screen's
-  textures).
+  one on the workspace left is in the pictures) or pictures that hold one
+  (`WorkspaceSlide::holds_blocked`: a blocked ghost drawn into them outlasts its window), the
+  workspace slide (drawn from the screen's textures).
   `block_out::mark` names every field of `Scene` without `..`, so a new one doesn't build until
   it's decided there, and `capture::a_blocked_window_is_in_no_capture_whatever_draws_it` sweeps
   every way a window is drawn. The boxes' `SolidColorBuffer`s live in the surface's user

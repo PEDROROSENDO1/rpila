@@ -173,6 +173,19 @@ impl X11 {
     /// An override-redirect window at (x, y) of window type `kind`, or of
     /// none (a launcher like dmenu), selecting key presses.
     fn override_redirect(&self, at: (i16, i16), size: (u16, u16), kind: Option<&str>) -> u32 {
+        self.override_redirect_of(at, size, kind, Some(std::process::id()), None)
+    }
+
+    /// `override_redirect`, whose `_NET_WM_PID` is `pid` (none if `None`)
+    /// and `WM_TRANSIENT_FOR` `transient_for`, both set before it maps.
+    fn override_redirect_of(
+        &self,
+        at: (i16, i16),
+        size: (u16, u16),
+        kind: Option<&str>,
+        pid: Option<u32>,
+        transient_for: Option<u32>,
+    ) -> u32 {
         let id = self.conn.generate_id().unwrap();
         self.conn
             .create_window(
@@ -192,7 +205,20 @@ impl X11 {
                     .event_mask(EventMask::KEY_PRESS | EventMask::FOCUS_CHANGE),
             )
             .unwrap();
-        self.set_pid(id);
+        if let Some(pid) = pid {
+            self.set_pid_to(id, pid);
+        }
+        if let Some(parent) = transient_for {
+            self.conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    id,
+                    AtomEnum::WM_TRANSIENT_FOR,
+                    AtomEnum::WINDOW,
+                    &[parent],
+                )
+                .unwrap();
+        }
         if let Some(kind) = kind {
             let (property, kind) = (self.atom("_NET_WM_WINDOW_TYPE"), self.atom(kind));
             self.conn
@@ -207,6 +233,11 @@ impl X11 {
     /// `_NET_WM_PID`: this process, as toolkits set it on their windows,
     /// menus included.
     fn set_pid(&self, window: u32) {
+        self.set_pid_to(window, std::process::id());
+    }
+
+    /// `_NET_WM_PID` of `window`: `pid`, as another program would set it.
+    fn set_pid_to(&self, window: u32, pid: u32) {
         let property = self.atom("_NET_WM_PID");
         self.conn
             .change_property32(
@@ -214,7 +245,7 @@ impl X11 {
                 window,
                 property,
                 AtomEnum::CARDINAL,
-                &[std::process::id()],
+                &[pid],
             )
             .unwrap();
     }
@@ -2153,10 +2184,47 @@ fn an_x11_menu_of_a_blocked_app_is_black_in_captures() {
     let Some(x11) = X11::connect(&mut pila) else {
         return;
     };
-    x11.window("Secret", (300, 200), 0xff0000);
+    // Another app, not blocked, a program of its own (another pid).
+    const OTHER_PID: u32 = 1;
+    let plain = x11.unmapped_window("Plain", (300, 200), 0x0000ff, false);
+    x11.set_pid_to(plain, OTHER_PID);
+    x11.conn.map_window(plain).unwrap();
+    x11.conn.flush().unwrap();
+    pila.wait_focus("Plain");
+    let secret = x11.window("Secret", (300, 200), 0xff0000);
     pila.wait_focus("Secret");
+    // The blocked app's menus: one by its pid, one transient for it alone.
     x11.menu((900, 500), (100, 80));
-    pila.wait_pixel(950.0, 540.0, [0, 255, 0, 255]);
+    x11.override_redirect_of(
+        (900, 100),
+        (100, 80),
+        Some("_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+        None,
+        Some(secret),
+    );
+    // The other app's: by its pid, and transient for it alone.
+    x11.override_redirect_of(
+        (700, 500),
+        (100, 80),
+        Some("_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+        Some(OTHER_PID),
+        None,
+    );
+    x11.override_redirect_of(
+        (700, 100),
+        (100, 80),
+        Some("_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+        None,
+        Some(plain),
+    );
+    for (x, y) in [
+        (950.0, 540.0),
+        (950.0, 140.0),
+        (750.0, 540.0),
+        (750.0, 140.0),
+    ] {
+        pila.wait_pixel(x, y, [0, 255, 0, 255]);
+    }
     pila.settle();
 
     let client = pila.client();
@@ -2168,8 +2236,25 @@ fn an_x11_menu_of_a_blocked_app_is_black_in_captures() {
     frame.copy(&buffer);
     client.flush();
     client.wait_logged("copy", "Ready");
+    let pixel = |x, y| common::protocols::read_pixel(&file, 1280, x, y);
     assert_eq!(
-        common::protocols::read_pixel(&file, 1280, 950, 540),
-        [0, 0, 0]
+        pixel(950, 540),
+        [0, 0, 0],
+        "the blocked app's menu, by its pid"
+    );
+    assert_eq!(
+        pixel(950, 140),
+        [0, 0, 0],
+        "the blocked app's menu, transient"
+    );
+    assert_eq!(
+        pixel(750, 540),
+        [0, 255, 0],
+        "the other app's menu, by its pid"
+    );
+    assert_eq!(
+        pixel(750, 140),
+        [0, 255, 0],
+        "the other app's menu, transient"
     );
 }
