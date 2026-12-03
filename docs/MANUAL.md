@@ -776,7 +776,9 @@ comes from Pila's defaults, and your own settings go below it. It:
   true`, for its resize edges and maximize button (it draws a header of its own without them);
 - lets `/usr/bin/noctalia` capture without asking when `[permissions] enforce = true`: its lock
   screen takes a picture of the desktop each time the session locks, and a prompt would come up
-  just then;
+  just then. Without that rule, a Noctalia screenshot reports that it failed while Pila's prompt
+  waits for your answer; once you allow it, take the screenshot again (see Prompts, under
+  [Screenshots and screen sharing](#screenshots-and-screen-sharing));
 - includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors;
 - sets `gaps = 12`, space around maximized and snapped windows like that around Noctalia's bar.
 
@@ -996,6 +998,11 @@ access = "allow"
     reconnects.
   - Keys from virtual keyboards (`wtype`, on-screen keyboards) are ignored by all Pila prompts so a
     program cannot approve its own capture; answer using a physical keyboard or pointer.
+  - A program that stops waiting for its capture before you answer doesn't take the prompt away:
+    it stays while the program is running, and closes by itself once it exits. The capture it was
+    waiting for is gone, though, and it may report that it failed (a Noctalia screenshot gives up
+    after a second). After **Allow**, take it again: that one and every later one go through
+    without a prompt. After **Deny**, its next attempt is refused without one.
   - While the screen is locked, programs that would prompt are automatically denied.
 - **Changing your mind:** An Allow lasts until you log out. To take it back sooner, or to refuse a
   program every time, add a `"deny"` rule for it: a saved config takes effect at once, stopping its
