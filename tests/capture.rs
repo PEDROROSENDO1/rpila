@@ -1497,6 +1497,51 @@ fn a_drag_icon_of_a_blocked_app_is_not_in_captures() {
     client.wait_logged("drag", "Cancelled");
 }
 
+/// The overview shows a blocked window twice, at its place and in its
+/// workspace's thumbnail: a capture draws a box for each, and with nothing
+/// changing on the screen the next capture with damage waits, as it does
+/// with nothing blocked (each box keeps its size from one frame to the next).
+#[test]
+fn a_blocked_window_in_the_overview_brings_no_damage_of_its_own() {
+    let mut pila = TestPila::with_config(&format!("{SECRET_RULE}position = [100, 100]\n"));
+    let client = pila.client();
+    let other = client
+        .window("other")
+        .size(200, 150)
+        .color([255, 0, 0, 255])
+        .create();
+    pila.wait_focus("other");
+    client.window("secret").size(400, 300).color(RED).create();
+    pila.wait_focus("secret");
+    pila.move_to(1200.0, 780.0);
+    pila.combo("Super+w");
+    pila.wait("the overview", |s| s["overview"]["open"] == true);
+    pila.settle();
+    let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
+    let output = client.output("HEADLESS-1");
+    for name in ["first", "second", "third"] {
+        let frame = manager.capture_output(0, &output, &client.qh, name.into());
+        client.flush();
+        client.wait_logged(name, "BufferDone");
+        let (buffer, _) = client.capture_buffer((1280, 800), Format::Xrgb8888);
+        frame.copy_with_damage(&buffer);
+        client.flush();
+        if name == "first" {
+            client.wait_logged(name, "Ready");
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        client.roundtrip();
+        assert!(
+            !client.has_logged(name, "Ready"),
+            "{name}: a frame with nothing changed"
+        );
+        // A change elsewhere: the frame comes.
+        client.draw(other, None);
+        client.wait_logged(name, "Ready");
+    }
+}
+
 /// A screencopy of the whole output (HEADLESS-1, 1280x800): its pixels,
 /// B, G, R, X each.
 fn capture_output_pixels(client: &Client, what: &str) -> Vec<u8> {
