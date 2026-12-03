@@ -112,8 +112,9 @@ Behaviors that could reasonably go either way. Each remains as it is unless user
 - **Builds without X11 support:** Setting `[xwayland] enabled = false` and leaving Xwayland
   uninstalled already gives a completely X11-free session, and Pila's X11 code is pure Rust with no
   X library dependencies.
-- **Breaking config or IPC changes for convenience:** Config keys, actions, and `pila msg` fields
-  are added to, not renamed or removed. Before 1.0 a removal can still happen when it's strictly
-  necessary (0.10.0 removed two capture-permission requests), each under its own `CHANGELOG.md`
-  heading with how to adapt, and a `protocol` bump for IPC (see *Compatibility* in
-  `CONTRIBUTING.md`).
+- **Breaking config or IPC changes without notice:** Config keys, actions, and `pila msg` requests
+  and fields can be renamed or removed when a better design calls for it (0.10.0 removed two
+  capture-permission requests), but never silently: each such change gets a `(breaking)` entry in
+  `CHANGELOG.md` with how to adapt, and IPC changes bump `protocol` (see *Compatibility* in
+  [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md) and *Stability
+  guarantees* in [IPC.md](IPC.md)).
