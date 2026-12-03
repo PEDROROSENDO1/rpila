@@ -24,7 +24,14 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
-    backend::renderer::{element::solid::SolidColorBuffer, gles::GlesRenderer},
+    backend::renderer::{
+        element::{
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+            solid::SolidColorBuffer,
+            Kind,
+        },
+        gles::GlesRenderer,
+    },
     desktop::Window,
     input::keyboard::Keysym,
     output::Output,
@@ -52,6 +59,9 @@ const DRAGGED_MAX: f64 = 240.0;
 const SHRINK_DISTANCE: f64 = 120.0;
 /// The selected window's outline, around its frame.
 const OUTLINE: i32 = 4;
+/// The close button on the window under the pointer: a disc this wide,
+/// centered on its top-right corner.
+const CLOSE: i32 = 28;
 /// The workspace strip: its thumbnails' height, a share of the output's
 /// usable height; between them; above them.
 const STRIP_SHARE: f64 = 0.12;
@@ -124,6 +134,10 @@ struct Open {
     laid_out: Vec<(Window, Rectangle<i32, Logical>)>,
     /// The workspace thumbnail under the pointer.
     hovered: Option<Rectangle<i32, Logical>>,
+    /// The window under the pointer (or its close button), which shows the
+    /// button; and whether the pointer is on the button.
+    pointed: Option<Window>,
+    on_close: bool,
     /// A button held down on a window: its release picks it, or drops it
     /// on a workspace once it's dragged.
     press: Option<Press>,
@@ -186,6 +200,8 @@ struct Buffers {
     outline: Option<SolidColorBuffer>,
     /// Each thumbnail's border.
     thumb_borders: HashMap<(String, usize), SolidColorBuffer>,
+    /// The close button as drawn last: for that scale, and colors.
+    close: Option<(i32, [f32; 3], [f32; 3], MemoryRenderBuffer)>,
     /// What's under the windows of each output's thumbnails, by output: one
     /// for all, sized to each output's usable area in turn, would change
     /// with every thumbnail of outputs of different sizes, and every
@@ -216,6 +232,9 @@ pub struct SceneOverview {
     pub rounding: Option<(f64, crate::rounded::Corners)>,
     /// How far it's shown (0 to 1): the dimming and outline fade with it.
     pub shown: f32,
+    /// The close button of the window under the pointer, and whether the
+    /// pointer is on it.
+    pub close: Option<(Rectangle<i32, Logical>, bool)>,
     /// The workspace strips.
     pub thumbs: Vec<SceneThumb>,
     buffers: Rc<RefCell<Buffers>>,
@@ -450,6 +469,8 @@ impl Pila {
             selected: self.focused_window(),
             laid_out: Vec::new(),
             hovered: None,
+            pointed: None,
+            on_close: false,
             press: None,
         });
         self.overview_laid_out();
@@ -604,6 +625,7 @@ impl Pila {
         if let Some(window) = self.overview_window_at(location) {
             self.select_in_overview(Some(window));
         }
+        self.point_in_overview(location);
         let hovered = self.overview_thumb_at(location).map(|thumb| thumb.rect);
         let Some(open) = self.overview.open.as_mut() else {
             return;
@@ -632,6 +654,14 @@ impl Pila {
             .is_some_and(|o| o.press.is_some())
         {
             return true;
+        }
+        // A window's close button closes it (as `close` would: its app may
+        // ask first), and it stays open.
+        if let Some((window, rect)) = self.overview_close_button() {
+            if rect.to_f64().contains(location) {
+                crate::state::close_window(&window);
+                return true;
+            }
         }
         // A workspace's thumbnail goes there, and it stays open.
         if let Some(thumb) = self.overview_thumb_at(location) {
@@ -685,6 +715,46 @@ impl Pila {
         // Wherever it went, the places changed (`overview_laid_out`).
         self.queue_redraw();
         true
+    }
+
+    /// The pointer at `location`: the window under it (kept while it's on
+    /// that window's close button, which reaches past it) shows its button,
+    /// redrawn where it was and where it is.
+    fn point_in_overview(&mut self, location: Point<f64, Logical>) {
+        let before = self.overview_close_button();
+        let on_close = before
+            .as_ref()
+            .is_some_and(|(_, rect)| rect.to_f64().contains(location));
+        let pointed = match &before {
+            Some((window, _)) if on_close => Some(window.clone()),
+            _ => self.overview_window_at(location),
+        };
+        let was_on = self.overview.open.as_ref().is_some_and(|o| o.on_close);
+        if let Some(open) = self.overview.open.as_mut() {
+            open.pointed = pointed;
+            open.on_close = on_close;
+        }
+        let after = self.overview_close_button();
+        if before != after || was_on != on_close {
+            for (_, rect) in before.into_iter().chain(after) {
+                self.queue_redraw_rect(rect);
+            }
+        }
+    }
+
+    /// The window under the pointer and its close button, while it's open
+    /// (none while a window is dragged).
+    fn overview_close_button(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
+        let open = self.overview.open.as_ref()?;
+        if open.press.as_ref().is_some_and(|press| press.dragging) {
+            return None;
+        }
+        let window = open.pointed.as_ref()?;
+        let slot = self
+            .overview_slots()
+            .into_iter()
+            .find(|slot| &slot.window == window)?;
+        Some((slot.window, close_rect(slot.rect)))
     }
 
     /// The pointer moved with a window held: past `DRAG_THRESHOLD` it's
@@ -791,6 +861,10 @@ impl Pila {
             .selected
             .as_ref()
             .is_some_and(|w| !laid_out.iter().any(|(other, _)| other == w));
+        let pointed_gone = open
+            .pointed
+            .as_ref()
+            .is_some_and(|w| !laid_out.iter().any(|(other, _)| other == w));
         // A window held (pressed or dragged) that's gone is let go: its
         // release, still suppressed, goes nowhere.
         let held_gone = open
@@ -801,6 +875,10 @@ impl Pila {
             open.laid_out = laid_out;
             if selected_gone {
                 open.selected = None;
+            }
+            if pointed_gone {
+                open.pointed = None;
+                open.on_close = false;
             }
             if held_gone {
                 open.press = None;
@@ -1083,6 +1161,10 @@ impl Pila {
                 .collect(),
             selected,
             rounding,
+            close: self.overview_close_button().map(|(_, rect)| {
+                let on = self.overview.open.as_ref().is_some_and(|o| o.on_close);
+                (rect, on)
+            }),
             shown: self.overview_shown(self.animation_time()) as f32,
             thumbs: self.scene_thumbs(),
             buffers: self.overview.buffers.clone(),
@@ -1105,6 +1187,11 @@ impl Pila {
             "selected": open.selected.as_ref().map(crate::foreign_toplevel::app_id),
             "dragging": open.press.as_ref().filter(|p| p.dragging).map(|p| crate::foreign_toplevel::app_id(&p.window)),
             "dragged": open.press.as_ref().filter(|p| p.dragging).map(|p| rect(p.rect(p.last))),
+            "close_button": self.overview_close_button().map(|(window, at)| serde_json::json!({
+                "app_id": crate::foreign_toplevel::app_id(&window),
+                "rect": rect(at),
+                "hot": open.on_close,
+            })),
             "slots": self.overview_slots().iter().map(|slot| serde_json::json!({
                 "app_id": crate::foreign_toplevel::app_id(&slot.window),
                 "output": slot.output.name(),
@@ -1131,6 +1218,14 @@ fn thumb_border_rect(rect: Rectangle<i32, Logical>, width: i32) -> Rectangle<i32
     Rectangle::new(
         rect.loc - Point::from((width, width)),
         rect.size + Size::from((2 * width, 2 * width)),
+    )
+}
+
+/// A window's close button, on the top-right corner of its place.
+fn close_rect(rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (rect.loc.x + rect.size.w - CLOSE / 2, rect.loc.y - CLOSE / 2).into(),
+        (CLOSE, CLOSE).into(),
     )
 }
 
@@ -1217,6 +1312,53 @@ pub fn overview_elements(
         ));
     }
     elements
+}
+
+/// What it draws in front of the windows on the area `visible` (an
+/// output's), relative to `origin`: the close button of the window under
+/// the pointer, in the title bar's colors (its close button's, hovered).
+pub fn overview_front_elements(
+    renderer: &mut GlesRenderer,
+    view: &SceneOverview,
+    colors: &Colors,
+    visible: Rectangle<i32, Logical>,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<PilaRenderElement> {
+    let Some((rect, hot)) = view.close.filter(|(rect, _)| visible.overlaps(*rect)) else {
+        return Vec::new();
+    };
+    let (background, color) = if hot {
+        (colors.close_hover, colors.close_hover_icon)
+    } else {
+        let bar = crate::panel::opaque(colors.bar);
+        ([bar[0], bar[1], bar[2]], colors.icon)
+    };
+    let buffer_scale = scale.x.ceil().max(1.0) as i32;
+    let mut buffers = view.buffers.borrow_mut();
+    let fresh = buffers
+        .close
+        .as_ref()
+        .is_some_and(|(s, b, c, _)| (*s, *b, *c) == (buffer_scale, background, color));
+    if !fresh {
+        let buffer = crate::decoration::round_close_button(CLOSE, background, color, buffer_scale);
+        buffers.close = Some((buffer_scale, background, color, buffer));
+    }
+    let Some((.., buffer)) = buffers.close.as_ref() else {
+        return Vec::new();
+    };
+    let location = (rect.loc - origin).to_f64().to_physical(scale);
+    MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        location,
+        buffer,
+        Some(view.shown),
+        None,
+        Some(rect.size),
+        Kind::Unspecified,
+    )
+    .map(|element| vec![PilaRenderElement::Memory(element)])
+    .unwrap_or_default()
 }
 
 /// `thumb`'s texture, drawn as its workspace is now, and its size; made

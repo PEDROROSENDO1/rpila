@@ -1049,3 +1049,82 @@ fn a_thumbnail_shows_what_panels_leave_a_maximized_window_filling_it() {
     );
 }
 
+/// The window under the pointer shows a close button on its top-right
+/// corner (any window, not only the selected), in the title bar's colors,
+/// its close button's while the pointer is on it; a click there asks the
+/// app to close it, and the overview stays open. None while a window is
+/// dragged, nor once the pointer leaves the windows.
+#[test]
+fn the_window_under_the_pointer_has_a_close_button() {
+    const BAR: [u8; 3] = [0x2f, 0x31, 0x36];
+    const CLOSE_HOVER: [u8; 3] = [0xc4, 0x2b, 0x1c];
+    let close =
+        |px: [u8; 4], color: [u8; 3]| (0..3).all(|i| (px[i] as i32 - color[i] as i32).abs() <= 3);
+    let mut pila = TestPila::start();
+    let (client, handles) = windows(&mut pila, &["a", "b"]);
+    let state = open(&mut pila);
+    pila.settle();
+    assert_eq!(state["overview"]["close_button"], Value::Null, "none yet");
+    let (x, y) = center(slot(&state, "a"));
+    pila.move_to(x, y);
+    let state = pila.wait("a's close button", |s| {
+        s["overview"]["close_button"]["app_id"] == "a"
+    });
+    pila.settle();
+    let (bx, by, bw, bh) = rect(&state["overview"]["close_button"]["rect"]);
+    let (ax, ay, aw, _) = slot(&state, "a");
+    assert_eq!(
+        (bx + bw / 2, by + bh / 2),
+        (ax + aw, ay),
+        "on its top-right corner"
+    );
+    // On the disc, beside the cross.
+    let disc = ((bx + bw / 2) as f64, (by + 4) as f64);
+    assert!(
+        close(pila.pixel(disc.0, disc.1), BAR),
+        "the title bar's color"
+    );
+
+    // On the button: the close button's colors, still a's.
+    pila.move_to((bx + bw / 2) as f64, (by + bh / 2) as f64);
+    pila.wait("on it", |s| s["overview"]["close_button"]["hot"] == true);
+    pila.settle();
+    assert!(close(pila.pixel(disc.0, disc.1), CLOSE_HOVER), "hovered");
+    pila.click("left");
+    client.wait("a asked to close", |s| {
+        s.windows[handles[0].0].close_requested
+    });
+    assert!(
+        !client.with_window(handles[1], |w| w.close_requested),
+        "b left alone"
+    );
+    pila.settle();
+    assert_eq!(pila.state()["overview"]["open"], true, "still open");
+
+    // Another window (not selected first) gets it too.
+    let state = pila.state();
+    let (x, y) = center(slot(&state, "b"));
+    pila.move_to(x, y);
+    pila.wait("b's close button", |s| {
+        s["overview"]["close_button"]["app_id"] == "b"
+    });
+    // Beside the windows: none.
+    pila.move_to(5.0, 790.0);
+    pila.wait("no close button", |s| {
+        s["overview"]["close_button"].is_null()
+    });
+    pila.settle();
+    assert!(!close(pila.pixel(disc.0, disc.1), BAR), "a's gone");
+
+    // Dragging b: none.
+    pila.move_to(x, y);
+    pila.wait("b's close button again", |s| {
+        s["overview"]["close_button"]["app_id"] == "b"
+    });
+    pila.press("left");
+    pila.move_by(40.0, 40.0);
+    pila.wait("b dragged", |s| s["overview"]["dragging"] == "b");
+    assert_eq!(pila.state()["overview"]["close_button"], Value::Null);
+    pila.release("left");
+    pila.settle();
+}

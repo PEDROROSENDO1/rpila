@@ -6,6 +6,8 @@
   vanish: Pila answered a drag only at the pointer's next move, kitty took the silence for a
   drag the compositor ignored and cancelled it, and Pila closed its connection for ending a drag
   object still in use. A drag now gets its pointer leave and drag enter as it starts.
+- **Added:** the window under the pointer in the overview shows a close button on its top-right
+  corner; a click there closes it (as `close` does) and the overview stays open.
 - **Changed:** the overview's workspace thumbnails show the part of each monitor panels leave
   free, so a maximized window fills its thumbnail instead of leaving a strip of wallpaper where
   the bar is.

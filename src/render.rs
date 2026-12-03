@@ -2110,6 +2110,11 @@ pub fn output_elements(
                 renderer, view, colors, origin, scale,
             ));
         }
+        if let Some(view) = scene.overview.as_ref() {
+            elements.extend(crate::overview::overview_front_elements(
+                renderer, view, colors, output_geo, origin, scale,
+            ));
+        }
     }
     elements.extend(dnd_icon_elements(renderer, scene, origin, scale));
     elements.extend(scene_elements(

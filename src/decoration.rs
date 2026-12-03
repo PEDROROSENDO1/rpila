@@ -558,6 +558,59 @@ fn button_buffer(
     )
 }
 
+/// A round close button `diameter` logical pixels across, as the overview
+/// shows on the window under the pointer (`overview.rs`): a disc of
+/// `background` with the title bar's × in `color`, `scale` physical pixels
+/// per logical one.
+pub(crate) fn round_close_button(
+    diameter: i32,
+    background: [f32; 3],
+    color: [f32; 3],
+    scale: i32,
+) -> MemoryRenderBuffer {
+    let pixels = rasterize_round_close(diameter, background, color, scale);
+    let side = diameter * scale;
+    MemoryRenderBuffer::from_slice(
+        &pixels,
+        Fourcc::Argb8888,
+        (side, side),
+        scale,
+        Transform::Normal,
+        None,
+    )
+}
+
+/// `round_close_button`'s premultiplied ARGB8888 pixels.
+fn rasterize_round_close(
+    diameter: i32,
+    background: [f32; 3],
+    color: [f32; 3],
+    scale: i32,
+) -> Vec<u8> {
+    let s = f64::from(scale);
+    let side = diameter * scale;
+    let r = f64::from(diameter) / 2.0;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let p = ((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s);
+            let dist = (p.0 - r).hypot(p.1 - r);
+            let disc = ((r - dist) * s + 0.5).clamp(0.0, 1.0) as f32;
+            let glyph = glyph_coverage(Icon::Close, p, (r, r), s) as f32 * disc;
+            let channel = |i: usize| color[i] * glyph + background[i] * disc * (1.0 - glyph);
+            let alpha = glyph + disc * (1.0 - glyph);
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels.extend([
+                byte(channel(2)),
+                byte(channel(1)),
+                byte(channel(0)),
+                byte(alpha),
+            ]);
+        }
+    }
+    pixels
+}
+
 /// Premultiplied ARGB8888 pixels (little-endian: B, G, R, A) for a button,
 /// `scale` physical pixels per logical one, with the top-right corner
 /// rounded by `corner` physical pixels; `sunk`, the icon a logical pixel
@@ -660,6 +713,24 @@ fn box_sdf(p: (f64, f64), c: (f64, f64), half: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_round_close_button_is_a_disc_with_a_cross() {
+        let (bg, fg) = ([0.0, 0.0, 1.0], [1.0, 1.0, 1.0]);
+        for scale in [1, 2] {
+            let pixels = rasterize_round_close(28, bg, fg, scale);
+            let side = 28 * scale;
+            let at = |x: f64, y: f64| {
+                let (x, y) = ((x * f64::from(scale)) as i32, (y * f64::from(scale)) as i32);
+                let i = ((y * side + x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+            };
+            // B, G, R, A.
+            assert_eq!(at(14.0, 14.0), [255, 255, 255, 255], "the cross's middle");
+            assert_eq!(at(14.0, 3.0), [255, 0, 0, 255], "the disc");
+            assert_eq!(at(0.5, 0.5)[3], 0, "outside the disc");
+        }
+    }
 
     #[test]
     fn a_buttons_looks_are_kept_and_made_again_only_when_gone() {

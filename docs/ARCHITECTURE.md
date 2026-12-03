@@ -1009,7 +1009,11 @@ Key flows and invariants:
     the slot's output (`frame::send_frames`). `overview_elements` draws the dimming and accent
     selection outline (`snap-preview`; its corners the selected window's own, from
     `Pila::window_roundings`, shrunk with it) above lower layers while keeping upper panels visible
-    (and preventing fullscreen windows from hiding `Top` via `top_layer_covered`). Commits on shown
+    (and preventing fullscreen windows from hiding `Top` via `top_layer_covered`).
+    `overview_front_elements` draws the close button of the window under the pointer
+    (`Open::pointed`, kept while the pointer is on the button, which reaches past the window; none
+    while one is dragged) in front of the windows, behind Pila's panels; `overview_press` closes
+    the window on a press there (`state::close_window`). Commits on shown
     windows redraw their output (`overview_committed`). The top workspace strip
     (`Pila::overview_strip`, `scene_thumbs`, `render::draw_thumbnail`) renders live per-workspace
     thumbnails of each output's usable area (`SceneThumb::area`: what panels leave, which
@@ -1019,7 +1023,8 @@ Key flows and invariants:
     output in turn changes on every pass with outputs of different sizes; receiving frame callbacks and redrawing on commits via `overview_committed`, and when a window leaves: `Pila::forget_window`), with the active
     workspace bordered in the accent color and the hovered one in `hover`.
   - *Input and dragging:* `Pila::under` hits only upper layers while open. `pointer_button` routes
-    presses to `overview_press` (thumbnail clicks switch workspace; window presses start a `Press`;
+    presses to `overview_press` (a close button closes its window; thumbnail clicks switch
+    workspace; window presses start a `Press`;
     panel clicks pass to panels; empty space closes) and releases to `overview_release` (picks the
     window via `activate_toplevel`, or—after exceeding `DRAG_THRESHOLD` via `overview_drag`—drops
     it onto another workspace thumbnail using `move_window_to_workspace`, carrying its transient

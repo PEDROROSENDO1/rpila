@@ -215,6 +215,9 @@ ones) across their respective monitors as live previews, scaled down so none ove
 wallpaper while keeping your bar visible.
 
 - Click a window, or select it with the arrow keys (or pointer) and press Enter, to focus it.
+- The window under the pointer shows a close button on its top-right corner: a click there asks
+  the app to close it, as `Mod+Shift+Q` does (it may ask about unsaved work first), and the overview
+  stays open.
 - Close the overview with Escape, `Mod+W`, the hot corner, a four-finger swipe down, or by clicking
   empty space.
 - Configure the hot corner under `[overview]`:
