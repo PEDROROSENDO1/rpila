@@ -1152,8 +1152,16 @@ impl Pila {
 
     /// The `[[output]]` section for `name` (else none of its fields set),
     /// with what a display tool set at runtime on top
-    /// (`Outputs::overrides`).
+    /// (`Outputs::overrides`), and the built-in screen off while a laptop's
+    /// lid is closed with a monitor on (`Pila::lid_rule`).
     pub fn effective_output_config(&self, name: &str) -> crate::config::OutputConfig {
+        let mut config = self.configured_output_config(name);
+        self.lid_rule(name, &mut config);
+        config
+    }
+
+    /// `effective_output_config` but the lid.
+    pub(crate) fn configured_output_config(&self, name: &str) -> crate::config::OutputConfig {
         let file = self
             .output_section(name)
             .unwrap_or_else(|| crate::config::OutputConfig::named(name));

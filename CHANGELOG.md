@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added:** closing a laptop's lid with an external monitor on turns the built-in screen off and
+  moves its windows to the monitor; opening it turns the screen back on.
 - **Added:** `[cursor] hide-when-typing` hides the cursor when a window gets a key, and
   `hide-after-inactive-ms` after a while without pointer input, until the pointer is used. Both
   are off by default.

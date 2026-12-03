@@ -48,7 +48,7 @@ use smithay::{
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, InputBackend,
             InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent, UnusedEvent,
+            PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent, UnusedEvent,
         },
         renderer::{
             damage::OutputDamageTracker,
@@ -654,6 +654,11 @@ pub fn remove_output(state: &mut Pila, name: &str) -> bool {
     info!(name, "output disconnected");
     if let Some(global) = removed.global {
         state.retire_output(&removed.output, global);
+    }
+    // With the lid closed, the built-in screen comes back if that was the
+    // last monitor (`Pila::lid_rule`), as on bare metal.
+    if state.outputs.lid_closed {
+        state.apply_outputs();
     }
     // Fewer outputs: the room for uploads and its limit too.
     state.reserve_uploads();
@@ -1386,6 +1391,21 @@ impl GesturePinchEndEvent<TestInput> for GestureEvent {}
 impl GestureHoldBeginEvent<TestInput> for GestureEvent {}
 impl GestureHoldEndEvent<TestInput> for GestureEvent {}
 
+/// A laptop's lid (the control socket's `lid`).
+pub struct SwitchEvent {
+    pub time: u64,
+    pub state: SwitchState,
+}
+test_event!(SwitchEvent);
+impl SwitchToggleEvent<TestInput> for SwitchEvent {
+    fn switch(&self) -> Option<Switch> {
+        Some(Switch::Lid)
+    }
+    fn state(&self) -> SwitchState {
+        self.state
+    }
+}
+
 impl InputBackend for TestInput {
     type Device = TestDevice;
     type KeyboardKeyEvent = KeyEvent;
@@ -1410,7 +1430,7 @@ impl InputBackend for TestInput {
     type TabletToolProximityEvent = UnusedEvent;
     type TabletToolTipEvent = UnusedEvent;
     type TabletToolButtonEvent = UnusedEvent;
-    type SwitchToggleEvent = UnusedEvent;
+    type SwitchToggleEvent = SwitchEvent;
     type SpecialEvent = ();
 }
 

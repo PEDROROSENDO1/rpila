@@ -34,6 +34,62 @@ fn two_outputs() -> TestPila {
     })
 }
 
+// --- Laptop lid -------------------------------------------------------------------
+
+fn lid(pila: &mut TestPila, closed: bool) {
+    pila.request(json!({ "cmd": "lid", "closed": closed }));
+}
+
+fn enabled(state: &Value, name: &str) -> bool {
+    state["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == name)
+        .unwrap_or_else(|| panic!("no output {name}"))["enabled"]
+        == true
+}
+
+/// A laptop docked: closing its lid turns its built-in screen off, its
+/// windows go to the monitor, and opening it turns the screen back on.
+#[test]
+fn closing_the_lid_with_a_monitor_turns_the_built_in_screen_off() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("eDP-1:1280x800,DP-1:1920x1080".into()),
+        ..Options::default()
+    });
+    pila.move_to(300.0, 300.0);
+    let app = pila.client();
+    app.window("a").create();
+    pila.wait_window("a");
+    assert_eq!(window_in(&pila.state(), "a").unwrap()["output"], "eDP-1");
+    lid(&mut pila, true);
+    let state = pila.wait("eDP-1 off", |s| !enabled(s, "eDP-1"));
+    assert!(enabled(&state, "DP-1"));
+    assert_eq!(window_in(&state, "a").unwrap()["output"], "DP-1");
+    lid(&mut pila, false);
+    pila.wait("eDP-1 on", |s| enabled(s, "eDP-1") && enabled(s, "DP-1"));
+}
+
+/// Undocked, the lid leaves the built-in screen alone (the system suspends
+/// or not, as it's set up); a monitor plugged in while it's closed turns the
+/// screen off, and unplugged, back on.
+#[test]
+fn the_lid_turns_the_built_in_screen_off_only_with_a_monitor_on() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("eDP-1:1280x800".into()),
+        ..Options::default()
+    });
+    lid(&mut pila, true);
+    pila.stays("eDP-1 on", Duration::from_millis(200), |s| {
+        enabled(s, "eDP-1")
+    });
+    pila.request(json!({ "cmd": "output_add", "spec": "DP-1:1920x1080" }));
+    pila.wait("eDP-1 off", |s| !enabled(s, "eDP-1") && enabled(s, "DP-1"));
+    pila.request(json!({ "cmd": "output_remove", "name": "DP-1" }));
+    pila.wait("eDP-1 back on", |s| enabled(s, "eDP-1"));
+}
+
 // --- Plugging and unplugging --------------------------------------------------
 
 #[test]

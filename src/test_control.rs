@@ -26,6 +26,7 @@
 //! - `output_add` `spec` (`NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]]`),
 //!   `output_remove` `name`.
 //! - `output_fail_next`: the next time outputs are applied, the backend fails.
+//! - `lid` `closed`: a laptop's lid switch, as libinput reports it.
 //! - `fonts_release`: put fonts held by `PILA_HEADLESS_HOLD_FONTS=1` in place
 //!   (`text::release_held`).
 //! - `spawn` `command`: run a command as a binding would.
@@ -49,7 +50,7 @@ use std::{
 
 use serde_json::{json, Value};
 use smithay::{
-    backend::input::{AxisSource, ButtonState, InputEvent, KeyState, Keycode},
+    backend::input::{AxisSource, ButtonState, InputEvent, KeyState, Keycode, SwitchState},
     input::keyboard::{xkb, Layout},
     reexports::calloop::{generic::Generic, Interest, Mode, PostAction},
     utils::{Physical, Rectangle},
@@ -280,6 +281,23 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
             if !headless::add_output(state, &spec) {
                 return Err("could not add the output".into());
             }
+            json!({})
+        }
+        // A laptop's lid closed or opened, as libinput's lid switch says.
+        "lid" => {
+            let closed = request
+                .get("closed")
+                .and_then(Value::as_bool)
+                .ok_or("lid needs closed: true or false")?;
+            let event = headless::SwitchEvent {
+                time: event_time(),
+                state: if closed {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
+            };
+            state.process_input_event(InputEvent::<TestInput>::SwitchToggle { event });
             json!({})
         }
         "output_remove" => {

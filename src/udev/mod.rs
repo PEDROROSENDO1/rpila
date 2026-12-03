@@ -781,6 +781,11 @@ impl UdevData {
         true
     }
 
+    /// The names of the connected outputs, on or off.
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs.values().map(|s| s.output.name()).collect()
+    }
+
     /// The monitors as wlr-output-management describes them, disabled ones
     /// included, left to right.
     pub fn output_heads(&self) -> Vec<HeadInfo> {
@@ -1238,7 +1243,7 @@ mod tests {
 
     #[test]
     fn built_in_screens_are_recognized_by_connector() {
-        use super::outputs::is_internal;
+        use crate::output_management::is_internal;
         for name in ["eDP-1", "LVDS-1", "DSI-2"] {
             assert!(is_internal(name), "{name}");
         }

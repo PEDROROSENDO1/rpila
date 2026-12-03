@@ -123,6 +123,52 @@ pub struct Outputs {
     pub power: crate::output_power::OutputPowers,
     /// Outputs `power-off-monitors` turned off, back on with any input.
     pub off_until_input: Vec<smithay::output::Output>,
+    /// A laptop's lid is closed (libinput's lid switch): with a monitor
+    /// on, the built-in screen is off (`Pila::effective_output_config`).
+    pub lid_closed: bool,
+}
+
+/// A laptop's built-in screen, by its connector type.
+pub fn is_internal(name: &str) -> bool {
+    ["eDP-", "LVDS-", "DSI-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+impl Pila {
+    /// The lid was closed or opened: with it closed and a monitor on, the
+    /// built-in screen goes off, its windows onto the monitor; opened, it
+    /// comes back. Undocked, the lid changes nothing here: suspending is the
+    /// system's (logind's `HandleLidSwitch`).
+    pub fn set_lid_closed(&mut self, closed: bool) {
+        if self.outputs.lid_closed == closed {
+            return;
+        }
+        info!(closed, "lid");
+        self.outputs.lid_closed = closed;
+        self.apply_outputs();
+    }
+
+    /// Whether an output that isn't built in is connected and set to be on,
+    /// for the lid's rule.
+    fn a_monitor_is_on(&self) -> bool {
+        let names = self
+            .backend
+            .as_ref()
+            .map(|backend| backend.output_names())
+            .unwrap_or_default();
+        names.iter().any(|name| {
+            !is_internal(name) && self.configured_output_config(name).enabled.unwrap_or(true)
+        })
+    }
+
+    /// The lid's rule on `config`, `name`'s: off while the lid is closed if
+    /// it's built in and a monitor is on.
+    pub(crate) fn lid_rule(&self, name: &str, config: &mut crate::config::OutputConfig) {
+        if self.outputs.lid_closed && is_internal(name) && self.a_monitor_is_on() {
+            config.enabled = Some(false);
+        }
+    }
 }
 
 /// Create the global. Called once from `Pila::new`.

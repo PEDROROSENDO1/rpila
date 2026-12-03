@@ -431,8 +431,13 @@ Key flows and invariants:
     `clients::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
     re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains, at the end of
     `scan_connectors` and in `connector_disconnected` before the gone output is unmapped, so its
-    windows move there (no lid/clamshell
-    handling, since logind suspends closed laptops when no external monitor is on).
+    windows move there. A closed lid (libinput's lid switch, `InputEvent::SwitchToggle`:
+    `Pila::set_lid_closed`, then `apply_outputs`) turns internal panels off while a non-internal
+    output is connected and configured on: `Pila::effective_output_config` applies
+    `Pila::lid_rule` on top of `configured_output_config`, so every path that applies outputs
+    follows it, and `scan_connectors` (headless: `remove_output`) re-applies outputs while the
+    lid is closed, for a monitor plugged or unplugged. Undocked, the lid changes nothing: logind
+    suspends or not (`HandleLidSwitch`).
     `fullscreen_request` honors the requested output (`set_fill_state_on`).
   - *Input, gestures, and transforms:* Libinput devices receive keyboard LEDs and
     `[input.touchpad]`/`[input.mouse]`/`[input.trackpoint]` settings (`configure_pointer`;

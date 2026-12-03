@@ -4,7 +4,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
     },
     desktop::Window,
     input::{
@@ -187,6 +187,10 @@ impl Pila {
             InputEvent::GesturePinchEnd { event, .. } => self.on_gesture_pinch_end::<I>(event),
             InputEvent::GestureHoldBegin { event, .. } => self.on_gesture_hold_begin::<I>(event),
             InputEvent::GestureHoldEnd { event, .. } => self.on_gesture_hold_end::<I>(event),
+            // A laptop's lid (`output_management::Outputs::lid_closed`).
+            InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
+                self.set_lid_closed(event.state() == SwitchState::On);
+            }
             _ => {}
         }
         if gesture {

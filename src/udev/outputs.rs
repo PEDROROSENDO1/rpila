@@ -400,6 +400,11 @@ pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
         scan_device(state, node);
     }
     retrain_bad_links(state);
+    // With the lid closed, a monitor that came or went turns the built-in
+    // screen off or back on (`Pila::lid_rule`).
+    if state.outputs.lid_closed {
+        state.apply_outputs();
+    }
     // Once every new output is set up (or failed to be).
     keep_a_screen_on(state);
     // And the room for uploads, once for the outputs that came and went.
@@ -883,13 +888,6 @@ pub(super) fn apply_vrr(surface: &OutputSurface) {
     }
 }
 
-/// A laptop's built-in screen, by its connector type.
-pub(super) fn is_internal(name: &str) -> bool {
-    ["eDP-", "LVDS-", "DSI-"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-}
-
 /// With no output left on (the external monitor went, and the config turns the
 /// built-in screen off), the built-in screen comes back: there'd be nothing to
 /// see otherwise, not even how to change that.
@@ -903,7 +901,7 @@ pub(super) fn keep_a_screen_on(state: &mut Pila) {
     let internal: Vec<OutputId> = data
         .outputs
         .iter()
-        .filter(|(_, s)| is_internal(&s.output.name()))
+        .filter(|(_, s)| crate::output_management::is_internal(&s.output.name()))
         .map(|(id, _)| *id)
         .collect();
     if internal.is_empty() {

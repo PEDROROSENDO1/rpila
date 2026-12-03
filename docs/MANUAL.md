@@ -378,6 +378,12 @@ to see connected monitor names, makes, and models.
 Runtime tools (`wlr-randr`, desktop display settings) can adjust monitors on the fly; their changes
 remain in effect until you edit that monitor's `[[output]]` block in `config.toml`.
 
+**Closing a laptop's lid.** With an external monitor on, closing the lid turns the built-in screen
+(`eDP`, `LVDS` or `DSI`) off and moves its windows to the monitor; opening it turns the screen back
+on. Plugging a monitor in with the lid closed does the same, and unplugging the last one brings the
+built-in screen back. Without a monitor, the lid leaves the screen alone: whether the laptop
+suspends is the system's setting (logind's `HandleLidSwitch` and `HandleLidSwitchDocked`).
+
 **Monitors on a second GPU (experimental).** On dual-GPU laptops, HDMI or DisplayPort ports are
 often wired to the discrete GPU, and some docks contain their own GPU. Pila leaves secondary-GPU
 outputs disabled by default because they haven't yet been tested on real multi-GPU hardware. Set
