@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Added:** `Mod+Escape` (`toggle-shortcuts-inhibit`) takes Pila's keys back from a window that
+  inhibits shortcuts or grabs the keyboard (a VM, a remote desktop) without leaving it, and gives
+  them back to it when pressed again.
 - **Added:** `allow-when-locked = true` lets a `spawn` binding run on the lock screen. The default
   volume, brightness and media keys have it.
 - **Added:** the `reload-config` action reads the config file again at once, for a script that

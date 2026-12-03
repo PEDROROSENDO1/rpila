@@ -343,13 +343,14 @@ impl Pila {
                 // the layout to type a password) and spawn bindings allowed
                 // there (`allow-when-locked`: volume, brightness); debug
                 // builds keep Quit to escape a nested session. A client
-                // inhibiting shortcuts gets them, but never Quit.
+                // inhibiting shortcuts gets them, but never Quit nor the way
+                // out of its inhibitor (`escapes_inhibitor`).
                 let allowed = |state: &Pila, action: &Action, when_locked: bool| {
                     (!state.is_locked()
                         || action.runs_while_locked()
                         || when_locked
                         || (cfg!(debug_assertions) && action.quits()))
-                        && (!inhibited || action.quits())
+                        && (!inhibited || action.escapes_inhibitor())
                 };
                 let sym = handle.raw_latin_sym_or_raw_current_sym();
                 match key_state {
@@ -509,7 +510,7 @@ impl Pila {
             // The checks a press goes through (`on_keyboard`), again.
             let allowed = (!state.is_locked() || action.runs_while_locked() || when_locked)
                 && state.window_menu.is_none()
-                && (!state.shortcuts_inhibited() || action.quits());
+                && (!state.shortcuts_inhibited() || action.escapes_inhibitor());
             if !allowed {
                 state.input.binding_repeat = None;
                 return TimeoutAction::Drop;
@@ -567,6 +568,28 @@ impl Pila {
             .keyboard_shortcuts_inhibitor_for_surface(&surface)
             .is_some_and(|inhibitor| inhibitor.is_active())
             || crate::xwayland::has_keyboard_grab(&self.seat, &surface)
+    }
+
+    /// `toggle-shortcuts-inhibit`: the focused surface's active inhibitor (or
+    /// X11 keyboard grab) stops holding Pila's keys; one that doesn't
+    /// anymore holds them again. A new inhibitor or grab holds them at once.
+    pub(crate) fn toggle_shortcuts_inhibit(&mut self) {
+        let Some(focus) = self.keyboard_focus() else {
+            return;
+        };
+        let surface = self.popup_root(&focus).unwrap_or(focus);
+        if crate::xwayland::toggle_keyboard_grab(&self.seat, &surface) {
+            return;
+        }
+        if let Some(inhibitor) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface) {
+            if inhibitor.is_active() {
+                tracing::debug!("shortcuts inhibitor escaped");
+                inhibitor.inactivate();
+            } else {
+                tracing::debug!("shortcuts inhibitor restored");
+                inhibitor.activate();
+            }
+        }
     }
 
     /// Send a key past Pila's filter on to the keyboard's grab, or to the

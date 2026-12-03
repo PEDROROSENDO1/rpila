@@ -133,7 +133,10 @@ Key flows and invariants:
     X11 window holds an `XGrabKeyboard` grab (`xwayland::has_keyboard_grab`, without taking
     Smithay's single keyboard grab away from an input method). `Quit` and `ConfirmQuit`
     (`Action::quits`) bypass shortcuts inhibitors (and in debug builds bypass lock, with
-    `ConfirmQuit` quitting immediately).
+    `ConfirmQuit` quitting immediately), and so does `ToggleShortcutsInhibit`
+    (`Action::escapes_inhibitor`): `Pila::toggle_shortcuts_inhibit` inactivates the focused
+    surface's inhibitor, or activates it again, and for an X11 grab flips whether it holds Pila's
+    keys (`xwayland::toggle_keyboard_grab`); a new inhibitor or grab holds them at once.
 - **Keyboard layouts** (`keyboard_layout.rs`, `[keyboard] layout`): `keyboard_layouts` gives
   the layout names and the one in use, for `pila msg keyboard` and its events;
   `switch_layout` (`switch-layout`, which runs while locked) steps with wrap-around or picks a

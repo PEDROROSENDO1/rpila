@@ -801,6 +801,42 @@ fn quit_still_works_with_an_inhibitor() {
     assert!(pila.wait_exit().success());
 }
 
+/// The way out of a window that inhibits shortcuts (a VM, a remote desktop):
+/// `toggle-shortcuts-inhibit` (Mod+Escape) gets past the inhibitor, gives
+/// Pila its keys back and, pressed again, gives them to the window again.
+#[test]
+fn toggle_shortcuts_inhibit_escapes_an_inhibitor_and_restores_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("vm").create();
+    pila.wait_focus("vm");
+    let manager: ZwpKeyboardShortcutsInhibitManagerV1 =
+        client.bind("zwp_keyboard_shortcuts_inhibit_manager_v1", 1);
+    let _inhibitor = manager.inhibit_shortcuts(
+        &client.surface(window),
+        &client.seat(),
+        &client.qh,
+        "inhibitor".into(),
+    );
+    client.flush();
+    client.wait_logged("inhibitor", "Active");
+    pila.wait("inhibited", |s| s["shortcuts_inhibited"] == true);
+    pila.combo("Super+Escape");
+    client.wait_logged("inhibitor", "Inactive");
+    pila.wait("Pila's keys", |s| s["shortcuts_inhibited"] == false);
+    pila.combo("Super+Shift+q");
+    client.wait("close request", |s| s.windows[window.0].close_requested);
+    pila.combo("Super+Escape");
+    client.wait("the inhibitor active again", |s| {
+        s.logged("inhibitor")
+            .iter()
+            .filter(|event| event.contains("Active"))
+            .count()
+            == 2
+    });
+    pila.wait("inhibited again", |s| s["shortcuts_inhibited"] == true);
+}
+
 #[test]
 fn an_inhibitor_only_counts_while_its_surface_has_focus() {
     let mut pila = TestPila::start();

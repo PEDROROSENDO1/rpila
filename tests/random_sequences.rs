@@ -137,6 +137,7 @@ const ACTIONS: &[&str] = &[
     "show-desktop",
     "show-shortcuts",
     "reload-config",
+    "toggle-shortcuts-inhibit",
     "overview",
     "overview open",
     "overview close",

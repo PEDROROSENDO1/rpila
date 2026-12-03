@@ -121,6 +121,7 @@ or login session, and **Alt** when running nested. Set `mod` in your config to `
 | `Alt+space` | Open the focused window's menu (`window-menu`), regardless of what `mod` is set to |
 | `Mod+Shift+E` | Quit Pila, after asking (`confirm-quit`; `quit` doesn't ask) |
 | `Mod+Shift+slash` | `Mod+?`: toggle the shortcuts cheatsheet (any key or click dismisses it) |
+| `Mod+Escape` | Take Pila's keys back from a window that inhibits shortcuts (a VM, a remote desktop), or give them back to it (`toggle-shortcuts-inhibit`) |
 | `Mod` + left drag | Move a window from anywhere inside it |
 | `Mod` + right drag | Resize a window from its nearest corner |
 | `Ctrl+Alt+F1` to `F12` | Switch to another virtual terminal (bare metal only) |
@@ -602,6 +603,9 @@ Programs and session:
 - `show-shortcuts`: toggle the shortcuts cheatsheet.
 - `reload-config`: read the config file again now, as saving it does (`pila msg action
   reload-config` from a script that changed it; `pila msg config` then says whether it's in use).
+- `toggle-shortcuts-inhibit`: take Pila's keys back from the focused window that inhibits
+  shortcuts or grabs the keyboard, or give them back to it. It runs even while that window has
+  the keys.
 - `switch-layout <n|next|prev>`: switch to the `n`th keyboard layout of `[keyboard] layout`
   (counting from 1), or the next or previous one (wrapping around); works while locked, to type
   the password in another layout.
@@ -1161,8 +1165,10 @@ Xwayland uninstalled has the same effect.
 
 **Keyboard grabs and shortcuts inhibition:** Fullscreen VMs, remote desktops, and apps using
 `keyboard-shortcuts-inhibit` or `XGrabKeyboard` receive Pila's keybindings and touchpad gestures
-while focused (except `quit` and `confirm-quit`, so `Mod+Shift+E` still works). Clicking another
-window always releases focus.
+while focused (except `quit`, `confirm-quit` and `toggle-shortcuts-inhibit`, so `Mod+Shift+E`
+and `Mod+Escape` still work). `Mod+Escape` gives Pila its keys back while the window stays
+focused, until it's pressed again or the app asks again; clicking another window always releases
+focus.
 
 **X11 launchers:** Launchers like `dmenu` (`launcher = "dmenu_run"`) receive keyboard focus when
 opened (even over Wayland windows) and return focus on close, while X11 menus and tooltips don't

@@ -284,6 +284,10 @@ pub enum Action {
     /// Read the config file again now, as a save does after it settles
     /// (`config_reload.rs`).
     ReloadConfig,
+    /// Give Pila its keys back from the focused window inhibiting shortcuts
+    /// (keyboard-shortcuts-inhibit, an X11 keyboard grab), or give them to
+    /// it again (`Pila::toggle_shortcuts_inhibit`).
+    ToggleShortcutsInhibit,
     /// Open or close the overview (`overview.rs`).
     Overview(OverviewAction),
     /// Go to another output, or send the focused window there (`stacking.rs`).
@@ -366,6 +370,12 @@ impl Action {
     /// nor (in debug builds, to escape a nested session) the lock stops it.
     pub(crate) fn quits(&self) -> bool {
         matches!(self, Action::Quit | Action::ConfirmQuit)
+    }
+
+    /// What a window inhibiting shortcuts doesn't get: quitting, and the
+    /// way out of its inhibitor.
+    pub(crate) fn escapes_inhibitor(&self) -> bool {
+        self.quits() || *self == Action::ToggleShortcutsInhibit
     }
 
     /// `None` for `"none"`, which removes a binding.
@@ -480,6 +490,7 @@ pub(super) const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("show-desktop", Action::ShowDesktop),
     ("show-shortcuts", Action::ShowShortcuts),
     ("reload-config", Action::ReloadConfig),
+    ("toggle-shortcuts-inhibit", Action::ToggleShortcutsInhibit),
     ("overview", Action::Overview(OverviewAction::Toggle)),
     ("power-off-monitors", Action::PowerOffMonitors),
     ("power-on-monitors", Action::PowerOnMonitors),
@@ -557,6 +568,7 @@ action_examples! {
     Action::ShowDesktop => Action::ShowDesktop,
     Action::ShowShortcuts => Action::ShowShortcuts,
     Action::ReloadConfig => Action::ReloadConfig,
+    Action::ToggleShortcutsInhibit => Action::ToggleShortcutsInhibit,
     Action::Overview(_) => Action::Overview(OverviewAction::Toggle),
     Action::FocusOutput(_) => Action::FocusOutput(OutputTarget::Next),
     Action::MoveToOutput(_) => Action::MoveToOutput(OutputTarget::Next),

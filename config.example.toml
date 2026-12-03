@@ -291,6 +291,9 @@ tap = true                       # tap to click
 #   grow-width, shrink-width, grow-height, shrink-height, center,
 #   toggle-always-on-top, toggle-all-workspaces, show-desktop, show-shortcuts,
 #   reload-config (read this file again now, as saving it does),
+#   toggle-shortcuts-inhibit (take the keys back from a window that inhibits
+#   Pila's shortcuts, such as a VM or remote desktop, or give them back to it;
+#   runs even while that window has them),
 #   overview, overview <open|close>,
 #   focus-output <next|prev>, move-to-output <next|prev>,
 #   workspace <n|next|prev>, move-to-workspace <n|next|prev>
@@ -378,6 +381,7 @@ tap = true                       # tap to click
 "Alt+space" = "window-menu"        # focused window menu; works regardless of `mod`
 "Mod+Shift+E" = "confirm-quit"
 "Mod+Shift+slash" = "show-shortcuts"  # Mod+?
+"Mod+Escape" = "toggle-shortcuts-inhibit"
 
 # Direct screen-capture permissions (wlr-screencopy and ext-image-copy-capture).
 # Off by default: any unsandboxed program may capture the screen (sandboxed

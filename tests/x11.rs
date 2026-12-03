@@ -1832,6 +1832,40 @@ fn an_x11_keyboard_grab_gets_pilas_keys_while_focused() {
     });
 }
 
+/// `toggle-shortcuts-inhibit` (Mod+Escape) gets Pila's keys back from an X11
+/// app holding a keyboard grab, and gives them to it again.
+#[test]
+fn toggle_shortcuts_inhibit_escapes_an_x11_keyboard_grab() {
+    use x11rb::protocol::xproto::GrabMode;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let window = x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
+    x.conn
+        .grab_keyboard(
+            false,
+            window,
+            x11rb::CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    pila.wait("the grab", |s| s["shortcuts_inhibited"] == true);
+    pila.combo("Super+Escape");
+    pila.wait("Pila's keys", |s| s["shortcuts_inhibited"] == false);
+    pila.combo("Super+m");
+    pila.wait("maximized", |s| {
+        x11_window(s, "XApp").is_some_and(|w| w["maximized"] == true)
+    });
+    pila.combo("Super+Escape");
+    pila.wait("the app's keys again", |s| s["shortcuts_inhibited"] == true);
+}
+
 /// An X11 keyboard grab doesn't hold the focus: a click on another window
 /// takes it, and Pila's bindings work there.
 #[test]

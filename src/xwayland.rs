@@ -823,9 +823,17 @@ impl Pila {
 }
 
 /// The X11 surface whose app grabbed the keyboard (XGrabKeyboard, through
-/// xwayland-keyboard-grab), on the seat's user data, until Xwayland lets go.
+/// xwayland-keyboard-grab), on the seat's user data, until Xwayland lets go;
+/// and whether it holds Pila's keys (`toggle-shortcuts-inhibit` lets go of
+/// them, or takes them again).
 #[derive(Default)]
-struct XWaylandGrab(std::sync::Mutex<Option<(WlSurface, XWaylandKeyboardGrab<Pila>)>>);
+struct XWaylandGrab(std::sync::Mutex<Option<GrabbedSurface>>);
+
+struct GrabbedSurface {
+    surface: WlSurface,
+    grab: XWaylandKeyboardGrab<Pila>,
+    holds_keys: bool,
+}
 
 impl XWaylandKeyboardGrabHandler for Pila {
     /// Not Smithay's keyboard grab: it would hold the focus where it is
@@ -837,7 +845,11 @@ impl XWaylandKeyboardGrabHandler for Pila {
     fn grab(&mut self, surface: WlSurface, seat: Seat<Self>, grab: XWaylandKeyboardGrab<Self>) {
         debug!(surface = ?surface.id(), "X11 keyboard grab");
         let slot = seat.user_data().get_or_insert(XWaylandGrab::default);
-        *slot.0.locked() = Some((surface, grab));
+        *slot.0.locked() = Some(GrabbedSurface {
+            surface,
+            grab,
+            holds_keys: true,
+        });
     }
 
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<KeyboardFocus> {
@@ -868,14 +880,39 @@ fn override_redirect_takes_keyboard(surface: &X11Surface) -> bool {
     !menu_like && surface.input_model() != WmInputModel::None
 }
 
-/// Whether `surface`'s app holds an X11 keyboard grab on `seat`.
+/// Whether `surface`'s app holds an X11 keyboard grab on `seat` that holds
+/// Pila's keys.
 pub fn has_keyboard_grab(seat: &Seat<Pila>, surface: &WlSurface) -> bool {
     seat.user_data().get::<XWaylandGrab>().is_some_and(|slot| {
         slot.0
             .locked()
             .as_ref()
-            .is_some_and(|(grabbed, grab)| grab.grab().is_alive() && grabbed == surface)
+            .is_some_and(|grabbed| grabbed.holds_keys && grabbed.is(surface))
     })
+}
+
+/// `toggle-shortcuts-inhibit` for `surface`'s X11 keyboard grab: whether
+/// its app holds one, whose hold on Pila's keys is let go of or taken again.
+pub fn toggle_keyboard_grab(seat: &Seat<Pila>, surface: &WlSurface) -> bool {
+    let Some(slot) = seat.user_data().get::<XWaylandGrab>() else {
+        return false;
+    };
+    let mut grabbed = slot.0.locked();
+    match grabbed.as_mut() {
+        Some(grabbed) if grabbed.is(surface) => {
+            grabbed.holds_keys = !grabbed.holds_keys;
+            debug!(holds_keys = grabbed.holds_keys, "X11 keyboard grab toggled");
+            true
+        }
+        _ => false,
+    }
+}
+
+impl GrabbedSurface {
+    /// A live grab of `surface`'s.
+    fn is(&self, surface: &WlSurface) -> bool {
+        self.grab.grab().is_alive() && self.surface == *surface
+    }
 }
 
 impl XWaylandShellHandler for Pila {
