@@ -600,6 +600,9 @@ pub struct ScenePicker {
     pub previews: Vec<(String, Rectangle<i32, Logical>)>,
     /// The windows shown and where each one's preview fits in its row.
     pub windows: Vec<(Window, Rectangle<i32, Logical>)>,
+    /// In a capture's scene, those blocked out of captures
+    /// (`block_out::mark`): a black box where their previews are.
+    pub blocked_out: Vec<Window>,
     pub selected: usize,
     /// All screens is selected: the outputs are, together.
     pub all_selected: bool,
@@ -1184,6 +1187,7 @@ impl Pila {
             layout,
             previews,
             windows: shown_windows,
+            blocked_out: Vec::new(),
             selected: shown.selected,
             all_selected: matches!(shown.sources.get(shown.selected), Some(Source::AllOutputs)),
             share_armed: shown.armed()
@@ -1642,7 +1646,11 @@ pub fn elements(
         .windows
         .retain(|(window, _)| view.windows.iter().any(|(w, _)| w == window));
     for (window, tile) in &view.windows {
-        if let Some(element) = crate::switcher_view::preview(
+        if view.blocked_out.contains(window) {
+            elements.push(crate::block_out::preview_element(
+                renderer, window, *tile, origin, scale,
+            ));
+        } else if let Some(element) = crate::switcher_view::preview(
             renderer,
             &mut buffers.windows,
             window,

@@ -1703,6 +1703,23 @@ fn window_tree_elements(
     elements
 }
 
+/// Where a popup of `PopupManager::popups_for_surface` is, global: at
+/// `origin` (its root's window geometry, a layer surface's top-left) plus
+/// its `offset`, its window geometry; without one, as Smithay places a popup
+/// then, its surface tree's extent from its surface's top-left.
+pub(crate) fn popup_rect(
+    popup: &smithay::desktop::PopupKind,
+    origin: Point<i32, Logical>,
+    offset: Point<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    let geometry = popup.geometry();
+    if !geometry.is_empty() {
+        return Rectangle::new(origin + offset, geometry.size);
+    }
+    let tree = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+    Rectangle::new(origin + offset - geometry.loc + tree.loc, tree.size)
+}
+
 /// The popups of `root` (a toplevel's or a layer surface's) from the `first`th
 /// on, front to back as `PopupManager::popups_for_surface` gives them and
 /// Smithay's `render_elements` draw them, placed from `location` plus `base`

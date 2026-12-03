@@ -1012,6 +1012,64 @@ fn the_picker_switches_between_screens_and_windows() {
     assert_eq!(streams.len(), 1);
 }
 
+/// A window blocked out of captures (`block-out-from`) shows in the share
+/// picker's list as any other, and a screen cast already running while the
+/// picker is open has a black box where its preview is.
+#[test]
+fn a_blocked_windows_preview_in_the_picker_is_black_in_a_cast() {
+    let (mut pila, bus, pipewire) = start_with("HEADLESS-1:1280x720");
+    pila.write_config("[[window-rule]]\napp-id = \"secret\"\nblock-out-from = \"capture\"\n");
+    pila.wait_log("config reloaded");
+    let client = pila.client();
+    client.window("other").size(300, 200).color(GREEN).create();
+    pila.wait_focus("other");
+    client
+        .window("secret")
+        .size(400, 300)
+        .color([255, 255, 0, 0])
+        .create();
+    pila.wait_focus("secret");
+    pila.move_to(5.0, 700.0);
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let node = share(&mut pila, &mut portal, "cast");
+    let consumer = pipewire.consume(node);
+    consumer.wait_frame("the screen", |f| f.width == 1280 && f.height == 720);
+
+    let _second = portal.request_sources("second", "org.example.Browser", 1, 3);
+    wait_picker(&mut pila);
+    let picker = show_tab(&mut pila, "Windows");
+    pila.wait("the windows' previews", |s| {
+        s["share_picker"]["window_previews"] == 2
+    });
+    pila.settle();
+    let index = picker["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s == "secret")
+        .unwrap();
+    let (cx, cy) = tile_of(&picker, index);
+    let slot = picker["tile_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|i| i == index)
+        .unwrap();
+    let (tx, _, tw, _) = rect(&picker["tiles"][slot]);
+    // Its preview, at the row's left, red on the screen.
+    let x = (tx..tx + tw)
+        .step_by(2)
+        .find(|x| pila.pixel(*x as f64, cy) == [255, 0, 0, 255])
+        .unwrap_or_else(|| panic!("no preview of it in its row on the screen"));
+    let (x, y) = (x as u32 + 4, cy as u32);
+    let _ = cx;
+    let frame = consumer.wait_frame("the picker's windows", |f| {
+        f.width == 1280 && (f.rgba(x, y) == [0, 0, 0, 255] || f.rgba(x, y) == [255, 0, 0, 255])
+    });
+    assert_eq!(frame.rgba(x, y), [0, 0, 0, 255], "its preview in the cast");
+}
+
 /// An app that may share only windows sees them alone, the one used last
 /// selected first.
 #[test]

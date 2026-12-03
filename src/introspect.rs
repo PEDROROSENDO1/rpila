@@ -4,10 +4,7 @@
 
 use serde_json::{json, Value};
 use smithay::{
-    desktop::{
-        layer_map_for_output, utils::bbox_from_surface_tree, PopupKeyboardGrab, PopupManager,
-        Window,
-    },
+    desktop::{layer_map_for_output, PopupKeyboardGrab, PopupManager, Window},
     input::pointer::CursorImageStatus,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle},
@@ -148,14 +145,9 @@ impl Pila {
         let mut popups = Vec::new();
         for (owner, root, origin) in roots {
             for (popup, offset) in PopupManager::popups_for_surface(&root) {
-                // Without a window geometry, the surface tree's extent.
-                let mut geo = popup.geometry();
-                if geo.is_empty() {
-                    geo = bbox_from_surface_tree(popup.wl_surface(), (0, 0));
-                }
                 popups.push(json!({
                     "owner": owner,
-                    "geometry": rect(Rectangle::new(origin + offset, geo.size)),
+                    "geometry": rect(crate::render::popup_rect(&popup, origin, offset)),
                 }));
             }
         }

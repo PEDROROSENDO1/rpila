@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** a window blocked out of captures (`block-out-from = "capture"`) no longer shows
+  in a screen cast or screenshot taken while the share picker is open: its preview in the
+  picker's list is a black box there, as it is in the switcher.
+- **Fixed:** a blocked window's menus are black in captures where they are, also for apps whose
+  menus don't set a window geometry.
+- **Fixed:** a drag started in an app with a blocked window no longer shows its icon (often a
+  thumbnail of what's dragged) in captures.
+
 ## 0.11.1 (2026-12-02)
 
 - **Added:** `PILA_DEBUG_DAMAGE=1` tints red what each frame redraws, and the

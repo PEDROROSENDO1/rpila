@@ -9,10 +9,16 @@
 //! the black boxes they're drawn as (`SceneWindow::blocked_out`,
 //! `SceneLayer::blocked_out`): a window's frame (title bar included) and each
 //! of its popups, moved and scaled where an effect draws it (the overview,
-//! opening, closing). What would show them otherwise goes from that scene: their
-//! closing or resizing ghosts, their tiles in the switcher, a workspace slide
-//! while any window is blocked, on the scene or off it (the slide is drawn
-//! from pictures of the screen; the capture shows where it ends). Each
+//! opening, closing), and their previews' boxes in the switcher and the share
+//! picker (`SceneTile::blocked_out`, `ScenePicker::blocked_out`), whose
+//! textures, shared with the screen, stay as they are. What would show them
+//! otherwise goes from that scene: their closing or resizing ghosts, a
+//! workspace slide while any window is blocked, on the scene or off it (the
+//! slide is drawn from pictures of the screen; the capture shows where it
+//! ends), and a drag's icon from an app with a blocked window
+//! (`Pila::dnd_icon_blocked`: an icon is its client's, which no rule
+//! matches). `mark` names every field of `Scene`, so a new one is decided on
+//! there. Each
 //! box is a `SolidColorBuffer` kept in the surface's user data
 //! (`BlackBoxes`), so a capture's damage tracker sees the same element from
 //! one frame to the next. Such a scene's blurred backdrops and overview
@@ -28,13 +34,13 @@ use std::cell::RefCell;
 use smithay::{
     backend::renderer::{element::solid::SolidColorBuffer, gles::GlesRenderer},
     desktop::{LayerSurface, PopupManager, Window},
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Logical, Point, Rectangle, Scale},
     wayland::seat::WaylandFocus,
 };
 
 use crate::{
-    render::{FrameInput, PilaRenderElement, Scene, SceneLayer, SceneWindow},
+    render::{FrameInput, PilaRenderElement, Scene, SceneLayer, SceneModal, SceneWindow},
     rules::BlockOutFrom,
     Pila,
 };
@@ -51,6 +57,12 @@ struct BlackBoxes(RefCell<Vec<SolidColorBuffer>>);
 #[derive(Default)]
 struct AloneBox(RefCell<SolidColorBuffer>);
 
+/// The black box a blocked window's preview is captured as (its tile in the
+/// switcher, its row in the share picker), in its user data (apart from
+/// `BlackBoxes`: both may be drawn in the same capture).
+#[derive(Default)]
+struct PreviewBox(RefCell<SolidColorBuffer>);
+
 /// Whether a rule blocks `window` out of captures.
 pub fn window_blocked(window: &Window) -> bool {
     crate::rules::with_window_props(window, |props| {
@@ -66,21 +78,67 @@ pub fn layer_blocked(layer: &LayerSurface) -> bool {
 /// What `scene` shows of a capture: blocked windows and layer surfaces
 /// black, and what would show them otherwise left out. `blocked_elsewhere`:
 /// a window off the scene is blocked (one on the workspace a slide leaves
-/// is in its pictures). Returns whether anything is blocked; then the scene
-/// is `Scene::blocked_out`, with blurred backdrops and thumbnails of its own.
-pub fn mark(scene: &mut Scene, blocked_elsewhere: bool) -> bool {
-    let mut any = mark_windows(&mut scene.windows);
-    any |= mark_layers(scene.upper.iter_mut().chain(&mut scene.lower));
-    let ghosts = scene.ghosts.len() + scene.layer_ghosts.len();
-    scene.ghosts.retain(|ghost| !ghost.blocked_out);
-    scene.layer_ghosts.retain(|ghost| !ghost.blocked_out);
-    any |= ghosts != scene.ghosts.len() + scene.layer_ghosts.len();
-    if let Some(switcher) = &mut scene.switcher {
-        let tiles = switcher.tiles.len();
-        switcher.tiles.retain(|tile| !window_blocked(&tile.window));
-        any |= tiles != switcher.tiles.len();
+/// is in its pictures). `icon_blocked`: the drag's icon is from an app with
+/// a blocked window (`Pila::dnd_icon_blocked`). Returns whether anything is
+/// blocked; then the scene is `Scene::blocked_out`, with blurred backdrops
+/// and thumbnails of its own.
+pub fn mark(scene: &mut Scene, blocked_elsewhere: bool, icon_blocked: bool) -> bool {
+    // Every field named, none left to `..`: a new one doesn't build here
+    // until it's decided whether it can show a blocked window and how a
+    // capture hides it; the sweep in tests/capture.rs then draws it too.
+    let Scene {
+        windows,
+        upper,
+        lower,
+        ghosts,
+        layer_ghosts,
+        switcher,
+        overview,
+        slide,
+        modal,
+        dnd_icon,
+        blocked_out,
+        // Pila's own, or no window's pixels: drawn as they are.
+        locked: _,
+        lock_surfaces: _,
+        snap_preview: _,
+        window_menu: _,
+        hidden_windows: _,
+        corner_radius: _,
+        rounded_corners: _,
+        shortcuts: _,
+        shared_regions: _,
+        capture_lights: _,
+        outline_buffers: _,
+        colors: _,
+    } = scene;
+    let mut any = mark_windows(windows);
+    any |= mark_layers(upper.iter_mut().chain(lower));
+    let count = ghosts.len() + layer_ghosts.len();
+    ghosts.retain(|ghost| !ghost.blocked_out);
+    layer_ghosts.retain(|ghost| !ghost.blocked_out);
+    any |= count != ghosts.len() + layer_ghosts.len();
+    if let Some(switcher) = switcher {
+        for tile in &mut switcher.tiles {
+            tile.blocked_out = window_blocked(&tile.window);
+            any |= tile.blocked_out;
+        }
     }
-    if let Some(overview) = &mut scene.overview {
+    if let Some(SceneModal::SharePicker(picker)) = modal {
+        picker.blocked_out = picker
+            .windows
+            .iter()
+            .map(|(window, _)| window)
+            .filter(|window| window_blocked(window))
+            .cloned()
+            .collect();
+        any |= !picker.blocked_out.is_empty();
+    }
+    // A drag's icon is its app's, matched by no rule: blocked with the app.
+    if icon_blocked && dnd_icon.take().is_some() {
+        any = true;
+    }
+    if let Some(overview) = overview {
         let mut thumbs = false;
         for thumb in &mut overview.thumbs {
             thumbs |= mark_windows(&mut thumb.windows);
@@ -91,14 +149,14 @@ pub fn mark(scene: &mut Scene, blocked_elsewhere: bool) -> bool {
         }
         any |= thumbs;
     }
-    if (any || blocked_elsewhere) && scene.slide.is_some() {
-        scene.slide = None;
-        for entry in &mut scene.windows {
+    if (any || blocked_elsewhere) && slide.is_some() {
+        *slide = None;
+        for entry in windows.iter_mut() {
             entry.slid = None;
         }
         any = true;
     }
-    scene.blocked_out = any;
+    *blocked_out = any;
     any
 }
 
@@ -142,7 +200,7 @@ fn mark_layers<'a>(layers: impl Iterator<Item = &'a mut SceneLayer>) -> bool {
 /// Where `root`'s popups are, global, its own geometry's origin at `base`.
 fn popup_boxes(root: &WlSurface, base: Point<i32, Logical>) -> Vec<Rectangle<i32, Logical>> {
     PopupManager::popups_for_surface(root)
-        .map(|(popup, offset)| Rectangle::new(base + offset, popup.geometry().size))
+        .map(|(popup, offset)| crate::render::popup_rect(&popup, base, offset))
         .collect()
 }
 
@@ -199,6 +257,8 @@ fn shows_any(scene: &Scene) -> bool {
                 .iter()
                 .any(|tile| window_blocked(&tile.window))
         })
+        || matches!(&scene.modal, Some(SceneModal::SharePicker(picker))
+            if picker.windows.iter().any(|(window, _)| window_blocked(window)))
         || scene.overview.as_ref().is_some_and(|overview| {
             overview.thumbs.iter().any(|thumb| {
                 thumb
@@ -208,6 +268,21 @@ fn shows_any(scene: &Scene) -> bool {
                     || thumb.layers.iter().any(|entry| layer_blocked(&entry.layer))
             })
         })
+}
+
+/// The black box over `rect` (global) where blocked `window`'s preview
+/// would be, relative to `origin`.
+pub(crate) fn preview_element(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    rect: Rectangle<i32, Logical>,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> PilaRenderElement {
+    let preview = window.user_data().get_or_insert(PreviewBox::default);
+    let mut buffer = preview.0.borrow_mut();
+    buffer.update(rect.size, BLACK);
+    crate::render::solid_element(renderer, &buffer, rect.loc - origin, None, 1.0, scale)
 }
 
 /// `window`, blocked out, captured alone: black over its geometry, the
@@ -229,7 +304,8 @@ impl Pila {
     pub fn capture_input(&mut self) -> FrameInput {
         let mut input = self.frame_input();
         let elsewhere = self.blocked_off_scene(&input.scene);
-        if !mark(&mut input.scene, elsewhere) {
+        let icon = self.dnd_icon_blocked(&input.scene);
+        if !mark(&mut input.scene, elsewhere, icon) {
             // What captures kept apart while something was blocked.
             self.blur.forget_captures();
             self.overview.forget_capture_thumbnails();
@@ -271,9 +347,26 @@ impl Pila {
                 .any(window_blocked)
     }
 
+    /// Whether `scene` shows a drag's icon from an app (a client) with a
+    /// window blocked out of captures.
+    fn dnd_icon_blocked(&self, scene: &Scene) -> bool {
+        let Some(client) = scene.dnd_icon.as_ref().and_then(|(icon, _)| icon.client()) else {
+            return false;
+        };
+        self.space
+            .elements()
+            .chain(self.off_space_windows())
+            .filter(|window| window_blocked(window))
+            .any(|window| {
+                window
+                    .wl_surface()
+                    .is_some_and(|surface| surface.client().as_ref() == Some(&client))
+            })
+    }
+
     /// Whether the screen's `scene` shows something blocked out of
     /// captures: then a capture can't be a frame shown on the screen.
     pub fn shows_blocked(&self, scene: &Scene) -> bool {
-        shows_any(scene) || self.blocked_off_scene(scene)
+        shows_any(scene) || self.blocked_off_scene(scene) || self.dnd_icon_blocked(scene)
     }
 }

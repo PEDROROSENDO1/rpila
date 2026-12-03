@@ -107,6 +107,9 @@ pub struct SceneTile {
     pub rect: Rectangle<i32, Logical>,
     pub selected: bool,
     pub title: String,
+    /// In a capture's scene, its window is blocked out of captures
+    /// (`block_out::mark`): a black box where its preview is, no title.
+    pub blocked_out: bool,
 }
 
 /// What `Pila::scene` gives the renderer of the switcher shown.
@@ -246,6 +249,7 @@ impl Pila {
                         &crate::foreign_toplevel::title(window),
                         &crate::foreign_toplevel::app_id(window),
                     ),
+                    blocked_out: false,
                 }
             })
             .collect();
@@ -320,47 +324,36 @@ pub fn elements(
 ) -> Vec<PilaRenderElement> {
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
-    let buffer_scale = crate::scale::buffer_scale(scale);
     let mut elements = Vec::new();
-    // Textures of windows no longer shown go.
+    // Textures of windows no longer shown go (a blocked one's stays).
     buffers
         .previews
         .retain(|(window, _)| view.tiles.iter().any(|t| &t.window == window));
 
     for tile in &view.tiles {
-        // The title, under the preview.
-        let color = if tile.selected {
-            colors.hover_icon
-        } else {
-            colors.icon
-        };
-        let at =
-            tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING + PREVIEW.1 + CAPTION_GAP));
-        elements.extend(crate::panel::label(
-            renderer,
-            &mut buffers.titles,
-            (tile.title.clone(), buffer_scale, tile.selected),
-            &tile.title,
-            color,
-            (PREVIEW.0, CAPTION),
-            at,
-            origin,
-            scale,
-        ));
-        // The preview.
         let area = Rectangle::new(
             tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING)),
             PREVIEW.into(),
         );
-        if let Some(element) = preview(
-            renderer,
-            &mut buffers.previews,
-            &tile.window,
-            area,
-            origin,
-            scale,
-        ) {
-            elements.push(element);
+        if tile.blocked_out {
+            elements.push(crate::block_out::preview_element(
+                renderer,
+                &tile.window,
+                area,
+                origin,
+                scale,
+            ));
+        } else {
+            tile_elements(
+                renderer,
+                buffers,
+                tile,
+                area,
+                colors,
+                origin,
+                scale,
+                &mut elements,
+            );
         }
         if tile.selected {
             let buffer = crate::panel::solid_buffer(
@@ -388,6 +381,51 @@ pub fn elements(
         scale,
     ));
     elements
+}
+
+/// A tile's title, under its preview in `area`, and the preview, front to
+/// back, onto `elements`.
+#[allow(clippy::too_many_arguments)]
+fn tile_elements(
+    renderer: &mut GlesRenderer,
+    buffers: &mut Buffers,
+    tile: &SceneTile,
+    area: Rectangle<i32, Logical>,
+    colors: &Colors,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+    elements: &mut Vec<PilaRenderElement>,
+) {
+    // The title, under the preview.
+    let color = if tile.selected {
+        colors.hover_icon
+    } else {
+        colors.icon
+    };
+    let at = tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING + PREVIEW.1 + CAPTION_GAP));
+    let buffer_scale = crate::scale::buffer_scale(scale);
+    elements.extend(crate::panel::label(
+        renderer,
+        &mut buffers.titles,
+        (tile.title.clone(), buffer_scale, tile.selected),
+        &tile.title,
+        color,
+        (PREVIEW.0, CAPTION),
+        at,
+        origin,
+        scale,
+    ));
+    // The preview.
+    if let Some(element) = preview(
+        renderer,
+        &mut buffers.previews,
+        &tile.window,
+        area,
+        origin,
+        scale,
+    ) {
+        elements.push(element);
+    }
 }
 
 /// `window` drawn into its preview's texture, scaled to fit `area` (never

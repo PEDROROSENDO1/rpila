@@ -1270,10 +1270,17 @@ Key flows and invariants:
   casts, screenshots, the color picker, the share picker's previews) draws from
   `Pila::capture_input`, `frame_input` with `block_out::mark` applied: a blocked window or
   layer surface carries the black boxes it's drawn as (`SceneWindow::blocked_out`,
-  `SceneLayer::blocked_out`: its frame, title bar included, and each popup's geometry), and
-  what would show it otherwise leaves that scene: its ghosts (`SceneGhost::blocked_out`),
-  switcher tiles, overview thumbnails and, with any blocked window (off the `Space` too: one on
-  the workspace left is in the pictures), the workspace slide (drawn from the screen's textures). The boxes' `SolidColorBuffer`s live in the surface's user
+  `SceneLayer::blocked_out`: its frame, title bar included, and each popup's rectangle,
+  `render::popup_rect`), as do its previews in the switcher and the share picker
+  (`SceneTile::blocked_out`, `ScenePicker::blocked_out`: a black box, the preview textures
+  shared with the screen left alone), and what would show it otherwise leaves that scene: its
+  ghosts (`SceneGhost::blocked_out`), a drag's icon from its app (`Pila::dnd_icon_blocked`: the
+  icon is its client's, which no rule matches) and, with any blocked window (off the `Space` too:
+  one on the workspace left is in the pictures), the workspace slide (drawn from the screen's
+  textures).
+  `block_out::mark` names every field of `Scene` without `..`, so a new one doesn't build until
+  it's decided there, and `capture::a_blocked_window_is_in_no_capture_whatever_draws_it` sweeps
+  every way a window is drawn. The boxes' `SolidColorBuffer`s live in the surface's user
   data, so a capture's damage tracker sees the same elements frame to frame. A scene marked
   so (`Scene::blocked_out`) keeps its blurred backdrops under another name than the output's
   (`blur::capture_key`) and draws the overview's thumbnails into textures of its own
