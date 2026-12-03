@@ -281,3 +281,21 @@ fn the_cursor_hides_after_the_pointer_rests() {
     }
     pila.wait("hidden after resting", |s| cursor(s) == "hidden");
 }
+
+/// `hide-after-inactive-ms` counts from the start too: a pointer never used
+/// since hides.
+#[test]
+fn the_cursor_hides_after_resting_since_the_start() {
+    let mut pila = start("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.wait("hidden", |s| cursor(s) == "hidden");
+}
+
+/// A reload that shortens `hide-after-inactive-ms` counts the new time, not
+/// the rest of the old one.
+#[test]
+fn a_reload_shortening_the_rest_before_hiding_applies_at_once() {
+    let mut pila = start("[cursor]\nhide-after-inactive-ms = 600000\n");
+    pila.move_to(640.0, 400.0);
+    pila.write_config("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.wait("hidden", |s| cursor(s) == "hidden");
+}

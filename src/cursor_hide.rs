@@ -7,10 +7,10 @@
 //! check of its own. What clients and grabs set meanwhile waits in
 //! `CursorHide::saved` (`SeatHandler::cursor_image`) and is what comes back.
 //!
-//! The inactivity timer doesn't pace frames: it's armed by pointer input
-//! when none is (not reset by each motion), and when it fires it either
-//! hides the cursor, one redraw, or waits for the rest of the time since the
-//! last input.
+//! The inactivity timer doesn't pace frames: it's armed at the start and by
+//! pointer input when none is (not reset by each motion), again by a reload
+//! that changes the time, and when it fires it either hides the cursor, one
+//! redraw, or waits for the rest of the time since the last input.
 
 use std::time::{Duration, Instant};
 
@@ -30,8 +30,9 @@ pub struct CursorHide {
     saved: Option<CursorImageStatus>,
     /// When the pointer was last used.
     last_pointer_input: Instant,
-    /// The inactivity timer, while armed.
-    timer: Option<RegistrationToken>,
+    /// The inactivity timer, while armed, and the `hide-after-inactive-ms`
+    /// it was armed for.
+    timer: Option<(RegistrationToken, u32)>,
 }
 
 impl Default for CursorHide {
@@ -76,11 +77,20 @@ impl Pila {
         self.arm_cursor_hide_timer();
     }
 
-    /// Start counting `hide-after-inactive-ms`, unless counting already or
-    /// it's 0 (also on a reload that changes it: `apply_config`).
-    pub(crate) fn arm_cursor_hide_timer(&mut self) {
+    /// Start counting `hide-after-inactive-ms`, unless counting already for
+    /// it or it's 0: at the start, on pointer input, and on a reload
+    /// (`apply_config`), where a new time takes the old timer's place.
+    pub fn arm_cursor_hide_timer(&mut self) {
         let after = self.config.cursor.hide_after_inactive_ms;
-        if after == 0 || self.cursor_hide.timer.is_some() {
+        match self.cursor_hide.timer {
+            Some((_, armed)) if armed == after => return,
+            Some((timer, _)) => {
+                self.loop_handle.remove(timer);
+                self.cursor_hide.timer = None;
+            }
+            None => {}
+        }
+        if after == 0 {
             return;
         }
         let left = Duration::from_millis(after.into())
@@ -103,7 +113,7 @@ impl Pila {
                 TimeoutAction::Drop
             });
         match inserted {
-            Ok(timer) => self.cursor_hide.timer = Some(timer),
+            Ok(timer) => self.cursor_hide.timer = Some((timer, after)),
             Err(err) => warn!(?err, "can't time hiding the cursor"),
         }
     }

@@ -387,6 +387,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.config_path = config_path;
     state.config_error = config_error.clone();
     state.watch_config();
+    // `[cursor] hide-after-inactive-ms` counts from the start.
+    state.arm_cursor_hide_timer();
     if first_run {
         state.show_shortcuts(pila::shortcuts_view::Heading::Welcome);
     }

@@ -342,8 +342,9 @@ Key flows and invariants:
   nested host (`Backend::cursor_changed`) see a hidden cursor with no check of their own;
   `SeatHandler::cursor_image` stores what clients and grabs set meanwhile there instead
   (before its same-cursor shortcut), and pointer input puts it back. The inactivity timer is
-  armed by pointer input when there's none (and by `apply_config`), not reset by each
-  motion: when it fires it hides the cursor or waits for what's left since
+  armed at the start (`main`) and by pointer input when there's none, not reset by each
+  motion; `apply_config` replaces it when the time changed (`CursorHide::timer` keeps the
+  time it was armed for): when it fires it hides the cursor or waits for what's left since
   `last_pointer_input`.
 - **Monitors** (`edid.rs`, `Pila::outputs.monitors` by output name): on a connector connecting,
   `udev/` reads its `EDID` property and `edid::parse` takes make (the PNP code), model
