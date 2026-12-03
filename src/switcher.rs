@@ -177,6 +177,9 @@ impl Pila {
     /// A managed window went away, for whatever reason: nothing of pila's
     /// keeps it, on screen or off.
     pub fn forget_window(&mut self, window: &Window) {
+        // Its place in the overview and its workspace's thumbnail, which
+        // nothing else redraws for a window on another workspace.
+        self.overview_committed(window);
         self.close_window_menu_of(window);
         self.remove_foreign_toplevel(window);
         self.windows.focus_history.retain(|w| w != window);

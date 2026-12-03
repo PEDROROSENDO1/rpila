@@ -920,3 +920,44 @@ fn a_change_on_one_output_leaves_the_other_outputs_thumbnails_alone() {
         s["overview"]["open"] == true
     });
 }
+
+/// A window on another workspace unmapped by its app, or closed, while the
+/// overview is open leaves that workspace's thumbnail, which is drawn
+/// again: asked for, not found changed by the harness's redraw check
+/// (`PILA_HEADLESS_CHECK_REDRAWS`). Found by the random sequences.
+#[test]
+fn a_window_unmapped_on_another_workspace_leaves_its_thumbnail() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let gone = client.window("gone").size(743, 280).create();
+    pila.wait_focus("gone");
+    let closed = client.window("closed").size(296, 335).create();
+    pila.wait_focus("closed");
+    client.window("stays").size(400, 200).create();
+    pila.wait_focus("stays");
+    pila.combo("Super+2");
+    pila.combo("Super+w");
+    pila.wait("the overview", |s| s["overview"]["open"] == true);
+    pila.settle();
+    client.unmap(gone);
+    client.roundtrip();
+    pila.wait("it unmapped", |s| {
+        s["windows"]
+            .as_array()
+            .is_some_and(|w| !w.iter().any(|w| w["app_id"] == "gone"))
+    });
+    pila.settle();
+    client.destroy(closed);
+    pila.wait("it closed", |s| {
+        s["windows"]
+            .as_array()
+            .is_some_and(|w| !w.iter().any(|w| w["app_id"] == "closed"))
+    });
+    pila.settle();
+    // The harness's check runs every 50 ms; a crash fails the test.
+    std::thread::sleep(Duration::from_millis(300));
+    pila.settle();
+}

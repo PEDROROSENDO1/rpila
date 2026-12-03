@@ -9,6 +9,8 @@
   menus don't set a window geometry.
 - **Fixed:** a drag started in an app with a blocked window no longer shows its icon (often a
   thumbnail of what's dragged) in captures.
+- **Fixed:** a window on another workspace that closed or was unmapped while the overview was
+  open stayed in that workspace's thumbnail until something else redrew it.
 - **Fixed:** switching workspace while a blocked window was still fading out after closing
   showed it in captures for the length of the slide.
 
