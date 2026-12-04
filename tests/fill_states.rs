@@ -472,3 +472,35 @@ fn a_window_of_a_fixed_size_still_goes_fullscreen() {
         c.has(states::FULLSCREEN) && c.size == (1280, 800)
     });
 }
+
+/// A window whose minimum size grew while it was maximized (an app showing
+/// a panel it needs room for) is restored at least that big, and inside the
+/// output, not at its old size spilling past the edge.
+#[test]
+fn a_window_restored_after_its_minimum_grew_gets_that_minimum() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    // Near the bottom-right corner.
+    pila.combo("Super+m");
+    client.wait_configure(a, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.settle();
+    client.request(a, |t| t.set_min_size(900, 700));
+    client.surface(a).commit();
+    client.roundtrip();
+    pila.settle();
+    pila.combo("Super+m");
+    client.wait_configure(a, "restored at the new minimum", |c| {
+        !c.has(states::MAXIMIZED) && c.size.0 >= 900 && c.size.1 >= 700
+    });
+    let state = pila.wait("restored", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+            && window_in(s, "a").unwrap()["geometry"]["w"] == 900
+    });
+    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    assert!(
+        x >= 0 && y >= BAR && x + w <= 1280 && y + h <= 800,
+        "{x},{y} {w}x{h}"
+    );
+}

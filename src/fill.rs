@@ -8,7 +8,7 @@ use smithay::{
     desktop::Window,
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Rectangle},
+    utils::{Logical, Rectangle, Size},
 };
 use tracing::debug;
 
@@ -204,6 +204,8 @@ impl Pila {
                     Rectangle::new(centered_location(area, size, bar), size)
                 })
             });
+            // At the size the app allows now, inside the area if it grew.
+            let saved = saved.map(|rect| self.within_area(window, rect));
             if let Some(toplevel) = toplevel {
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
@@ -230,6 +232,30 @@ impl Pila {
             self.queue_redraw_rect(rect);
         }
         self.queue_redraw_window(window);
+    }
+
+    /// `rect` (a window's restored place) at a size within the window's
+    /// limits; one that grew is moved back inside the usable area of the
+    /// output it's on, where it fits.
+    fn within_area(
+        &self,
+        window: &Window,
+        rect: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let size = within_limits(window, rect.size);
+        if size == rect.size {
+            return rect;
+        }
+        let mut rect = Rectangle::new(rect.loc, size);
+        let Some(area) = self.output_geometry_for_window(window, true) else {
+            return rect;
+        };
+        let bar = decoration::layout_offset(window, false);
+        let fit =
+            |loc: i32, len: i32, start: i32, room: i32| loc.min(start + room - len).max(start);
+        rect.loc.x = fit(rect.loc.x, size.w, area.loc.x, area.size.w);
+        rect.loc.y = fit(rect.loc.y, size.h, area.loc.y + bar, area.size.h - bar);
+        rect
     }
 
     /// Whether `window` fills its output to the edges (fullscreen, or
@@ -271,23 +297,39 @@ pub fn is_filled(window: &Window) -> bool {
 /// X11's `WM_NORMAL_HINTS`). One that can't isn't maximized or snapped, and
 /// has no maximize button or resize border; fullscreen it still goes.
 pub fn resizable(window: &Window) -> bool {
+    let (min, max) = size_limits(window);
+    !(min == max && min.w > 0 && min.h > 0)
+}
+
+/// The window's minimum and maximum size (0 where it sets none).
+fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
     if let Some(x11) = window.x11_surface() {
-        return !matches!(
-            (x11.min_size(), x11.max_size()),
-            (Some(min), Some(max)) if min == max && min.w > 0 && min.h > 0
+        return (
+            x11.min_size().unwrap_or_default(),
+            x11.max_size().unwrap_or_default(),
         );
     }
     let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
-        return true;
+        return Default::default();
     };
     smithay::wayland::compositor::with_states(&surface, |states| {
         let mut cached = states
             .cached_state
             .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
         let current = cached.current();
-        let (min, max) = (current.min_size, current.max_size);
-        !(min == max && min.w > 0 && min.h > 0)
+        (current.min_size, current.max_size)
     })
+}
+
+/// `size` within the window's minimum and maximum, as they are now (they
+/// may have changed while it was maximized).
+fn within_limits(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+    let (min, max) = size_limits(window);
+    let fit = |v: i32, min: i32, max: i32| {
+        let v = if max > 0 { v.min(max) } else { v };
+        v.max(min)
+    };
+    (fit(size.w, min.w, max.w), fit(size.h, min.h, max.h)).into()
 }
 
 /// `maximized` as it can be for `window`: false for one that can't change

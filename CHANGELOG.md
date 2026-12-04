@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** a window whose minimum size grew while it was maximized comes back at least that
+  big, inside the screen, instead of at its old size spilling past the edge.
 - **Fixed:** a window mostly on a monitor that's unplugged, with a sliver of it on another, is
   moved whole onto that one instead of being left almost off screen (and goes back when the
   monitor does).
