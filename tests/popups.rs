@@ -218,6 +218,44 @@ fn a_popup_flips_when_allowed_and_that_fits() {
     assert!(y + h - 1 - 300 >= 0);
 }
 
+/// A window's menu flips away from a panel's exclusive zone (a bottom bar
+/// on the Top layer would cover it) as from the output's edge.
+#[test]
+fn a_popup_flips_away_from_a_panel() {
+    let (mut pila, client, window, (_, y, _, h)) = window_at_its_place();
+    let panels = pila.client();
+    let (bar, _) = panels.layer_surface(
+        "panel",
+        &LayerSpec {
+            anchor: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Bottom
+                | wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Left
+                | wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Right,
+            size: (0, 100),
+            exclusive_zone: 100,
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    panels.wait_surface_configured(bar);
+    panels.roundtrip();
+    pila.settle();
+    // From the window's bottom edge down, 200 tall: on the output (800)
+    // but into the panel (700..800). Flipped up, it's clear of it.
+    assert!(y + h - 1 + 200 > 700 && y + h - 1 + 200 <= 800, "{y} {h}");
+    let placement = Placement {
+        size: (100, 200),
+        anchor_rect: (10, h as i32 - 1, 1, 1),
+        anchor: Anchor::BottomLeft,
+        gravity: Gravity::BottomRight,
+        constraints: ConstraintAdjustment::FlipY,
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    assert_eq!(
+        client.wait_surface_configured(menu),
+        (10, h as i32 - 1 - 200, 100, 200)
+    );
+}
+
 #[test]
 fn a_popup_doesnt_flip_when_flipped_wouldnt_fit_either() {
     let (_pila, client, window, (_, _, _, h)) = window_at_its_place();

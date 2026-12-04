@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** a window's menu near a panel (a bar at the bottom) opens away from it, as from the
+  screen's edge, instead of under it.
 - **Fixed:** the menus and tooltips of a panel on the bottom layer (waybar's own default) open
   above the windows instead of behind them, and take the clicks on them.
 - **Fixed:** running out of file descriptors (a client holding thousands of them) no longer ends

@@ -936,7 +936,8 @@ Key flows and invariants:
   surface with on-demand interactivity gets the keyboard when it maps
   (`takes_keyboard_on_map`, `MapChange::Mapped`), as on COSMIC; else on a click. Popups may
   have a layer-surface root (`unconstrain_popup`, popup `grab`); a window's are kept on the output
-  their anchor point is on (a window may be across two), else the one it's mostly on. Smithay resets a layer
+  their anchor point is on (a window may be across two), else the one it's mostly on, clear of
+  exclusive zones unless the window is fullscreen (a layer surface's use the whole output). Smithay resets a layer
   surface's or popup's role in the commit that unmaps it (null buffer); that commit is never
   answered as an initial commit (`state::commit_map_change` says `MapChange::Unmapped`): a
   layer surface's next commit

@@ -577,7 +577,8 @@ impl Pila {
 
     /// Keep a popup inside the output it opens on: for a window's, the one
     /// its anchor point is on (a window may be across two), else the one
-    /// the window is mostly on; for a layer surface's, the layer's.
+    /// the window is mostly on, clear of panels' exclusive zones unless the
+    /// window is fullscreen; for a layer surface's, all of the layer's.
     pub fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
@@ -590,13 +591,20 @@ impl Pila {
             let anchor = window_geo.loc
                 + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()))
                 + popup.with_pending_state(|state| state.positioner.get_anchor_point());
+            // Clear of panels' exclusive zones (a bottom bar on the Top layer
+            // covers windows), but for a fullscreen window, which covers them.
+            let usable = !fill_state(&window).1;
             let on_anchor = self
                 .space
                 .outputs()
-                .filter_map(|output| self.space.output_geometry(output))
-                .find(|geo| geo.contains(anchor));
+                .find(|output| {
+                    self.space
+                        .output_geometry(output)
+                        .is_some_and(|geo| geo.contains(anchor))
+                })
+                .and_then(|output| self.output_area(output, usable));
             let Some(output_geo) =
-                on_anchor.or_else(|| self.output_geometry_for_window(&window, false))
+                on_anchor.or_else(|| self.output_geometry_for_window(&window, usable))
             else {
                 return;
             };
