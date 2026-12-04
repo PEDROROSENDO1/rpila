@@ -44,6 +44,7 @@ pub enum LockState {
     Locked,
 }
 
+/// Its default (no lock, no surfaces) while unlocked: `unlock` resets it.
 #[derive(Default)]
 pub struct SessionLock {
     pub state: LockState,
@@ -85,19 +86,26 @@ impl Pila {
         if !self.is_locked() || surface.is_some_and(|s| self.is_lock_surface(s)) {
             return false;
         }
-        if !std::mem::replace(&mut self.session_lock.refusal_logged, true) {
-            warn!(
-                what,
-                backtrace = %std::backtrace::Backtrace::force_capture(),
-                "{what} refused while locked"
-            );
-        }
+        self.log_refusal(what);
         debug_assert!(
             false,
             "{what} refused while locked: something tried to give it to a client \
              other than the locker's (see the backtrace)"
         );
         true
+    }
+
+    /// Log a refusal (`refused_while_locked`) with its backtrace, the first
+    /// of the lock only: a path that tries on every event would fill the log.
+    fn log_refusal(&mut self, what: &str) {
+        if std::mem::replace(&mut self.session_lock.refusal_logged, true) {
+            return;
+        }
+        warn!(
+            what,
+            backtrace = %std::backtrace::Backtrace::force_capture(),
+            "{what} refused while locked"
+        );
     }
 
     /// The lock surface for `output`, if the locker made one.
@@ -172,9 +180,7 @@ impl Pila {
     /// Forget the lock surface of an output that went away. The session stays
     /// locked; the remaining outputs keep theirs.
     pub fn drop_lock_surface(&mut self, output: &Output) {
-        self.session_lock
-            .surfaces
-            .retain(|(o, surface)| o != output && surface.alive());
+        self.session_lock.surfaces.retain(|(o, _)| o != output);
         if self.is_locked() {
             self.focus_lock_surface(SERIAL_COUNTER.next_serial());
         }
@@ -201,7 +207,8 @@ impl Pila {
             .surfaces
             .iter()
             .any(|(_, s)| s.wl_surface() == surface);
-        if !self.is_locked() || !is_lock_surface {
+        // There are lock surfaces only while locked (`SessionLock`).
+        if !is_lock_surface {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
@@ -312,9 +319,10 @@ impl SessionLockHandler for Pila {
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         // Only the lock in force may cover the screen (Smithay already skips
-        // locks that were refused; several may be in flight).
+        // locks that were refused; several may be in flight). There is one
+        // only while locked (`SessionLock`).
         let ours = self.session_lock.lock.as_ref() == Some(surface.ext_session_lock());
-        if !self.is_locked() || !ours {
+        if !ours {
             warn!("ignoring a lock surface of a lock that isn't in force");
             return;
         }
@@ -328,9 +336,7 @@ impl SessionLockHandler for Pila {
                 state.size = Some((geo.size.w as u32, geo.size.h as u32).into());
             });
         }
-        self.session_lock
-            .surfaces
-            .retain(|(o, s)| o != &output && s.alive());
+        self.session_lock.surfaces.retain(|(o, _)| o != &output);
         self.session_lock.surfaces.push((output, surface));
         self.focus_lock_surface(SERIAL_COUNTER.next_serial());
         self.refresh_pointer_focus();

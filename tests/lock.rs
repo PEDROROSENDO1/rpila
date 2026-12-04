@@ -713,4 +713,36 @@ fn unplugging_the_output_under_the_pointer_while_locked_moves_it_onto_a_lock_sur
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
     let answer = pila.request(json!({ "cmd": "invariants" }));
     assert_eq!(answer["broken"], Value::Null);
+    // The keyboard, on B's lock surface, moves to A's: one of the lock's.
+    pila.wait("the keyboard on A's lock surface", |s| {
+        s["keyboard_focus"] == "lock"
+    });
+    assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
+}
+
+/// With a lock surface on each output, each output shows its own, and the
+/// keyboard goes to the one under the pointer.
+#[test]
+fn each_output_shows_its_own_lock_surface() {
+    const B_COLOR: [u8; 4] = [255, 40, 50, 60];
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for (output, color) in [("A", LOCK_COLOR), ("B", B_COLOR)] {
+        let surf = locker.lock_surface(&lock, output, color);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    locker.roundtrip();
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    pila.settle();
+    assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
+    assert_eq!(pila.pixel(1290.0, 10.0), [40, 50, 60, 255]);
+    assert_eq!(pila.state()["keyboard_focus"], "lock");
 }
