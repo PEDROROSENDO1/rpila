@@ -51,13 +51,18 @@ far, and by whom, is in [TESTERS.md](TESTERS.md).
 ## Bare metal, with a symptom or a TTY session
 
 The bare-metal backend (`src/udev/`) can only be tested on real hardware from a TTY, so changes
-there wait for a reported problem or a session set aside for testing them. One is being watched:
+there wait for a reported problem or a session set aside for testing them. Two are being watched:
 
 - **Two refreshes missed once in a `scripts/check` run, not repeated in the next:** before 0.11.2,
   a frame held to render late was drawn 0.6 ms before its vblank while the session's first
   screenshot took 5.6 ms of CPU, and a workspace switch asked for 4.06 ms before a vblank missed it
   by its render and commit. If either comes back, those scenarios get a look with
   `RUST_LOG=pila::frames=trace`.
+- **One refresh missed as Noctalia's blurred panel closed (after 0.11.2, one in 4,394 frames):**
+  the frame was asked for 4.57 ms before the vblank, just past the 4 ms that counts as in time,
+  and drawn at once, but showed one refresh late: with up to 1.5 ms of CPU and 2.1 ms of GPU per
+  frame then, it could be ready only a few tenths of a millisecond before the vblank began. If it
+  comes back, the `noctalia` scenario gets a look with `RUST_LOG=pila::frames=trace`.
 
 ## Under consideration
 
