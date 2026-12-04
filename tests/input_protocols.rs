@@ -541,6 +541,75 @@ fn a_confined_pointer_stays_inside_the_surface() {
     );
 }
 
+/// A confined pointer that would leave goes as far as the edge, and slides
+/// along it with what's left of the motion (a game scrolling at the screen's
+/// edge): it doesn't stop short. Inside a region too.
+#[test]
+fn a_confined_pointer_reaches_the_edge_and_slides_along_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    let (x, y, w, h) = rect(&pila.window("game")["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    let constraints: ZwpPointerConstraintsV1 = client.bind("zwp_pointer_constraints_v1", 1);
+    let confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        None,
+        Lifetime::Persistent,
+        &client.qh,
+        "confined".into(),
+    );
+    client.flush();
+    client.wait_logged("confined", "Confined");
+    let at = |pila: &mut TestPila| {
+        let state = pila.settle();
+        (
+            state["pointer"]["x"].as_f64().unwrap(),
+            state["pointer"]["y"].as_f64().unwrap(),
+        )
+    };
+    let near = |(px, py): (f64, f64), (ex, ey): (i64, i64)| {
+        (px - ex as f64).abs() <= 1.0 && (py - ey as f64).abs() <= 1.0
+    };
+    // Past the right edge, a little down: at the edge, and down.
+    pila.move_by(1000.0, 30.0);
+    let p = at(&mut pila);
+    assert!(
+        near(p, (x + w - 1, y + 130)),
+        "{p:?}, window {x},{y} {w}x{h}"
+    );
+    // Past the bottom-right corner: in the corner.
+    pila.move_by(1000.0, 1000.0);
+    let p = at(&mut pila);
+    assert!(
+        near(p, (x + w - 1, y + h - 1)),
+        "{p:?}, window {x},{y} {w}x{h}"
+    );
+
+    // A region (50,50 100x100): the same at its edges.
+    confined.destroy();
+    client.flush();
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    let compositor = client.lock().compositor.clone().unwrap();
+    let region = compositor.create_region(&client.qh, "region".into());
+    region.add(50, 50, 100, 100);
+    let _confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        Some(&region),
+        Lifetime::Persistent,
+        &client.qh,
+        "region".into(),
+    );
+    client.flush();
+    client.wait_logged("region", "Confined");
+    pila.move_by(-1000.0, 20.0);
+    let p = at(&mut pila);
+    assert!(near(p, (x + 50, y + 120)), "{p:?}, window {x},{y}");
+}
+
 /// A locked client draws its own cursor and may say where it is
 /// (`set_cursor_position_hint`, applied on commit): Pila's pointer goes
 /// there, so unlocking doesn't jump, but never outside the window.

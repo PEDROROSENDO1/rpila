@@ -1751,7 +1751,8 @@ Key flows and invariants:
   the pointer is over its surface (inside its region) and that window has keyboard focus;
   `SeatHandler::focus_changed` releases it (`release_constraint_for_focus`), which makes
   Mod+Tab / clicking elsewhere / locking the escape. The motion path checks the active
-  constraint before moving the pointer. Nested, relative motion is derived from the host
+  constraint before moving the pointer: a confined pointer that would leave goes as far as the
+  edge and slides along it (`confined_motion`, by bisection: a region may be any shape). Nested, relative motion is derived from the host
   pointer (`Pila::input.host_pointer`); a DRM backend sends real relative motion through the same
   checks. A locked client's cursor position hint (`cursor_position_hint`) moves Pila's pointer
   there, kept within its window (found by `wl_surface()`: an X11 window has no toplevel), so

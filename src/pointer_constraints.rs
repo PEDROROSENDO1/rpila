@@ -9,7 +9,7 @@
 //! Nested, winit only reports absolute positions: relative motion is derived
 //! from the host pointer's movement, a locked pointer keeps pila's pointer in
 //! place while the host pointer still moves (until it leaves the window), and
-//! a confined pointer ignores motion that would leave the region.
+//! a confined pointer stops at the region's edge (`confined_motion`).
 
 use smithay::{
     desktop::WindowSurfaceType,
@@ -144,6 +144,50 @@ impl Pila {
                 constraint.deactivate();
             }
         });
+    }
+
+    /// Where a pointer confined to `surface` (origin `origin`, inside
+    /// `region` if there's one) at `from` goes for a motion to `to`: there
+    /// if that stays inside, else as far as the edge on the way, then along
+    /// the edge with what's left of each axis (a game scrolling at the
+    /// screen's edge gets there). Found by bisection, as the region may be
+    /// any shape; `from` is inside (the constraint is active there).
+    pub fn confined_motion(
+        &self,
+        surface: &WlSurface,
+        origin: Point<f64, Logical>,
+        region: Option<&RegionAttributes>,
+        from: Point<f64, Logical>,
+        to: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let inside = |p: Point<f64, Logical>| {
+            self.constraint_surface_under(p)
+                .is_some_and(|(under, _)| under == *surface)
+                && in_region(region, p - origin)
+        };
+        if inside(to) {
+            return to;
+        }
+        // The farthest point from `a` toward `b` that's inside, within a
+        // sixty-fourth of a pixel on a whole screen's way.
+        let farthest = |a: Point<f64, Logical>, b: Point<f64, Logical>| {
+            if inside(b) {
+                return b;
+            }
+            let (mut inside_t, mut outside_t) = (0.0, 1.0);
+            for _ in 0..18 {
+                let t = (inside_t + outside_t) / 2.0;
+                if inside(a + (b - a).upscale(t)) {
+                    inside_t = t;
+                } else {
+                    outside_t = t;
+                }
+            }
+            a + (b - a).upscale(inside_t)
+        };
+        let edge = farthest(from, to);
+        let along_x = farthest(edge, Point::from((to.x, edge.y)));
+        farthest(along_x, Point::from((along_x.x, to.y)))
     }
 
     /// Global origin of a window's or layer surface's main surface, and

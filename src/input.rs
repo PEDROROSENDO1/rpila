@@ -753,7 +753,7 @@ impl Pila {
     /// constraint. Shared by both input paths.
     fn pointer_motion(
         &mut self,
-        location: Point<f64, Logical>,
+        mut location: Point<f64, Logical>,
         pushed: Point<f64, Logical>,
         delta: Point<f64, Logical>,
         delta_unaccel: Point<f64, Logical>,
@@ -789,21 +789,21 @@ impl Pila {
                 pointer.frame(self);
                 return;
             }
-            // Confined: drop motion that would leave the surface or region.
+            // Confined: motion that would leave the surface or region goes
+            // as far as its edge, and slides along it.
             // (A constraint comes from a surface, `constrained`.)
             Constraint::Confined(region) => {
                 let Some((surface, origin)) = constrained.as_ref() else {
                     pointer.frame(self);
                     return;
                 };
-                let stays = self
-                    .constraint_surface_under(location)
-                    .is_some_and(|(under, _)| under == *surface)
-                    && region.is_none_or(|r| r.contains((location - *origin).to_i32_round()));
-                if !stays {
+                let confined_to =
+                    self.confined_motion(surface, *origin, region.as_ref(), current, location);
+                if confined_to == current {
                     pointer.frame(self);
                     return;
                 }
+                location = confined_to;
             }
             Constraint::None => {}
         }
