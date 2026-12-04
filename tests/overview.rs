@@ -744,6 +744,21 @@ fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
     });
     no_ripple_for(&mut pila, Duration::from_millis(300));
     pila.release("left");
+
+    // Fired behind a modal panel, which refuses the overview: no ripple
+    // for a toggle that didn't happen.
+    pila.move_to(100.0, 100.0);
+    pila.combo("Super+Shift+e");
+    pila.wait("the quit dialog", |s| {
+        s["quit_dialog"]["shown"]["text"] == true
+    });
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.key("Escape");
+    pila.wait("no quit dialog", |s| s["quit_dialog"]["shown"].is_null());
 }
 
 #[test]
