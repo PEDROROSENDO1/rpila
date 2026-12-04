@@ -229,6 +229,7 @@ mode = "2560x1440@143.9"
 position = [1536, 0]
 transform = "90"
 adaptive-sync = true
+primary = true
 enabled = true
 
 [[output]]

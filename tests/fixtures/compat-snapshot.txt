@@ -141,6 +141,7 @@ config output.enabled
 config output.mode
 config output.name
 config output.position
+config output.primary
 config output.scale
 config output.transform
 config overview.close-button-position
