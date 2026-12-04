@@ -19,14 +19,17 @@ use std::{
 
 use tracing::{debug, warn};
 use zbus::{
-    fdo, object_server::SignalEmitter, ObjectPath, ObjectServer, OwnedObjectPath, OwnedVariant,
-    Variant,
+    fdo, message::Header, object_server::SignalEmitter, ObjectPath, ObjectServer, OwnedObjectPath,
+    OwnedVariant, Variant,
 };
 
 use crate::sync::Locked;
 
 /// The name xdg-desktop-portal finds this backend by (`pila.portal`).
 pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.pila";
+/// xdg-desktop-portal's own name: the frontend apps call, the one caller
+/// Pila's backend answers (`from_frontend`).
+const FRONTEND: &str = "org.freedesktop.portal.Desktop";
 /// Where backends serve their interfaces.
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
@@ -304,8 +307,38 @@ async fn ask<T>(
 fn one_result(key: &str, value: Variant<'_>) -> (u32, Results) {
     match OwnedVariant::try_from(value) {
         Ok(value) => (RESPONSE_SUCCESS, Results::from([(key.to_string(), value)])),
-        Err(_) => (RESPONSE_OTHER, Results::new()),
+        Err(_) => response_other(),
     }
+}
+
+/// Whether a call comes from xdg-desktop-portal, the owner of `FRONTEND`:
+/// it knows which app asks (sandboxed or not) and has asked its permission
+/// store. Any other program on the bus could otherwise bind shortcuts in
+/// another app's name or close the frontend's sessions.
+async fn from_frontend(header: &Header<'_>, bus: &zbus::Connection) -> bool {
+    let Some(sender) = header.sender() else {
+        return false;
+    };
+    let owner = bus
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &(FRONTEND,),
+        )
+        .await
+        .and_then(|reply| reply.body().deserialize::<String>());
+    if owner.as_deref().is_ok_and(|owner| owner == sender.as_str()) {
+        return true;
+    }
+    warn!(%sender, "portal: a call not from xdg-desktop-portal refused");
+    false
+}
+
+/// The answer to a call refused or failed: no results.
+fn response_other() -> (u32, Results) {
+    (RESPONSE_OTHER, Results::new())
 }
 
 /// Serve a `Session` at `handle`; whether it's served.
@@ -377,8 +410,13 @@ impl ScreenCast {
         session_handle: OwnedObjectPath,
         app_id: String,
         _options: HashMap<String, OwnedVariant>,
-        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
+        let server = bus.object_server();
         debug!(app_id, session = %session_handle, "portal: new screencast session");
         let selection = Selection {
             cursor: CursorMode::Hidden,
@@ -390,7 +428,7 @@ impl ScreenCast {
             restore: None,
         };
         if !serve_session(&self.send, server, &session_handle, Some(selection)).await {
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         }
         (RESPONSE_SUCCESS, Results::new())
     }
@@ -401,13 +439,18 @@ impl ScreenCast {
         session_handle: OwnedObjectPath,
         _app_id: String,
         options: HashMap<String, OwnedVariant>,
-        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
+        let server = bus.object_server();
         let wanted = |key: &str| options.get(key).and_then(|v| u32::try_from(v).ok());
         let types = wanted("types");
         let Some(sources) = Sources::from_request(types) else {
             debug!(types, "portal: only monitors and windows can be shared");
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         };
         let cursor = CursorMode::from_request(wanted("cursor_mode"));
         let persist = wanted("persist_mode").unwrap_or(crate::screen_grants::PERSIST_NONE);
@@ -431,10 +474,14 @@ impl ScreenCast {
         });
         match selected.await {
             Some(()) => (RESPONSE_SUCCESS, Results::new()),
-            None => (RESPONSE_OTHER, Results::new()),
+            None => response_other(),
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the method's own arguments, and what zbus hands in"
+    )]
     async fn start(
         &self,
         _handle: OwnedObjectPath,
@@ -442,10 +489,15 @@ impl ScreenCast {
         app_id: String,
         parent_window: String,
         _options: HashMap<String, OwnedVariant>,
-        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
+        let server = bus.object_server();
         let Some(selection) = with_selection(server, &session_handle, |s| s.clone()).await else {
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         };
         let session = session_handle.to_string();
         let asked = ask(&self.send, |reply| {
@@ -469,7 +521,7 @@ impl ScreenCast {
             Ok(results) => (RESPONSE_SUCCESS, results),
             Err(err) => {
                 warn!(%err, "portal: can't describe the streams");
-                (RESPONSE_OTHER, Results::new())
+                response_other()
             }
         }
     }
@@ -526,11 +578,16 @@ impl GlobalShortcuts {
         session_handle: OwnedObjectPath,
         app_id: String,
         _options: HashMap<String, OwnedVariant>,
-        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
+        let server = bus.object_server();
         let path = session_handle.to_string();
         if !serve_session(&self.send, server, &session_handle, None).await {
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         }
         let (reply, answer) = reply_channel();
         let request = Request::ShortcutsSession {
@@ -542,11 +599,15 @@ impl GlobalShortcuts {
         if !kept {
             // Refused (`app_shortcuts::MAX_SESSIONS`): not served either.
             let _ = server.remove::<Session, _>(session_handle.as_str()).await;
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         }
         (RESPONSE_SUCCESS, Results::new())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the method's own arguments, and what zbus hands in"
+    )]
     async fn bind_shortcuts(
         &self,
         _handle: OwnedObjectPath,
@@ -554,14 +615,19 @@ impl GlobalShortcuts {
         shortcuts: Vec<ShortcutEntry>,
         parent_window: String,
         _options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
         use crate::app_shortcuts::{bounded, MAX_ID, MAX_SHORTCUTS};
         if shortcuts.len() > MAX_SHORTCUTS || shortcuts.iter().any(|(id, _)| id.len() > MAX_ID) {
             warn!(
                 shortcuts = shortcuts.len(),
                 "portal: too many global shortcuts asked for, or an id too long"
             );
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         }
         let text = |properties: &HashMap<String, OwnedVariant>, key: &str| {
             properties
@@ -593,17 +659,22 @@ impl GlobalShortcuts {
         &self,
         _handle: OwnedObjectPath,
         session_handle: OwnedObjectPath,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
         let (reply, answer) = reply_channel();
         let request = Request::ListShortcuts {
             session: session_handle.to_string(),
             reply,
         };
         if self.send.send(request).is_err() {
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         }
         let Some(bound) = answer.await else {
-            return (RESPONSE_OTHER, Results::new());
+            return response_other();
         };
         one_result("shortcuts", Variant::from(shortcut_entries(&bound)))
     }
@@ -613,7 +684,12 @@ impl GlobalShortcuts {
         session_handle: OwnedObjectPath,
         _parent_window: String,
         _options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) {
+        if !from_frontend(&header, bus).await {
+            return;
+        }
         let _ = self.send.send(Request::ConfigureShortcuts {
             session: session_handle.to_string(),
         });
@@ -716,10 +792,15 @@ impl Screenshot {
         app_id: String,
         parent_window: String,
         _options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
         // Always asked, whatever `interactive` and `permission_store_checked`
-        // say: any program on the session bus can call this and set them, so
-        // nothing of the screen is taken unless the user picks it.
+        // say: an app's own word, or a store that let it through once, takes
+        // nothing of the screen unless the user picks it.
         debug!(app_id, "portal: screenshot");
         let taken = self::ask(&self.send, |reply| Request::Screenshot {
             shot: crate::screenshot::Shot {
@@ -740,7 +821,12 @@ impl Screenshot {
         app_id: String,
         _parent_window: String,
         _options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, Results) {
+        if !from_frontend(&header, bus).await {
+            return response_other();
+        }
         debug!(app_id, "portal: pick a color");
         match ask(&self.send, |reply| Request::PickColor { reply }).await {
             Ok([r, g, b]) => one_result("color", Variant::from((r, g, b))),
@@ -888,7 +974,15 @@ struct Session {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Session")]
 impl Session {
-    async fn close(&self, #[zbus(object_server)] server: &ObjectServer) -> fdo::Result<()> {
+    async fn close(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        if !from_frontend(&header, bus).await {
+            return Err(fdo::Error::AccessDenied("not xdg-desktop-portal".into()));
+        }
+        let server = bus.object_server();
         let _ = self.send.send(Request::Close {
             session: self.path.clone(),
         });

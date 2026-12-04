@@ -1331,8 +1331,13 @@ Key flows and invariants:
   `org.freedesktop.impl.portal.desktop.pila` on the session bus (`Pila::start_portal` when
   `Backend::serves_portal`: bare metal, or headless with a test bus; nested defers to the host).
 
-  - *D-Bus and PipeWire setup:* zbus's thread handles `CreateSession` and `SelectSources` (stored on
-    `Session`), while `Start` sends a `portal::Request` to the event loop and awaits `portal::Reply`.
+  - *D-Bus and PipeWire setup:* every method of the portal's interfaces (ScreenCast, Screenshot,
+    GlobalShortcuts, `Session.Close`) answers only the owner of `org.freedesktop.portal.Desktop`
+    (`portal::from_frontend`, asking the bus on each call): xdg-desktop-portal knows which app
+    asks and has asked its permission store; anyone else gets response 2 (`Close`: an
+    `AccessDenied` error) and is shown nothing. zbus's thread handles `CreateSession` and
+    `SelectSources` (stored on `Session`), while `Start` sends a `portal::Request` to the event
+    loop and awaits `portal::Reply`.
     Monitors and windows are advertised (`AvailableSourceTypes`, `portal::Sources`,
     `portal::SourceType`). PipeWire is warmed on the portal thread (`screencast::warm_pipewire`) and
     connected once at startup (avoiding a 7 ms bare-metal stall on first share), polled non-blocking
@@ -1365,7 +1370,7 @@ Key flows and invariants:
     errors end the cast and notify the app (`portal::end_session` → `Closed`).
 - **Portal screenshots** (`screenshot.rs`, the portal's Screenshot interface beside ScreenCast,
   `portal::Request::Screenshot`): never taken unasked, whatever `interactive` and
-  `permission_store_checked` say (anything on the session bus can call the backend and set them):
+  `permission_store_checked` say (an app's own word, or a store that let it through once):
   the request waits for the share picker as an `Ask::Screenshot` (`portal_screenshot`), and
   what's picked is taken (`take_screenshot`: an output, a region, a window alone as screen captures
   draw it, or, with more than one output, every output's layout at once, at the largest output

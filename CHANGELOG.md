@@ -32,6 +32,9 @@
 - **Fixed:** X11 windows that set no cursor of their own show the cursor theme's arrow instead of
   X's.
 - **Added:** `wl_fixes`, so clients can destroy their registry objects.
+- **Security (portal):** the portal Pila serves answers xdg-desktop-portal alone: another program
+  on the session bus can no longer ask it directly for global shortcuts in another app's name, nor
+  close an app's screen share.
 
 ## 0.11.2 (2026-12-03)
 

@@ -2858,3 +2858,45 @@ fn the_picker_moves_off_an_unplugged_output() {
     assert_eq!(response, 0, "B's screenshot");
     assert_eq!(screenshot_png(&uri.expect("its URI")).0, (1280, 800));
 }
+
+/// Pila's backend answers xdg-desktop-portal alone, which knows who an app
+/// is and asks its permission store: another program on the bus calling it
+/// directly (for global shortcuts in another app's name, a screenshot, a
+/// color, a screen) gets nothing and is shown nothing, and can't close the
+/// frontend's sessions.
+#[test]
+fn only_xdg_desktop_portal_is_answered() {
+    let (mut pila, bus, _daemon) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let mut other = Portal::connect_as_another(&bus.address);
+    assert_eq!(
+        other.try_screencast_session("cast", "org.example.Browser"),
+        2
+    );
+    assert_eq!(
+        other.try_shortcuts_session("keys", "org.example.Browser"),
+        2
+    );
+    let shot = other.screenshot("org.example.Browser", true, true);
+    let color = other.pick_color("org.example.Browser");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !(shot.is_finished() && color.is_finished()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a screenshot or a color asked for by another program waits for the user: {}",
+            pila.state()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(shot.join().unwrap(), (2, None));
+    assert_eq!(color.join().unwrap(), (2, None));
+    let state = pila.state();
+    assert_eq!(state["share_picker"]["shown"], false, "{state}");
+    assert_eq!(state["share_picker"]["waiting"], 0, "{state}");
+    assert_eq!(state["color_pick"]["open"], false, "{state}");
+
+    portal.select_sources("mine", "org.example.Browser", 1, 1);
+    assert!(other.try_close("mine").is_err());
+    let _started = portal.start("mine", "org.example.Browser");
+    wait_picker(&mut pila);
+}

@@ -659,7 +659,8 @@ fn session_path(name: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(format!("{PATH}/session/1_1/{name}")).unwrap()
 }
 
-/// The portal Pila serves, called as xdg-desktop-portal calls it.
+/// The portal Pila serves, called as xdg-desktop-portal calls it: from the
+/// connection that owns its name (`FRONTEND`).
 pub struct Portal {
     bus: Connection,
     serial: usize,
@@ -673,6 +674,8 @@ pub type Vardict = HashMap<String, OwnedVariant>;
 pub type Rgb = (f64, f64, f64);
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.pila";
+/// xdg-desktop-portal's name: the test's `Portal` takes it, as the frontend.
+pub const FRONTEND: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENCAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 const SHORTCUTS: &str = "org.freedesktop.impl.portal.GlobalShortcuts";
@@ -697,8 +700,16 @@ fn bound_shortcuts(results: &Vardict) -> Vec<(String, String)> {
 }
 
 impl Portal {
-    /// Connect to the bus at `address` once Pila serves the portal there.
+    /// Connect to the bus at `address` once Pila serves the portal there, as
+    /// the frontend: owning its name.
     pub fn connect(address: &str) -> Portal {
+        let portal = Portal::connect_as_another(address);
+        zbus::block_on(portal.bus.request_name(FRONTEND)).unwrap();
+        portal
+    }
+
+    /// `connect`, as another program on the bus: without the frontend's name.
+    pub fn connect_as_another(address: &str) -> Portal {
         let bus = zbus::block_on(zbus::connection::Builder::address(address).build()).unwrap();
         let dbus = zbus::block_on(zbus::fdo::DBusProxy::new(&bus)).unwrap();
         let started = Instant::now();
@@ -798,10 +809,9 @@ impl Portal {
         persist_mode: u32,
         restore_data: Option<&OwnedVariant>,
     ) {
-        let session = session_path(name);
-        let handle = self.handle();
-        let (response, _) = self.call("CreateSession", &(handle, &session, app_id, Vardict::new()));
+        let response = self.try_screencast_session(name, app_id);
         assert_eq!(response, 0, "CreateSession");
+        let session = session_path(name);
         let mut options = HashMap::from([
             ("types".to_string(), OwnedVariant::from(types)),
             ("cursor_mode".to_string(), OwnedVariant::from(cursor_mode)),
@@ -815,6 +825,15 @@ impl Portal {
         let handle = self.handle();
         let (response, _) = self.call("SelectSources", &(handle, &session, app_id, options));
         assert_eq!(response, 0, "SelectSources");
+    }
+
+    /// Create the screencast session `name` for app `app_id`: the response
+    /// (0 created, 2 refused).
+    pub fn try_screencast_session(&mut self, name: &str, app_id: &str) -> u32 {
+        let handle = self.handle();
+        let session = session_path(name);
+        let (response, _) = self.call("CreateSession", &(handle, &session, app_id, Vardict::new()));
+        response
     }
 
     /// Start the session `name` as app `app_id`: its answer comes on a
@@ -1031,6 +1050,11 @@ impl Portal {
     /// Close the session `name`, as xdg-desktop-portal does when the app
     /// stops sharing.
     pub fn close(&self, name: &str) {
+        self.try_close(name).unwrap();
+    }
+
+    /// `close`, its error.
+    pub fn try_close(&self, name: &str) -> zbus::Result<()> {
         let session = format!("{PATH}/session/1_1/{name}");
         zbus::block_on(self.bus.call_method(
             Some(NAME),
@@ -1039,6 +1063,6 @@ impl Portal {
             "Close",
             &(),
         ))
-        .unwrap();
+        .map(drop)
     }
 }
