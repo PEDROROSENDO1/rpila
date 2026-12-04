@@ -1026,6 +1026,23 @@ impl Pila {
         }
     }
 
+    /// Whether a window is being moved or resized: a second request (an
+    /// app asking twice, as Steam does) is that one, not a new grab, whose
+    /// start would end the first and tell the client it's not resizing.
+    fn moving_or_resizing(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
+                        .is_some()
+                        || grab
+                            .downcast_ref::<crate::grabs::ResizeSurfaceGrab>()
+                            .is_some()
+                })
+                .unwrap_or(false)
+        })
+    }
+
     pub fn begin_move(
         &mut self,
         window: Window,
@@ -1035,7 +1052,7 @@ impl Pila {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        if self.is_locked() {
+        if self.is_locked() || self.moving_or_resizing() {
             return;
         }
 
@@ -1115,7 +1132,7 @@ impl Pila {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        if is_filled(&window) || self.is_locked() {
+        if is_filled(&window) || self.is_locked() || self.moving_or_resizing() {
             return;
         }
         // A resized window isn't snapped anymore.

@@ -434,6 +434,36 @@ fn a_client_can_start_a_resize() {
     pila.release("left");
 }
 
+/// An app asking twice for the same resize (Steam does) gets one: it stays
+/// told it's resizing, and a resize from the top-left corner still moves
+/// the window as it grows.
+#[test]
+fn a_resize_asked_for_twice_is_one_resize() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Client);
+    pila.move_to((x + 5) as f64, (y + 5) as f64);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+    });
+    let serial = client.last_serial();
+    let seat = client.seat();
+    client.request(window, |t| t.resize(&seat, serial, ResizeEdge::TopLeft));
+    client.request(window, |t| t.resize(&seat, serial, ResizeEdge::TopLeft));
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.settle();
+    client.roundtrip();
+    pila.move_by(-20.0, -10.0);
+    client.wait_configure(window, "bigger, resizing", |c| {
+        c.size == (w as i32 + 20, h as i32 + 10) && c.has(states::RESIZING)
+    });
+    pila.wait("grown up and left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 20, y - 10, w + 20, h + 10)
+    });
+    pila.release("left");
+}
+
 #[test]
 fn dragging_to_the_left_edge_snaps_with_a_preview() {
     let (mut pila, client, window, (x, y, _, _)) = one_window(Decorations::Server);
