@@ -1204,9 +1204,9 @@ If disabled via live reload while X11 apps are already open, Xwayland stays aliv
 Xwayland uninstalled has the same effect.
 
 **Keyboard grabs and shortcuts inhibition:** Fullscreen VMs, remote desktops, and apps using
-`keyboard-shortcuts-inhibit` or `XGrabKeyboard` receive Pila's keybindings and touchpad gestures
-while focused (except `quit`, `confirm-quit` and `toggle-shortcuts-inhibit`, so `Mod+Shift+E`
-and `Mod+Escape` still work). `Mod+Escape` gives Pila its keys back while the window stays
+`keyboard-shortcuts-inhibit` or `XGrabKeyboard` receive Pila's keybindings, `Mod`+click and
+touchpad gestures while focused (except `quit`, `confirm-quit` and `toggle-shortcuts-inhibit`, so
+`Mod+Shift+E` and `Mod+Escape` still work). `Mod+Escape` gives Pila its keys back while the window stays
 focused, until it's pressed again or the app asks again; clicking another window always releases
 focus.
 

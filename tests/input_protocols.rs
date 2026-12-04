@@ -776,6 +776,47 @@ fn an_inhibitor_keeps_a_mod_tap_from_running() {
     assert_eq!(pila.state()["children"], 1);
 }
 
+/// Mod+click and Mod+drag are the client's too while it inhibits shortcuts
+/// (a virtual machine gets Alt+click): no move or resize starts, and the
+/// buttons reach it.
+#[test]
+fn an_inhibitor_gets_mod_clicks_and_no_move_or_resize_starts() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("vm").create();
+    pila.wait_focus("vm");
+    let manager: ZwpKeyboardShortcutsInhibitManagerV1 =
+        client.bind("zwp_keyboard_shortcuts_inhibit_manager_v1", 1);
+    let _inhibitor = manager.inhibit_shortcuts(
+        &client.surface(window),
+        &client.seat(),
+        &client.qh,
+        "inhibitor".into(),
+    );
+    client.flush();
+    client.wait_logged("inhibitor", "Active");
+    let (x, y, w, h) = rect(&window_in(&pila.state(), "vm").unwrap()["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    for button in ["left", "right"] {
+        pila.press(button);
+        pila.move_by(-30.0, 20.0);
+        pila.stays("no move or resize", Duration::from_millis(100), |s| {
+            !matches!(s["pointer"]["grab"].as_str(), Some("move" | "resize"))
+        });
+        pila.release(button);
+        pila.move_by(30.0, -20.0);
+    }
+    pila.key_release("Super");
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(
+        rect(&window_in(&pila.state(), "vm").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+    assert_eq!(client.buttons().len(), 4, "{:?}", client.buttons());
+}
+
 #[test]
 fn quit_still_works_with_an_inhibitor() {
     let mut pila = TestPila::start();

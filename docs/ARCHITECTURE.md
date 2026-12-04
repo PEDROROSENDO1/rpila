@@ -131,7 +131,8 @@ Key flows and invariants:
     Normal bindings do not run while locked, while the focused surface (or its menu's parent) holds
     a `shortcuts_inhibited` inhibitor (granted to all non-sandboxed clients), or while a focused
     X11 window holds an `XGrabKeyboard` grab (`xwayland::has_keyboard_grab`, without taking
-    Smithay's single keyboard grab away from an input method). `Quit` and `ConfirmQuit`
+    Smithay's single keyboard grab away from an input method); nor does a Mod+click start a move
+    or resize then (`on_pointer_button`). `Quit` and `ConfirmQuit`
     (`Action::quits`) bypass shortcuts inhibitors (and in debug builds bypass lock, with
     `ConfirmQuit` quitting immediately), and so does `ToggleShortcutsInhibit`
     (`Action::escapes_inhibitor`): `Pila::toggle_shortcuts_inhibit` inactivates the focused

@@ -1146,16 +1146,18 @@ impl Pila {
 
                     // Mod+Left drag moves, Mod+Right drag resizes. The grab is
                     // installed before the press is delivered, so the client
-                    // never sees this click.
+                    // never sees this click. Not while the window inhibits
+                    // shortcuts: Mod+click is the client's then (a virtual
+                    // machine's Alt+click).
                     let mods = keyboard.modifier_state();
+                    let mod_drag =
+                        self.config.mod_key.is_pressed(&mods) && !self.shortcuts_inhibited();
                     let start_data = PointerGrabStartData {
                         focus: None,
                         button,
                         location,
                     };
-                    if let (false, Hit::Decoration(decoration)) =
-                        (self.config.mod_key.is_pressed(&mods), &hit)
-                    {
+                    if let (false, Hit::Decoration(decoration)) = (mod_drag, &hit) {
                         self.on_decoration_press(
                             window,
                             *decoration,
@@ -1164,7 +1166,7 @@ impl Pila {
                             time,
                             previous_title_bar_press,
                         );
-                    } else if self.config.mod_key.is_pressed(&mods) {
+                    } else if mod_drag {
                         match button {
                             BTN_LEFT => self.begin_move(window, start_data, serial),
                             BTN_RIGHT => {
