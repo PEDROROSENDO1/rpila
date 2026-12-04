@@ -699,6 +699,35 @@ fn x11_apps_get_the_cursor_and_dpi_through_xsettings() {
     }
 }
 
+/// An X11 app launched on one workspace whose window maps after the user
+/// went to another opens it where it was launched: its window brings the
+/// launch's token in `_NET_STARTUP_ID` (from `DESKTOP_STARTUP_ID`).
+#[test]
+fn an_x11_window_opens_on_the_workspace_it_was_launched_from() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+x\" = \"spawn printf %s \\\"$DESKTOP_STARTUP_ID\\\" > $XDG_RUNTIME_DIR/token\"\n",
+    );
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    pila.combo("Super+x");
+    let token = pila.wait_file("token");
+    pila.combo("Super+2");
+    pila.wait("on workspace 2", |s| s["workspace"] == 2);
+    let id = x.unmapped_window("Slow", (300, 200), 0xff0000, false);
+    let startup_id = x.atom("_NET_STARTUP_ID");
+    let utf8 = x.atom("UTF8_STRING");
+    x.conn
+        .change_property8(PropMode::REPLACE, id, startup_id, utf8, token.as_bytes())
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    let state = pila.wait("the window on workspace 1", |s| {
+        x11_window(s, "Slow").is_some_and(|w| w["workspace"] == 1)
+    });
+    assert_eq!(state["workspace"], 2, "{state}");
+}
+
 #[test]
 fn xwayland_starts_with_no_signals_blocked() {
     let mut pila = TestPila::start();

@@ -197,13 +197,16 @@ impl Pila {
         // locked and doesn't come for a window that opens unfocused.
         self.keep_on_top();
         self.announce_toplevel(&window);
-        // A window set on another one opens where that one is.
+        // A window set on another one opens where that one is; one launched
+        // on another workspace, there.
         let parent_workspace = self
             .transient_parent(&window)
             .map(|parent| self.workspace_of(&parent));
+        let launch_workspace = self.launch_workspace(&window);
         if let Some(index) = props
             .open_on_workspace
             .or(parent_workspace)
+            .or(launch_workspace)
             .filter(|index| *index != self.workspaces.active)
             .filter(|_| !crate::stacking::is_on_all_workspaces(&window))
         {

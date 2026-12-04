@@ -470,3 +470,36 @@ fn a_window_dragged_with_mod_comes_along_to_the_workspace_the_wheel_picks() {
         "a pinch reached a window"
     );
 }
+
+/// A token for a launch, as Pila hands a program it starts one: Mod+x
+/// writes it to `token` (on the workspace active then).
+const LAUNCH: &str =
+    "[bindings]\n\"Mod+x\" = \"spawn printf %s \\\"$XDG_ACTIVATION_TOKEN\\\" > $XDG_RUNTIME_DIR/token\"\n";
+
+/// An app launched on one workspace that opens its window after the user
+/// went to another (a slow app) opens it where it was launched, without
+/// taking the user there: GTK and Qt activate their first window with the
+/// launch's token, before it maps.
+#[test]
+fn a_window_opens_on_the_workspace_it_was_launched_from() {
+    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+    let mut pila = TestPila::with_config(LAUNCH);
+    pila.combo("Super+x");
+    let token = pila.wait_file("token");
+    pila.combo("Super+2");
+    pila.wait("on workspace 2", |s| s["workspace"] == 2);
+    let app = pila.client();
+    let activation: XdgActivationV1 = app.bind("xdg_activation_v1", 1);
+    app.window("slow")
+        .surface_before_commit(|surface| activation.activate(token.clone(), surface))
+        .create();
+    let state = pila.wait("the window on workspace 1", |s| {
+        window_in(s, "slow").is_some_and(|w| w["workspace"] == 1)
+    });
+    assert_eq!(state["workspace"], 2, "{state}");
+    assert!(state["focused"].is_null(), "{state}");
+    // Without a launch's token, a window opens where the user is.
+    app.window("here").create();
+    let state = pila.wait_focus("here");
+    assert_eq!(window_in(&state, "here").unwrap()["workspace"], 2);
+}

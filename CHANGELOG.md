@@ -48,6 +48,8 @@
   it's saved, and 96 DPI.
 - **Changed:** resizing an X11 window that supports it (Steam, Electron, Java and Wine apps) goes
   at the pace it draws, one size at a time, without edges showing a size it hasn't drawn yet.
+- **Changed:** an app opens on the workspace it was launched from, even if you went to another
+  while it started.
 
 ## 0.11.2 (2026-12-03)
 

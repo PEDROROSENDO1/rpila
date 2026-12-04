@@ -364,6 +364,7 @@ pub struct Client {
 pub struct Window(pub usize);
 
 type BeforeCommit<'a> = Box<dyn FnOnce(&XdgToplevel) + 'a>;
+type SurfaceBeforeCommit<'a> = Box<dyn FnOnce(&WlSurface) + 'a>;
 
 pub struct WindowBuilder<'a> {
     client: &'a Client,
@@ -379,6 +380,7 @@ pub struct WindowBuilder<'a> {
     csd_margin: i32,
     gtk_drag: bool,
     before_commit: Option<BeforeCommit<'a>>,
+    surface_before_commit: Option<SurfaceBeforeCommit<'a>>,
 }
 
 impl<'a> WindowBuilder<'a> {
@@ -386,6 +388,13 @@ impl<'a> WindowBuilder<'a> {
     /// not call the client: it holds its lock.)
     pub fn before_commit(mut self, f: impl FnOnce(&XdgToplevel) + 'a) -> Self {
         self.before_commit = Some(Box::new(f));
+        self
+    }
+    /// Run requests on the new surface before its first commit (an
+    /// activation with a launch's token, as GTK and Qt send it). Same rule
+    /// as `before_commit`.
+    pub fn surface_before_commit(mut self, f: impl FnOnce(&WlSurface) + 'a) -> Self {
+        self.surface_before_commit = Some(Box::new(f));
         self
     }
     pub fn size(mut self, w: i32, h: i32) -> Self {
@@ -482,6 +491,9 @@ impl<'a> WindowBuilder<'a> {
         };
         if let Some(before_commit) = self.before_commit {
             before_commit(&toplevel);
+        }
+        if let Some(before_commit) = self.surface_before_commit {
+            before_commit(&surface);
         }
         surface.commit();
         shared.windows.push(WindowData {
@@ -604,6 +616,7 @@ impl Client {
             csd_margin: 0,
             gtk_drag: false,
             before_commit: None,
+            surface_before_commit: None,
         }
     }
 

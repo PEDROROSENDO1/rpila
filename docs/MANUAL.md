@@ -368,6 +368,9 @@ span all monitors, so switching workspaces updates every monitor together. Windo
   switch workspaces directly.
 
 Use a window rule's `open-on-workspace` option to assign specific apps to a workspace automatically.
+An app opens on the workspace it was launched from even if you've gone to another while it starts
+(through the launcher or a binding, within a minute; most GTK, Qt and X11 apps), without taking
+you back there.
 
 ## Monitors
 

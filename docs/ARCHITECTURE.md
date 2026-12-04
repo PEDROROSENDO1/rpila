@@ -1691,6 +1691,12 @@ Key flows and invariants:
   are single-use and expire after `TOKEN_TIMEOUT`. A request switches to the window's
   workspace (`reveal_workspace_of`), shows it if minimized and focuses it if it's mapped;
   while locked it does nothing (a token from before the lock), but an urgency token still marks.
+  Every token keeps the workspace active when it was made (`LaunchWorkspace`), and is kept
+  `LAUNCH_TIMEOUT` for it: a window activated before it maps (GTK and Qt do it with their launch's
+  token; `OpensOnWorkspace`, even past `TOKEN_TIMEOUT`) or an X11 window whose `_NET_STARTUP_ID`
+  is one (`DESKTOP_STARTUP_ID`) opens there (`Pila::launch_workspace`, read by
+  `place_new_window`, after a rule's `open-on-workspace` and a parent's workspace), parked and
+  unfocused if the user went elsewhere meanwhile.
 - **Session management** (`session_management.rs`, xdg-session-management-v1, on bindings
   in `session_protocol.rs` until a wayland-protocols release has them): a client keeps its
   toplevels in a session (a random id it stores) and asks to restore them. For windows in
