@@ -998,9 +998,9 @@ Key flows and invariants:
   active workspace's windows (excluding override-redirect windows, including minimized ones) are
   laid out per output (`Pila::overview_slots` places each on `window_output`, or where a minimized
   window restores) inside the usable area minus `MARGIN` and the workspace strip (`strip`, pure;
-  shown when `workspaces > 1`), arranged in rows at one shared downscale (`arrange`, pure). Slots
-  recompute on demand so opening, closing, resizing, or minimizing windows needs no special
-  bookkeeping; `overview_laid_out` (in `after_frames`) redraws changed outputs (`defer_redraws`)
+  shown when `workspaces > 1`), arranged in rows at one shared downscale (`arrange`, pure; a
+  window alone takes at most `LONE_SHARE` of the area each way). Slots recompute on demand so
+  opening, closing, resizing, or minimizing windows needs no special bookkeeping; `overview_laid_out` (in `after_frames`) redraws changed outputs (`defer_redraws`)
   and clears stale selections or held/dragged windows.
 
   - *Rendering and workspace strip:* `Pila::scene` attaches a `WindowEffect` (`FrameMap`) mapping
@@ -1012,7 +1012,7 @@ Key flows and invariants:
     (and preventing fullscreen windows from hiding `Top` via `top_layer_covered`).
     `overview_front_elements` draws the close button of the window under the pointer
     (`Open::pointed`, kept while the pointer is on the button, which reaches past the window; none
-    while one is dragged) in front of the windows, behind Pila's panels; `overview_press` closes
+    while one is dragged; where `[overview] close-button-position` says, `close_rect`) in front of the windows, behind Pila's panels; `overview_press` closes
     the window on a press there (`state::close_window`). Commits on shown
     windows redraw their output (`overview_committed`). The top workspace strip
     (`Pila::overview_strip`, `scene_thumbs`, `render::draw_thumbnail`) renders live per-workspace

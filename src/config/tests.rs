@@ -957,6 +957,25 @@ fn the_hot_corner_is_top_left_at_once_by_default_and_bounded() {
 }
 
 #[test]
+fn the_overviews_close_button_is_top_right_by_default() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(
+        config.overview.close_button_position,
+        ClosePosition::TopRight
+    );
+    let config = Config::from_toml(
+        "[overview]\nclose-button-position = \"top-center\"",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(
+        config.overview.close_button_position,
+        ClosePosition::TopCenter
+    );
+    assert!(Config::from_toml("[overview]\nclose-button-position = \"center\"", &no_env).is_err());
+}
+
+#[test]
 fn the_render_gpu_is_picked_unless_one_is_named() {
     assert_eq!(Config::from_toml("", &no_env).unwrap().render_gpu, None);
     let config = Config::from_toml(

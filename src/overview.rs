@@ -40,7 +40,7 @@ use smithay::{
 
 use crate::{
     animation::{lerp_rect, Animation, FrameMap, Transform, WindowEffect},
-    config::{Action, AnimationKind, Colors, OverviewAction},
+    config::{Action, AnimationKind, ClosePosition, Colors, OverviewAction},
     render::{OffscreenWindow, PilaRenderElement, SceneWindow},
     snap::Direction,
     Pila,
@@ -59,9 +59,12 @@ const DRAGGED_MAX: f64 = 240.0;
 const SHRINK_DISTANCE: f64 = 120.0;
 /// The selected window's outline, around its frame.
 const OUTLINE: i32 = 4;
-/// The close button on the window under the pointer: a disc this wide,
-/// centered on its top-right corner.
+/// The close button on the window under the pointer: a disc this wide, on
+/// its top edge (`close_rect`).
 const CLOSE: i32 = 28;
+/// The most of the area a window alone on its output takes, each way: there
+/// is nothing to pick between, and the screen stays lighter.
+const LONE_SHARE: f64 = 0.8;
 /// The workspace strip: its thumbnails' height, a share of the output's
 /// usable height; between them; above them.
 const STRIP_SHARE: f64 = 0.12;
@@ -310,7 +313,8 @@ pub fn strip(
 /// Places for frames of `sizes` in `area`, in rows, none over another: each
 /// shrunk by the same scale (never grown), the order kept from row to row,
 /// rows and windows centered, `GAP` between them. The number of rows is the
-/// one that shows them largest (the fewest of equal ones).
+/// one that shows them largest (the fewest of equal ones). One frame alone
+/// takes at most `LONE_SHARE` of the area each way.
 pub fn arrange(
     area: Rectangle<i32, Logical>,
     sizes: &[Size<i32, Logical>],
@@ -361,6 +365,14 @@ pub fn arrange(
             _ => Some((rows, scale)),
         })
         .unwrap_or_default();
+    let scale = if n == 1 {
+        let (w, h) = size(0);
+        scale
+            .min(LONE_SHARE * avail_w / w)
+            .min(LONE_SHARE * avail_h / h)
+    } else {
+        scale
+    };
     let row_height =
         |row: &std::ops::Range<usize>| row.clone().map(|i| size(i).1 * scale).fold(0.0, f64::max);
     let total_h: f64 = rows.iter().map(row_height).sum::<f64>() + gap * (rows.len() as f64 - 1.0);
@@ -754,7 +766,8 @@ impl Pila {
             .overview_slots()
             .into_iter()
             .find(|slot| &slot.window == window)?;
-        Some((slot.window, close_rect(slot.rect)))
+        let position = self.config.overview.close_button_position;
+        Some((slot.window, close_rect(slot.rect, position)))
     }
 
     /// The pointer moved with a window held: past `DRAG_THRESHOLD` it's
@@ -1221,12 +1234,17 @@ fn thumb_border_rect(rect: Rectangle<i32, Logical>, width: i32) -> Rectangle<i32
     )
 }
 
-/// A window's close button, on the top-right corner of its place.
-fn close_rect(rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-    Rectangle::new(
-        (rect.loc.x + rect.size.w - CLOSE / 2, rect.loc.y - CLOSE / 2).into(),
-        (CLOSE, CLOSE).into(),
-    )
+/// A window's close button (`[overview] close-button-position`): centered
+/// on a top corner of its place, or above the middle of its top edge,
+/// touching it, clear of a title centered on the bar there. It always
+/// touches the window, so the pointer reaches it without leaving it.
+fn close_rect(rect: Rectangle<i32, Logical>, position: ClosePosition) -> Rectangle<i32, Logical> {
+    let (x, y) = match position {
+        ClosePosition::TopLeft => (rect.loc.x - CLOSE / 2, rect.loc.y - CLOSE / 2),
+        ClosePosition::TopCenter => (rect.loc.x + (rect.size.w - CLOSE) / 2, rect.loc.y - CLOSE),
+        ClosePosition::TopRight => (rect.loc.x + rect.size.w - CLOSE / 2, rect.loc.y - CLOSE / 2),
+    };
+    Rectangle::new((x, y).into(), (CLOSE, CLOSE).into())
 }
 
 /// The selected window's outline around its place.
@@ -1455,6 +1473,19 @@ mod tests {
         // One row, centered: 200 + 32 + 300 = 532 wide.
         assert_eq!(places[0].loc, (234, 350).into());
         assert_eq!(places[1].loc, (234 + 200 + GAP, 350).into());
+    }
+
+    #[test]
+    fn a_window_alone_takes_at_most_its_share_of_the_area() {
+        let area = rect(0, 0, 1000, 800);
+        // A screen-sized one: its share of the width (the tighter way),
+        // centered.
+        let places = arrange(area, &[size(1920, 1200)]);
+        assert_eq!(places[0].size, size(800, 500));
+        assert_eq!(places[0].loc, (100, 150).into());
+        // A small one keeps its size.
+        let places = arrange(area, &[size(400, 300)]);
+        assert_eq!(places[0].size, size(400, 300));
     }
 
     #[test]

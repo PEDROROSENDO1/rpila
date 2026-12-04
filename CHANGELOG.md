@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Added:** `close-button-position` in `[overview]` puts the overview's close button on a
+  window's `top-left` corner, or above the middle of its top edge (`top-center`, clear of the
+  title), instead of its `top-right` corner.
+- **Changed:** a window alone on its monitor in the overview is shown smaller (at most 80 % of the
+  room each way), leaving the screen less crowded.
+
 ## 0.11.2 (2026-12-03)
 
 - **Fixed:** a drag started in kitty (a tab dragged out, for one) could make its window

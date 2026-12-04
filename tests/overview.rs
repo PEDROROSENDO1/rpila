@@ -1128,3 +1128,38 @@ fn the_window_under_the_pointer_has_a_close_button() {
     pila.release("left");
     pila.settle();
 }
+
+/// `[overview] close-button-position` puts the close button on the window's
+/// top-left corner, or above the middle of its top edge (touching it, clear
+/// of a title centered there), and a press there closes it as well.
+#[test]
+fn the_close_button_goes_where_the_config_says() {
+    for (position, expected) in [
+        (
+            "top-left",
+            (|x, y, _w| (x, y)) as fn(i64, i64, i64) -> (i64, i64),
+        ),
+        ("top-center", |x, y, w| (x + w / 2, y - 14)),
+    ] {
+        let mut pila = TestPila::with_config(&format!(
+            "[overview]
+close-button-position = {position:?}
+"
+        ));
+        let (client, handles) = windows(&mut pila, &["a"]);
+        let state = open(&mut pila);
+        let (x, y, w, h) = slot(&state, "a");
+        pila.move_to(center((x, y, w, h)).0, center((x, y, w, h)).1);
+        let state = pila.wait("its close button", |s| {
+            s["overview"]["close_button"]["app_id"] == "a"
+        });
+        let (bx, by, bw, bh) = rect(&state["overview"]["close_button"]["rect"]);
+        assert_eq!((bx + bw / 2, by + bh / 2), expected(x, y, w), "{position}");
+        pila.move_to((bx + bw / 2) as f64, (by + bh / 2) as f64);
+        pila.wait("on it", |s| s["overview"]["close_button"]["hot"] == true);
+        pila.click("left");
+        client.wait("a asked to close", |s| {
+            s.windows[handles[0].0].close_requested
+        });
+    }
+}

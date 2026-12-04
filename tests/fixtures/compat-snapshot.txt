@@ -142,6 +142,7 @@ config output.name
 config output.position
 config output.scale
 config output.transform
+config overview.close-button-position
 config overview.hot-corner
 config overview.hot-corner-delay
 config overview.hot-corner-position

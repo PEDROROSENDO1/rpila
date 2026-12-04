@@ -222,6 +222,7 @@ hot-corner-position = "top-left" # "top-left", "top-right", "bottom-left", or "b
 hot-corner-pressure = 0          # 0 = reaching the corner is enough
 # hot-corner-delay = 250          # e.g.: ms to stay in the corner (0 to 5000, counted from entering it)
 hot-corner-delay = 0
+close-button-position = "top-right" # on the window under the pointer: "top-left", "top-center", or "top-right"
 
 # Xwayland starts on demand when the first X11 app connects. Set idle-timeout
 # (1 to 3600 seconds) to shut it down after the last X11 client exits (note:

@@ -372,6 +372,18 @@ pub struct OverviewConfig {
     pub hot_corner_pressure: u32,
     /// How long (milliseconds) the pointer must stay in the corner.
     pub hot_corner_delay: u32,
+    /// Where on a window's top edge its close button goes.
+    pub close_button_position: ClosePosition,
+}
+
+/// Where on a window's top edge the overview puts its close button
+/// (`close-button-position`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClosePosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
 }
 
 /// A corner of the screen (`hot-corner-position`).
@@ -409,6 +421,7 @@ struct OverviewFile {
     hot_corner_position: Option<Corner>,
     hot_corner_pressure: Option<u32>,
     hot_corner_delay: Option<u32>,
+    close_button_position: Option<ClosePosition>,
 }
 
 impl OverviewFile {
@@ -420,7 +433,8 @@ impl OverviewFile {
                 hot_corner,
                 hot_corner_position,
                 hot_corner_pressure,
-                hot_corner_delay
+                hot_corner_delay,
+                close_button_position
             }
         )
     }
@@ -445,6 +459,10 @@ impl OverviewFile {
             hot_corner_position: need(self.hot_corner_position, "overview.hot-corner-position")?,
             hot_corner_pressure: pressure,
             hot_corner_delay: delay,
+            close_button_position: need(
+                self.close_button_position,
+                "overview.close-button-position",
+            )?,
         })
     }
 }
