@@ -133,6 +133,23 @@ fn unplugging_an_output_moves_its_windows_and_the_pointer() {
     assert!(px < 1280.0, "the pointer is still off every output: {px}");
 }
 
+/// Clients are told an unplugged output's `wl_output` is gone (its global
+/// removed: `clients::retire_global`).
+#[test]
+fn clients_are_told_an_unplugged_output_is_gone() {
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let outputs = |s: &common::client::Shared| {
+        s.globals
+            .iter()
+            .filter(|(_, i, _)| i == "wl_output")
+            .count()
+    };
+    assert_eq!(outputs(&client.lock()), 2);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    client.wait("one wl_output global", |s| outputs(s) == 1);
+}
+
 #[test]
 fn binding_an_output_as_it_goes_away_doesnt_kill_the_client() {
     use wayland_client::protocol::{wl_output::WlOutput, wl_registry::WlRegistry};

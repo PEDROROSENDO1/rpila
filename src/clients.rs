@@ -65,7 +65,11 @@ fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
             &mut len,
         )
     };
-    (ret == 0 && cred.pid > 0).then_some(cred.pid)
+    if ret != 0 {
+        return None;
+    }
+    // 0: a process outside Pila's pid namespace.
+    (cred.pid > 0).then_some(cred.pid)
 }
 
 /// Take a global away without killing the client binding it right then, before
