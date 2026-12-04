@@ -1037,15 +1037,17 @@ impl Client {
         self.lock_surface_object(lock, output, color).0
     }
 
-    /// A lock surface on the output named `output`, with its role object.
+    /// A lock surface on the output named `output`, with its role object;
+    /// named "lock `output`" (`Shared::keyboard_name`).
     pub fn lock_surface_object(
         &self,
         lock: &ExtSessionLockV1,
         output: &str,
         color: [u8; 4],
     ) -> (Surf, ExtSessionLockSurfaceV1) {
+        let name = format!("lock {output}");
         let output = self.output(output);
-        let (surf, surface) = self.new_surface("lock", color, (0, 0));
+        let (surf, surface) = self.new_surface(&name, color, (0, 0));
         let lock_surface = lock.get_lock_surface(&surface, &output, &self.qh, surf.0);
         self.flush();
         (surf, lock_surface)

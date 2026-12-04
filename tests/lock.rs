@@ -745,4 +745,7 @@ fn each_output_shows_its_own_lock_surface() {
     assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
     assert_eq!(pila.pixel(1290.0, 10.0), [40, 50, 60, 255]);
     assert_eq!(pila.state()["keyboard_focus"], "lock");
+    locker.wait("the keyboard on B's lock surface", |s| {
+        s.keyboard_name.as_deref() == Some("lock B")
+    });
 }
