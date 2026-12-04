@@ -36,6 +36,8 @@
   on the session bus can no longer ask it directly for global shortcuts in another app's name, nor
   close an app's screen share.
 - **Fixed:** `pila.log` no longer ends with a note that it reached its size limit when it didn't.
+- **Changed:** the journal (and syslog) gets each line of Pila's log at its level, so
+  `journalctl -t pila -b -p warning` lists only warnings and errors.
 
 ## 0.11.2 (2026-12-03)
 

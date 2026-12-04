@@ -104,11 +104,30 @@ mkdir -p "$dir"
 chmod 700 "$dir"
 [ -f "$dir/pila.log" ] && mv -f "$dir/pila.log" "$dir/pila.log.old"
 
+# Marks each line pila logs with its level for the system log (<3> error, <4>
+# warning, <7> debug; the rest, the programs' output too, stays info), as the
+# journal and logger --prio-prefix read it, so `journalctl -t pila -p warning`
+# finds them. The level is the second field of pila's lines, after the time.
+# pila.log gets the lines as they are.
+priorities() {
+    awk '{
+        p = ""
+        if ($2 == "ERROR") p = "<3>"
+        else if ($2 == "WARN") p = "<4>"
+        else if ($2 == "DEBUG" || $2 == "TRACE") p = "<7>"
+        print p $0
+        fflush()
+    }'
+}
+
 # Copies the log to the system log. If the logger fails, the rest is drained
-# so that pila's stderr never breaks.
+# so that pila's stderr never breaks. A logger without --prio-prefix (BusyBox)
+# gets the lines unmarked.
 syslog() {
     if command -v systemd-cat >/dev/null; then
-        systemd-cat -t pila 2>/dev/null || cat >/dev/null
+        priorities | systemd-cat -t pila 2>/dev/null || cat >/dev/null
+    elif command -v logger >/dev/null && logger --help 2>&1 | grep -q -- --prio-prefix; then
+        priorities | logger --prio-prefix -t pila 2>/dev/null || cat >/dev/null
     elif command -v logger >/dev/null; then
         logger -t pila 2>/dev/null || cat >/dev/null
     else
@@ -140,7 +159,7 @@ logfile() {
 
 if [ "${1:-}" = --service ]; then
     # pila becomes the service's main process (exec keeps the PID), and its
-    # stderr reaches the journal through tee.
-    exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") >&2)
+    # stderr reaches the journal through tee, each line's level marked.
+    exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") | priorities >&2)
 fi
 exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") | syslog)

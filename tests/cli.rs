@@ -1189,6 +1189,71 @@ fn pila_service_and_pila_no_systemd_run_pila_itself() {
     }
 }
 
+/// The system log gets each line pila logs with its level, as the journal
+/// and `logger --prio-prefix` read it (`<3>` error, `<4>` warning, `<7>`
+/// debug; the rest is info): through `systemd-cat` for the login session, on
+/// stderr for `pila.service`. `pila.log` keeps the lines as they are.
+#[test]
+fn the_system_log_gets_each_lines_level() {
+    let lines = [
+        "2026-12-04T15:54:51.322041Z ERROR pila::udev: no output",
+        "2026-12-04T15:54:51.322041Z  WARN pila: careful",
+        "2026-12-04T15:54:51.322041Z  INFO pila: started",
+        "2026-12-04T15:54:51.322041Z DEBUG pila::frames: frames",
+        "what a client prints",
+    ];
+    let body = lines
+        .iter()
+        .map(|line| format!("echo '{line}' >&2"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected = [
+        format!("<3>{}", lines[0]),
+        format!("<4>{}", lines[1]),
+        lines[2].to_string(),
+        format!("<7>{}", lines[3]),
+        lines[4].to_string(),
+    ];
+    for service in [false, true] {
+        let name = if service { "levels-service" } else { "levels" };
+        let (mut command, state) = session_copy(name, &body);
+        let dir = state.parent().unwrap().parent().unwrap().to_path_buf();
+        let journal = dir.join("journal");
+        write_executable(
+            &dir.join("bin/systemd-cat"),
+            &format!("#!/bin/sh\nexec cat >'{}'\n", journal.display()),
+        );
+        if service {
+            command.arg("--service").stderr(std::process::Stdio::piped());
+        } else {
+            command.env("PILA_NO_SYSTEMD", "1");
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        let logged = session_log_has(
+            &state.join("pila.log"),
+            "what a client prints",
+            std::time::Duration::from_secs(5),
+        );
+        let file = std::fs::read_to_string(state.join("pila.log")).unwrap_or_default();
+        let system = if service {
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        } else {
+            let started = std::time::Instant::now();
+            while !std::fs::read_to_string(&journal).is_ok_and(|j| j.contains("client"))
+                && started.elapsed() < std::time::Duration::from_secs(5)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::fs::read_to_string(&journal).unwrap_or_default()
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(logged, "{name}: {file:?}");
+        assert_eq!(file.lines().collect::<Vec<_>>(), lines, "{name}: pila.log");
+        assert_eq!(system.lines().collect::<Vec<_>>(), expected, "{name}: system log");
+    }
+}
+
 /// Run scripts/install as a source build on a system whose `pkg-config`
 /// knows every library but `lacking`, with libclang only where
 /// `LIBCLANG_PATH` says (`libclang`: whether it's there), and a fake `cargo`

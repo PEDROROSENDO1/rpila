@@ -1628,7 +1628,10 @@ Key flows and invariants:
   service (`Type=notify`, `BindsTo=`/`Before=graphical-session.target`,
   `Before=xdg-desktop-autostart.target`) runs `pila-session --service`, which keeps `pila.log`
   and execs Pila, so Pila is the main process; its stderr reaches the journal as the
-  service's (`SyslogIdentifier=pila`). Pila sends `READY=1` (`sd_notify::ready`, once, no
+  service's (`SyslogIdentifier=pila`). On the way to the journal (or `systemd-cat`, or a
+  `logger` with `--prio-prefix`), never to `pila.log`, `priorities` (awk) puts each line's
+  level in front of it as `<3>`, `<4>` or `<7>` (error, warning, debug), read from the second
+  field of the tracing format; other lines stay info. Pila sends `READY=1` (`sd_notify::ready`, once, no
   libsystemd) at the first `run_pending_startup`, after the export below or its timeout, so the
   services of the target find `WAYLAND_DISPLAY`; `session_env` keeps `NOTIFY_SOCKET` from what
   it starts. Other service managers (dinit's `pipevar:NOTIFY_FD`) get `READY=1` and a newline on

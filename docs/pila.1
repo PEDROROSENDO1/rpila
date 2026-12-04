@@ -476,7 +476,10 @@ Log file for sessions started with
 .I pila.log.old
 holds the previous run.
 Under systemd, logs are also sent to
-.BR "journalctl \-t pila \-b" .
+.BR "journalctl \-t pila \-b" ,
+each line at its level
+.RB ( "\-p warning"
+lists the warnings and errors).
 Crashes log a "pila crashed" entry with a backtrace.
 .TP
 .IR ~/.local/state/pila/sessions.json " (or " $XDG_STATE_HOME/pila/sessions.json )

@@ -1334,7 +1334,8 @@ daemons should use `subscribe` instead of polling. Full socket and schema detail
 
 **Logs:** Session logs are written to `~/.local/state/pila/pila.log` (or
 `$XDG_STATE_HOME/pila/pila.log`), with the previous run in `pila.log.old`. Under systemd, logs also
-go to the journal (`journalctl -t pila -b`). For verbose logging, start with `RUST_LOG=debug`
+go to the journal (`journalctl -t pila -b`), each line at its level, so `journalctl -t pila -b -p
+warning` lists only the warnings and errors. For verbose logging, start with `RUST_LOG=debug`
 (e.g., `RUST_LOG=debug pila-session` on a TTY, or `RUST_LOG=debug scripts/tty` from source).
 
 **`pila-report`:** Generates `pila-report.txt` containing the Pila version, OS/GPU/monitor info,

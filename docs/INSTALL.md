@@ -216,7 +216,8 @@ services and XDG autostart entries automatically and stopping them on exit. With
 
 Logs go to `~/.local/state/pila/pila.log` (or `$XDG_STATE_HOME/pila/pila.log`; the previous run is
 saved as `pila.log.old`), and are also mirrored to the systemd journal (`journalctl -t pila -b`) or
-syslog via `logger`. After rebuilding Pila, re-run `scripts/install` and log out and back in.
+syslog via `logger`, each line at its level (`journalctl -t pila -b -p warning` for the warnings
+and errors). After rebuilding Pila, re-run `scripts/install` and log out and back in.
 `scripts/uninstall` (with the same `PREFIX`/`SYSCONFDIR` variables) removes all installed files.
 Press `Mod+Shift+E` to end the session.
 
