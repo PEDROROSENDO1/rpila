@@ -1001,6 +1001,27 @@ fn the_session_log_is_written_as_it_happens() {
     assert!(written, "the log is held back in a buffer");
 }
 
+/// A session that ends below the limit leaves its log as it was written: no
+/// note of a limit reached.
+#[test]
+fn the_session_log_ends_with_the_last_line_logged() {
+    let (mut command, dir) = session_copy("end", "echo the last line >&2");
+    command.env("PILA_NO_SYSTEMD", "1");
+    let status = command.status().unwrap();
+    let written = session_log_has(
+        &dir.join("pila.log"),
+        "the last line",
+        std::time::Duration::from_secs(5),
+    );
+    // The note would come after the line, once cat ends.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let log = std::fs::read_to_string(dir.join("pila.log")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
+    assert!(status.success(), "{status}");
+    assert!(written, "{log:?}");
+    assert_eq!(log, "the last line\n");
+}
+
 #[test]
 fn the_session_log_stops_at_its_limit() {
     const LIMIT: u64 = 50 * 1024 * 1024;

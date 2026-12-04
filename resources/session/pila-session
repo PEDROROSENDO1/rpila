@@ -121,18 +121,20 @@ syslog() {
 # line reaches the file at once: cat doesn't buffer (head does, and loses what
 # it holds if it's killed), and the size limit stops it where a read-and-count
 # loop in bash could hold pila back. Ignoring the limit's signal means no core
-# dump from cat, which just exits.
+# dump from cat, which just fails its write and exits; at the end of the log
+# it succeeds, and the file ends with the last line.
 log_limit=$((50 * 1024 * 1024))
 logfile() {
     {
-        (
+        if ! (
             trap '' XFSZ
             ulimit -f $((log_limit / 1024)) || true
             exec cat
-        ) 2>/dev/null || true
-        echo
-        echo "pila-session: $1 reached $log_limit bytes; the rest is only in the system log"
-        cat >/dev/null
+        ) 2>/dev/null; then
+            echo
+            echo "pila-session: $1 reached $log_limit bytes; the rest is only in the system log"
+            cat >/dev/null
+        fi
     } >"$1"
 }
 
