@@ -379,6 +379,23 @@ fn a_client_can_start_a_move_while_its_button_is_held() {
     pila.release("left");
 }
 
+/// A window closed under a held button lets the pointer go at its next
+/// motion: the click's grab, on a surface that's gone, ends (Smithay drops a
+/// grab whose focus isn't alive, `PointerFocus`'s `IsAlive`), so what's under
+/// the pointer gets it before the button is let go.
+#[test]
+fn a_window_closed_under_a_held_button_lets_the_pointer_go() {
+    let (mut pila, client, window, (x, y, ..)) = one_window(Decorations::Server);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.press("left");
+    pila.wait("the click's grab", |s| s["pointer"]["grab"] == "click");
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.move_by(5.0, 5.0);
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    pila.release("left");
+}
+
 #[test]
 fn a_client_cant_start_a_move_without_a_held_button() {
     let (mut pila, client, window, _) = one_window(Decorations::Client);

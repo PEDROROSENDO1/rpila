@@ -207,6 +207,8 @@ pub struct Shared {
     pub keymap: Option<(u32, String)>,
     /// The serial of the last pointer enter (for set_cursor).
     pub pointer_enter_serial: u32,
+    /// How many `wl_pointer.frame`s came (they end each group of events).
+    pub pointer_frames: usize,
     /// The window under the pointer and where, surface-local.
     pointer_window: Option<usize>,
     pointer_at: (f64, f64),
@@ -1443,6 +1445,10 @@ impl Dispatch<WlPointer, ()> for Handler {
                 horizontal: axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll),
                 value: value120,
             },
+            wl_pointer::Event::Frame => {
+                s.pointer_frames += 1;
+                return;
+            }
             _ => return,
         };
         s.events.push(ev);

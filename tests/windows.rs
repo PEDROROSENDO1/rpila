@@ -173,6 +173,27 @@ fn clicking_a_window_focuses_and_raises_it_and_the_click_reaches_it() {
     client.wait_configure(a, "a activated", |c| c.has(states::ACTIVATED));
 }
 
+/// Each group of pointer events (an enter, a motion, a button) ends with a
+/// `wl_pointer.frame`, which clients wait for before acting on them.
+#[test]
+fn pointer_events_end_with_a_frame() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let frames = |client: &Client| client.lock().pointer_frames;
+    for step in 0..3 {
+        let before = frames(&client);
+        match step {
+            0 => pila.move_to((x + 10) as f64, (y + 10) as f64),
+            1 => pila.move_by(5.0, 5.0),
+            _ => pila.click("left"),
+        }
+        client.wait("a frame", |s| s.pointer_frames > before);
+    }
+}
+
 #[test]
 fn clicking_the_background_clears_focus() {
     let mut pila = TestPila::start();

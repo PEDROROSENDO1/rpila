@@ -202,6 +202,23 @@ fn a_grabbing_popup_takes_the_keyboard_and_a_click_outside_dismisses_it() {
     pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
 }
 
+/// A window destroyed under its grabbing popup (the popup left) ends the
+/// grab: Smithay ends a popup grab whose root isn't alive
+/// (`KeyboardFocus`'s `IsAlive`), and the keyboard is free again.
+#[test]
+fn a_window_destroyed_under_its_grabbing_popup_ends_the_grab() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.key("a");
+    pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
+}
+
 #[test]
 fn a_new_window_dismisses_a_grabbing_popup() {
     let (mut pila, client, window, (x, y, ..)) = window_at_its_place();

@@ -864,8 +864,8 @@ fn an_inhibitor_only_counts_while_its_surface_has_focus() {
 // --- Drag and drop -------------------------------------------------------------
 
 /// A client drags text from its window and drops it on another client's:
-/// the target is offered it while the pointer is over it, gets the drop and
-/// reads the text.
+/// the target is offered it while the pointer is over it (told when it
+/// leaves), gets the drop and reads the text.
 #[test]
 fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
@@ -919,6 +919,18 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     // coordinates, to show where it would drop.
     pila.move_by(-20.0, -15.0);
     target_client.wait_logged("dnd", &format!("x: {}.0, y: {}.0", tw - 28, th - 23));
+    // Out over the source and back: the target is told the drag left, then
+    // offered it again.
+    pila.move_to(sx as f64 + 8.0, sy as f64 + 8.0);
+    target_client.wait_logged("dnd", "Leave");
+    target_client.lock().dnd_offer = None;
+    pila.move_to((tx + tw - 28) as f64, (ty + th - 23) as f64);
+    target_client.wait("the drag entering again", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
     pila.release("left");
     target_client.wait_logged("dnd", "Drop");
     let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));

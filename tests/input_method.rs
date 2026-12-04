@@ -922,6 +922,34 @@ fn a_candidate_window_with_no_text_field_redraws_nothing() {
     });
 }
 
+/// A locker whose text input was there before its lock surface took the
+/// keyboard: Smithay enters it with the keyboard, and with an input method
+/// running Pila leaves it at once, so the input method never types there.
+#[test]
+fn a_lockers_text_input_is_left_on_the_lock_screen_with_an_input_method() {
+    let (mut pila, _app, _text_input, ime, input_method) = typing_in_a((20, 30, 2, 20));
+    let _grab = ime.grab_keyboard(&input_method);
+    pila.wait("the input method's grab", |s| {
+        s["keyboard_grab"] == "input_method"
+    });
+    let locker = pila.client();
+    let _text_input = locker.text_input();
+    locker.roundtrip();
+    let lock = locker.lock_session();
+    let surf = locker.lock_surface(&lock, "HEADLESS-1", LOCK_COLOR);
+    locker.wait_surface_configured(surf);
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["keyboard_focus"] == "lock"
+    });
+    locker.wait_logged("text_input", "Enter");
+    locker.wait_logged("text_input", "Leave");
+    assert_eq!(
+        count(&locker, "text_input", "Enter"),
+        count(&locker, "text_input", "Leave")
+    );
+}
+
 #[test]
 fn keys_released_for_the_lock_screen_dont_reach_the_input_method() {
     let (mut pila, _app, _text_input, ime, input_method) = typing_in_a((20, 30, 2, 20));
