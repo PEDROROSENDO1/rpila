@@ -393,7 +393,9 @@ Key flows and invariants:
   - *Vblank pacing and idle throttling:* Redraw requests mark `OutputSurface::ask_redraw` and
     schedule one idle `render_all`. An output with a frame in flight waits for `frame_finish` (which
     also delivers kernel-timestamped presentation feedback; stray vblanks with `frame_pending`
-    unset are ignored). If a redraw produces nothing to present, `draw::idle_until`
+    unset are ignored). A vblank a driver lost leaves the output frozen for good: a redraw asked
+    for over a second after the commit (`CrtcState::pending_since`) logs it once a commit
+    (`draw::flip_overdue`; no timer). If a redraw produces nothing to present, `draw::idle_until`
     (`CrtcState::idle_until`, woken by `schedule_idle_redraw`) throttles subsequent potentially-empty
     redraws (`draw::idle_wait`) until half a period before the next vblank, capping loops of empty
     client commits (`redraw::brings_content`) or hidden-cursor motion to 1/refresh. Requests carry

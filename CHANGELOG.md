@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Improved:** a monitor that freezes because its graphics driver lost a frame's vblank is said
+  in the log ("page flip timed out"), once, instead of nothing.
 - **Fixed:** a monitor turned off by `power-off-monitors` (or the idle timeout) that drops off and
   comes back while off, as many DisplayPort monitors do, stays off until input instead of lighting
   up by itself.

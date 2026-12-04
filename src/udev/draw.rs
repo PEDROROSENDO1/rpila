@@ -121,6 +121,29 @@ pub(super) struct Ready {
     cpu: Duration,
 }
 
+/// How long a commit's vblank may take before it's said to be lost: many
+/// refreshes, even at the slowest rate a VRR monitor goes down to.
+const FLIP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A redraw is asked for while a commit is in flight: if its vblank is long
+/// overdue, the kernel driver lost it, and the output stays frozen (no
+/// frame is drawn until it comes). Said once a commit; nothing can be done.
+fn flip_overdue(output: &smithay::output::Output, crtc: &mut super::CrtcState) {
+    let Some(since) = crtc.pending_since else {
+        return;
+    };
+    if crtc.overdue_logged || since.elapsed() < FLIP_TIMEOUT {
+        return;
+    }
+    crtc.overdue_logged = true;
+    warn!(
+        name = output.name(),
+        waited_ms = since.elapsed().as_millis() as u64,
+        gamma = crtc.gamma_in_flight,
+        "page flip timed out: the output stays frozen (a kernel driver bug)"
+    );
+}
+
 /// Whether `id` is to be drawn now (nothing in flight, something asked for,
 /// not held back: see `render_output`); if so, its commit timers applied, so
 /// the scene built next has what they unblocked.
@@ -139,6 +162,9 @@ fn prepare(state: &mut Pila, id: OutputId) -> Option<Ready> {
     let active = data.session.is_active();
     let surface = data.outputs.get_mut(&id)?;
     let content = surface.redraw?;
+    if surface.crtc_state.frame_pending {
+        flip_overdue(&surface.output, &mut surface.crtc_state);
+    }
     if surface.crtc_state.frame_pending
         || surface.drm_output.is_none()
         || !active
@@ -521,6 +547,8 @@ fn draw(
                 match drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
                         surface.crtc_state.frame_pending = true;
+                        surface.crtc_state.pending_since = Some(std::time::Instant::now());
+                        surface.crtc_state.overdue_logged = false;
                         surface.crtc_state.queued_held = held.is_some();
                         // What it took to be ready, once its GPU work is
                         // done too (`render_late.rs`).
@@ -1048,6 +1076,31 @@ fn wait_for_render(output: &Output, sync: &smithay::backend::renderer::sync::Syn
 mod tests {
     use super::*;
     use crate::redraw::Content;
+
+    /// A commit whose vblank is a second late is said lost, once; one just
+    /// made, or none in flight, says nothing.
+    #[test]
+    fn a_lost_page_flip_is_logged_once() {
+        let output = smithay::output::Output::new(
+            "DP-1".into(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mut crtc = super::super::CrtcState::default();
+        flip_overdue(&output, &mut crtc);
+        assert!(!crtc.overdue_logged, "nothing in flight");
+        crtc.pending_since = Some(std::time::Instant::now());
+        flip_overdue(&output, &mut crtc);
+        assert!(!crtc.overdue_logged, "just made");
+        crtc.pending_since = std::time::Instant::now().checked_sub(Duration::from_secs(2));
+        flip_overdue(&output, &mut crtc);
+        assert!(crtc.overdue_logged, "two seconds late");
+    }
 
     #[test]
     fn a_clients_buffer_takes_the_primary_plane_only_with_direct_scanout() {

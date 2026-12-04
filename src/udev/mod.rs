@@ -354,6 +354,12 @@ struct OutputSurface {
 struct CrtcState {
     /// A frame was queued and its vblank hasn't arrived yet.
     frame_pending: bool,
+    /// When the commit in flight (`frame_pending`) was made: one whose
+    /// vblank never comes (a driver that lost it) freezes the output, said
+    /// once in the log (`draw::flip_overdue`).
+    pending_since: Option<std::time::Instant>,
+    /// That was said for the commit in flight.
+    overdue_logged: bool,
     /// The sequence number of the vblank that showed the last frame.
     last_vblank: Option<u64>,
     /// Pila wanted a new frame at every vblank after `last_vblank` (an
@@ -405,6 +411,8 @@ impl Default for CrtcState {
     fn default() -> Self {
         Self {
             frame_pending: false,
+            pending_since: None,
+            overdue_logged: false,
             last_vblank: None,
             back_to_back: false,
             lock_frame: LockFrame::None,
