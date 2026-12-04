@@ -1498,6 +1498,52 @@ fn clicking_the_parent_of_a_modal_x11_dialog_focuses_the_dialog() {
     assert_eq!(stacking(&state), vec!["other", "XParent", "XDialog"]);
 }
 
+/// A modal X11 dialog set on its group's leader, an unmapped window (as Qt
+/// does for a dialog without a parent, and Java with its shared owner frame),
+/// belongs to the group's main window: clicking that one focuses the dialog,
+/// which stays above it.
+#[test]
+fn a_modal_x11_dialog_on_its_groups_leader_belongs_to_the_main_window() {
+    use x11rb::properties::WmHints;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    // The leader: never mapped.
+    let leader = x.unmapped_window("XLeader", (10, 10), 0, false);
+    let mut group = WmHints::new();
+    group.window_group = Some(leader);
+    let main = x.unmapped_window("XParent", (400, 300), 0xff0000, false);
+    group.set(&x.conn, main).unwrap();
+    x.conn.map_window(main).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XParent");
+    let dialog = x.unmapped_window("XDialog", (100, 100), 0x00ff00, false);
+    group.set(&x.conn, dialog).unwrap();
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            dialog,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[leader],
+        )
+        .unwrap();
+    let (state, modal) = (x.atom("_NET_WM_STATE"), x.atom("_NET_WM_STATE_MODAL"));
+    x.conn
+        .change_property32(PropMode::REPLACE, dialog, state, AtomEnum::ATOM, &[modal])
+        .unwrap();
+    x.conn.map_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XDialog");
+    let client = pila.client();
+    client.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    click_x11_parent(&mut pila);
+    let state = pila.wait_focus("XDialog");
+    assert_eq!(stacking(&state), vec!["other", "XParent", "XDialog"]);
+}
+
 #[test]
 fn an_x11_dialog_that_isnt_modal_lets_the_parent_have_the_focus() {
     let mut pila = TestPila::start();

@@ -866,7 +866,10 @@ Key flows and invariants:
   alone stays minimized. `move_focused_to_workspace` parks the family, a child opens on its
   parent's workspace unless a rule says otherwise. A drag carrying a window to another
   workspace carries only that window. X11 can make cycles, so walks don't assume a tree.
-  A modal child on screen (xdg-dialog, or X11's `_NET_WM_STATE_MODAL`: read from X by
+  An X11 window set on one that isn't managed (its group's never-mapped leader, as Qt and Java
+  do for dialogs without a parent, or the root) is a group transient: a child of the windows of
+  its `WM_HINTS` `window_group` that aren't transient themselves (`transient_parent` takes the
+  first). A modal child on screen (xdg-dialog, or X11's `_NET_WM_STATE_MODAL`: read from X by
   `X11Surface::is_modal`, set before mapping or through `x11_modal_request`, which tells X)
   takes the focus whenever its parent would get it: `focus_window` starts with `focus_redirect`,
   and a child turning modal while its parent has the focus takes it (`modal_changed`), so clicks, Mod+Tab,

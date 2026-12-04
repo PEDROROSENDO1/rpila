@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an X11 dialog with no window of its own app as parent (Qt and Java set it on a hidden
+  window of the app) belongs to the app's main window: it stays above it, and a modal one takes
+  the focus when that window is clicked, instead of being buried under it.
 - **Fixed:** an X11 window that takes no keyboard input (xclock, conky) no longer takes the focus
   from the window you're typing in when it opens or is clicked; it's only raised.
 - **Fixed:** a window of a fixed size (a dialog that can't be resized, from Qt, Java or Wine) is no

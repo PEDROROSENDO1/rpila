@@ -1,6 +1,7 @@
 //! Transient windows: a dialog set on its parent with
 //! `xdg_toplevel.set_parent` (or xdg-foreign's `set_parent_of`) or, on X11,
-//! `WM_TRANSIENT_FOR`. A window and its descendants are a family: children
+//! `WM_TRANSIENT_FOR` (set on the group's leader or the root: on the
+//! group's main windows). A window and its descendants are a family: children
 //! stay above their parent in the `Space`'s stacking order, and the family
 //! minimizes and changes workspace together. A modal child (xdg-dialog's
 //! `set_modal`, X11's `_NET_WM_STATE_MODAL`, set before mapping or asked for
@@ -27,16 +28,36 @@ use smithay::{
 
 use crate::{workspaces::is_override_redirect, Pila};
 
-/// Whether `parent` is the window `child` is set on.
-fn is_parent_of(parent: &Window, child: &Window) -> bool {
+/// Whether `parent` is the window `child` is set on (`managed`: the
+/// managed windows, for X11's group transients).
+fn is_parent_of<'a>(
+    parent: &Window,
+    child: &Window,
+    managed: impl Fn() -> Box<dyn Iterator<Item = &'a Window> + 'a>,
+) -> bool {
     if parent == child {
         return false;
     }
     if let Some(x11) = child.x11_surface() {
-        let parent_id = parent.x11_surface().map(|p| p.window_id());
-        return !x11.is_override_redirect()
-            && x11.is_transient_for().is_some()
-            && x11.is_transient_for() == parent_id;
+        let (Some(set_on), Some(parent_x11)) = (x11.is_transient_for(), parent.x11_surface())
+        else {
+            return false;
+        };
+        if x11.is_override_redirect() {
+            return false;
+        }
+        if set_on == parent_x11.window_id() {
+            return true;
+        }
+        // A group transient: set on a window that isn't managed (the
+        // group's leader, never mapped, as Qt does for a dialog without a
+        // parent; or the root), it belongs to the group's windows that
+        // aren't transient themselves (ICCCM's WM_HINTS window_group).
+        let group = |w: &smithay::xwayland::X11Surface| w.hints().and_then(|h| h.window_group);
+        return group(x11).is_some()
+            && group(parent_x11) == group(x11)
+            && parent_x11.is_transient_for().is_none()
+            && !managed().any(|w| w.x11_surface().is_some_and(|w| w.window_id() == set_on));
     }
     match (child.toplevel().and_then(|t| t.parent()), parent.toplevel()) {
         (Some(surface), Some(toplevel)) => surface == *toplevel.wl_surface(),
@@ -111,17 +132,23 @@ impl Pila {
             .filter(|w| !is_override_redirect(w))
     }
 
-    /// The window `window` is set on, if that one is managed.
+    /// The managed windows, boxed, for `is_parent_of`.
+    fn managed_boxed(&self) -> Box<dyn Iterator<Item = &Window> + '_> {
+        Box::new(self.managed_windows())
+    }
+
+    /// The window `window` is set on, if that one is managed (for an X11
+    /// group transient, the first of its group's main windows).
     pub fn transient_parent(&self, window: &Window) -> Option<Window> {
         self.managed_windows()
-            .find(|w| is_parent_of(w, window))
+            .find(|w| is_parent_of(w, window, || self.managed_boxed()))
             .cloned()
     }
 
     /// The windows set on `window`, back to front.
     pub fn transient_children(&self, window: &Window) -> Vec<Window> {
         self.managed_windows()
-            .filter(|w| is_parent_of(window, w))
+            .filter(|w| is_parent_of(window, w, || self.managed_boxed()))
             .cloned()
             .collect()
     }
