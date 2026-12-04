@@ -48,6 +48,7 @@ action window-menu
 action workspace
 action workspace-prev
 config animations.enabled
+config animations.hot-corner
 config animations.layer
 config animations.maximize
 config animations.minimize

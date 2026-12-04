@@ -56,6 +56,7 @@ maximize = 220
 layer = 150
 workspace = 250
 overview = 250
+hot-corner = 400
 
 [cursor]
 theme = "Adwaita"

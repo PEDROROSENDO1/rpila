@@ -109,6 +109,7 @@ pub fn mark(scene: &mut Scene, blocked_elsewhere: bool, icon_blocked: bool) -> b
         shortcuts: _,
         shared_regions: _,
         capture_lights: _,
+        ripple: _,
         outline_buffers: _,
         colors: _,
     } = scene;

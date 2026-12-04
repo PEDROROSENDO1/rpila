@@ -396,6 +396,7 @@ fn window_event(kind: AnimationKind, coming: bool) -> &'static str {
         (AnimationKind::Layer, false) => "layer-out",
         (AnimationKind::Workspace, _) => "workspace",
         (AnimationKind::Overview, _) => "overview",
+        (AnimationKind::HotCorner, _) => "hot-corner",
     }
 }
 
@@ -797,9 +798,12 @@ impl Pila {
         let now = self.animation_time();
         // Where they show, before those done now go: their last frame too.
         let mut outputs = self.animation_outputs(now);
-        if let (Some(outputs), Some(output)) = (&mut outputs, &cursor) {
-            if !outputs.contains(output) {
-                outputs.push(output.clone());
+        let ripple = self.step_ripple(now);
+        if let Some(outputs) = &mut outputs {
+            for output in cursor.iter().chain(&ripple) {
+                if !outputs.contains(output) {
+                    outputs.push(output.clone());
+                }
             }
         }
         let resizing_rects: Vec<Rectangle<i32, Logical>> = self
@@ -974,6 +978,7 @@ impl Pila {
             || !a.resizing.is_empty()
             || self.workspace_slide.is_some()
             || self.overview_moving()
+            || self.ripple_held()
     }
 
     /// Whether anything is still animating now, so frames are wanted back
@@ -992,6 +997,7 @@ impl Pila {
             || self.sliding(now)
             || self.overview_gliding(now)
             || self.shake_cursor.changing(now)
+            || self.rippling(now)
     }
 
     /// Stop every animation (the session locked).
@@ -1010,6 +1016,7 @@ impl Pila {
         let slide = self.workspace_slide.take();
         self.retire_slide(slide);
         self.stop_overview_glide();
+        self.drop_ripple();
     }
 
     // --- Size and place changes ---------------------------------------------

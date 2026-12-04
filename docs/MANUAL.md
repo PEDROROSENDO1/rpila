@@ -232,6 +232,9 @@ wallpaper while keeping your bar visible.
     milliseconds, e.g. `250`). When both pressure and delay are set, the delay timer starts as soon
     as the pointer enters the corner—so if pushing past the pressure threshold takes longer than the
     delay, the overview opens the moment the threshold is met.
+  - When it opens or closes the overview, a ring in the accent color grows from the corner and
+    fades (`hot-corner` under `[animations]`; `false` turns it off). It's drawn on the screen
+    alone, never in screenshots or screencasts.
 - Other keybindings close the overview and run normally, except workspace-switching bindings
   (`Mod+1`–`Mod+9`, etc.), which switch workspaces while keeping the overview open.
 - When you have more than one workspace, a live workspace strip appears at the top of each monitor
@@ -313,8 +316,8 @@ extra Pila shadow. Configure `[shadow]` with `enabled`, `size` (0–64), `offset
 `inactive-color` (`#rrggbbaa`), or override per app with a window rule's `shadow` field.
 
 **Animations.** Opening, closing, minimizing, maximizing, snapping, fullscreen transitions, layer
-surfaces (launchers/notifications), workspace slides, and the overview all have short animations
-configured under `[animations]`:
+surfaces (launchers/notifications), workspace slides, the overview, and the hot corner's ripple all
+have short animations configured under `[animations]`:
 
 ```toml
 [animations]
@@ -326,7 +329,7 @@ workspace = 150         # workspace slide duration in ms (1 to 1000)
 
 Each kind has its duration in milliseconds, or `false` to turn it off: `window-open`,
 `window-close`, `minimize` (and restoring), `maximize` (also fullscreen and snapping), `layer`
-(launchers and notifications), `workspace`, and `overview`.
+(launchers and notifications), `workspace`, `overview`, and `hot-corner` (its ripple).
 
 Window and layer rules can disable animations for specific apps or shells (`animations = false`, or
 per kind: `animations = { open = false }`, with `close`, `minimize`, and `maximize` too). If you run a desktop shell that animates its own panels, disable

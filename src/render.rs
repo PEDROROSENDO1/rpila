@@ -55,6 +55,7 @@ smithay::backend::renderer::element::render_elements! {
     ShapeDamage=ShapeDamage,
     Shadow=ShadowElement,
     Rescaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    PixelShader=smithay::backend::renderer::gles::element::PixelShaderElement,
 }
 
 /// Shaders kept in the EGL context's user data, compiled by `compile` the
@@ -201,6 +202,9 @@ pub struct Scene {
     /// The lights of the outputs being captured, by output, global: on the
     /// screen alone too, locked or not (`capture_indicator.rs`).
     pub capture_lights: Vec<(String, Rectangle<i32, Logical>)>,
+    /// The hot corner's ripple: on the screen alone too, never while locked
+    /// (`hot_corner.rs`).
+    pub ripple: Option<crate::hot_corner::SceneRipple>,
     pub outline_buffers:
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, SolidColorBuffer>>>,
     /// A capture's, with something blocked out of captures in it
@@ -252,6 +256,7 @@ impl Scene {
             modal: None,
             shared_regions: Vec::new(),
             capture_lights: Vec::new(),
+            ripple: None,
             outline_buffers: Default::default(),
             blocked_out: false,
             colors,
@@ -1204,10 +1209,23 @@ pub fn warm_up(renderer: &mut GlesRenderer) {
     let _ = rounded::Shaders::get(renderer);
     let _ = crate::blur::Shaders::get(renderer);
     let scale = Scale::from(1.0);
+    let ripple = crate::hot_corner::SceneRipple {
+        output: String::new(),
+        area: Rectangle::from_size((SIZE, SIZE).into()),
+        center: (0.0, 0.0),
+        radius: 32.0,
+        alpha: 0.5,
+    };
     if let Some(mut target) = OffscreenWindow::new(renderer, (SIZE, SIZE).into(), scale) {
         let buffer = SolidColorBuffer::new((SIZE, SIZE), [0.0, 0.0, 0.0, 1.0]);
         // Front to back.
-        let mut elements = Vec::with_capacity(3);
+        let mut elements = Vec::with_capacity(4);
+        elements.extend(crate::hot_corner::ripple_element(
+            renderer,
+            &ripple,
+            [1.0; 4],
+            Point::from((0, 0)),
+        ));
         let pixels = [0x80u8; 16 * 16 * 4];
         let memory = MemoryRenderBuffer::from_slice(
             &pixels,
@@ -1903,12 +1921,23 @@ impl FrameInput {
 /// (`share_region.rs`), not while locked. The backends add them beside the
 /// pointer.
 pub fn screen_elements(
+    renderer: &mut GlesRenderer,
     scene: &Scene,
     output_name: &str,
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
     let mut elements = Vec::new();
+    if let Some(ripple) = scene
+        .ripple
+        .as_ref()
+        .filter(|ripple| !scene.locked && ripple.output == output_name)
+    {
+        let accent = crate::panel::accent(&scene.colors);
+        elements.extend(crate::hot_corner::ripple_element(
+            renderer, ripple, accent, origin,
+        ));
+    }
     if let Some((_, light)) = scene
         .capture_lights
         .iter()
@@ -1961,7 +1990,13 @@ pub fn frame_elements(
     if with_pointer {
         elements = pointer_elements(renderer, input, theme, origin, scale);
     }
-    elements.extend(screen_elements(&input.scene, output_name, origin, scale));
+    elements.extend(screen_elements(
+        renderer,
+        &input.scene,
+        output_name,
+        origin,
+        scale,
+    ));
     elements.extend(output_elements(
         renderer,
         blur,

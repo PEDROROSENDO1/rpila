@@ -1045,6 +1045,13 @@ Key flows and invariants:
     `end_finished_overview`, `overview_closed`), counted in `animating`/`animations_held` and
     stopped by `drop_animations`. Closing, it's closed to input at once while the windows glide
     back. The lock closes it, and it doesn't open while locked. Exposed in state dump via `overview_json`.
+    A toggle by the hot corner that took effect (the overview's open state changed: a modal panel
+    may still refuse it) starts a ripple (`Ripple`, `[animations] hot-corner`): an accent ring
+    growing from the corner and fading, `SceneRipple` in `Scene::ripple`, drawn by a pixel shader
+    (`ripple_element`, compiled in `render::warm_up`) among `render::screen_elements`, so on the
+    screen alone, never in a capture or while locked. It's an animation like the others
+    (`rippling` in `animating`, `ripple_held` in `animations_held`, `drop_ripple` in
+    `drop_animations`), but redraws only its output (`step_ripple`), its square repainted each frame.
 - **Shortcuts cheatsheet** (`shortcuts_view.rs`): a panel Pila draws with the bindings as
   they're bound: a fixed list of actions looked up in `config.bindings` (`keys_for`: the
   combination to name first, or a run of numbers or arrows as one key, `merged`), an unbound one

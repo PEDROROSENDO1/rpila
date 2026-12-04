@@ -22,10 +22,12 @@ pub enum AnimationKind {
     Workspace,
     /// The overview opens or closes.
     Overview,
+    /// The ripple in the overview's hot corner when it fires.
+    HotCorner,
 }
 
 impl AnimationKind {
-    pub(super) const ALL: [AnimationKind; 7] = [
+    pub(super) const ALL: [AnimationKind; 8] = [
         AnimationKind::WindowOpen,
         AnimationKind::WindowClose,
         AnimationKind::Minimize,
@@ -33,6 +35,7 @@ impl AnimationKind {
         AnimationKind::Layer,
         AnimationKind::Workspace,
         AnimationKind::Overview,
+        AnimationKind::HotCorner,
     ];
 
     /// Its key in `[animations]`.
@@ -45,6 +48,7 @@ impl AnimationKind {
             AnimationKind::Layer => "layer",
             AnimationKind::Workspace => "workspace",
             AnimationKind::Overview => "overview",
+            AnimationKind::HotCorner => "hot-corner",
         }
     }
 }
@@ -59,7 +63,7 @@ pub(super) const ANIMATION_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 pub struct AnimationsConfig {
     /// Each kind's duration in milliseconds (`AnimationKind::ALL` order);
     /// 0 when it's off.
-    durations: [u32; 7],
+    durations: [u32; 8],
     /// Multiplies every duration (2: twice as slow).
     speed: f64,
     /// `enabled`: off, everything that would animate changes at once.
@@ -116,6 +120,7 @@ pub(super) struct AnimationsFile {
     pub(super) layer: Option<AnimationFile>,
     pub(super) workspace: Option<AnimationFile>,
     pub(super) overview: Option<AnimationFile>,
+    pub(super) hot_corner: Option<AnimationFile>,
 }
 
 impl AnimationsFile {
@@ -135,6 +140,7 @@ impl AnimationsFile {
             layer: entry(self.layer, example.layer),
             workspace: entry(self.workspace, example.workspace),
             overview: entry(self.overview, example.overview),
+            hot_corner: entry(self.hot_corner, example.hot_corner),
         }
     }
 
@@ -156,8 +162,9 @@ impl AnimationsFile {
             self.layer,
             self.workspace,
             self.overview,
+            self.hot_corner,
         ];
-        let mut durations = [0; 7];
+        let mut durations = [0; 8];
         for ((kind, entry), duration) in AnimationKind::ALL.iter().zip(entries).zip(&mut durations)
         {
             let key = format!("animations.{}", kind.key());

@@ -199,6 +199,7 @@ maximize = 220                   # maximize, fullscreen, and snap
 layer = 150                      # launchers and notifications
 workspace = 250                  # horizontal workspace slide
 overview = 250                   # windows glide to and from overview positions
+hot-corner = 1000                # a ripple in the hot corner when it opens or closes the overview
 
 # Cursor theme, size, and shake-to-find magnification (reloads on save).
 # When unset, theme and size fall back to XCURSOR_THEME / XCURSOR_SIZE

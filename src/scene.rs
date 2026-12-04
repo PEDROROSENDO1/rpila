@@ -322,6 +322,7 @@ impl Pila {
             modal: self.scene_modal(),
             shared_regions: self.shared_regions(),
             capture_lights: self.capture_indicator.lights.clone(),
+            ripple: self.scene_ripple(now),
             outline_buffers: self.share_picker.outline_buffers.clone(),
             overview,
             ..Scene::blank(self.config.colors)

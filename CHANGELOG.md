@@ -7,6 +7,9 @@
   title), instead of its `top-right` corner.
 - **Changed:** a window alone on its monitor in the overview is shown smaller (at most 80 % of the
   room each way), leaving the screen less crowded.
+- **Added:** when the hot corner opens or closes the overview, a ring in the accent color grows
+  from the corner and fades, showing where it fired (`hot-corner` in `[animations]`, 1 s;
+  `false` turns it off).
 
 ## 0.11.2 (2026-12-03)
 

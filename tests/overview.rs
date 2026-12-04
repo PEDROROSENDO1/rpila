@@ -656,6 +656,88 @@ fn the_hot_corner_can_be_turned_off() {
     });
 }
 
+/// Whether the top-left corner of the screen shows the accent (the default
+/// `snap-preview`, #4477cc, made opaque): the hot corner's ripple.
+fn ripple_shown(pila: &mut TestPila) -> bool {
+    let r =
+        pila.request(serde_json::json!({ "cmd": "pixels", "x": 0, "y": 0, "w": 110, "h": 110 }));
+    let rgba: Vec<i64> = r["rgba"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    rgba.chunks(4).any(|p| p[2] > p[0] + 60 && p[2] > p[1] + 20)
+}
+
+/// Waits until `ripple_shown` is `shown`.
+fn wait_ripple(pila: &mut TestPila, shown: bool) {
+    let end = Instant::now() + TIMEOUT;
+    while ripple_shown(pila) != shown {
+        assert!(
+            Instant::now() < end,
+            "the ripple never became shown = {shown}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Checks the corner doesn't show the ripple for `duration`.
+fn no_ripple_for(pila: &mut TestPila, duration: Duration) {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        assert!(!ripple_shown(pila), "a ripple in the corner");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_hot_corner_leaves_a_ripple_that_fades_when_it_opens_or_closes_it() {
+    // Slowed down to be seen: a 4 s ripple.
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    // Opened and closed by the shortcut: no ripple either way.
+    pila.combo("Super+w");
+    pila.wait("opened", |s| s["overview"]["open"] == true);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.combo("Super+w");
+    pila.wait("closed", |s| s["overview"]["open"] == false);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.wait("glided back", |s| s["overview"]["shown"] == 0.0);
+    for open in [true, false] {
+        pila.move_to(0.0, 0.0);
+        pila.wait("toggled", |s| s["overview"]["open"] == open);
+        wait_ripple(&mut pila, true);
+        // It fades, and its last frame goes (the redraw check holds it to
+        // asking for that frame).
+        wait_ripple(&mut pila, false);
+        pila.move_to(100.0, 100.0);
+    }
+}
+
+#[test]
+fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = false\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.move_to(0.0, 0.0);
+    pila.wait("opened", |s| s["overview"]["open"] == true);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+
+    // On, but refused (a button held): no ripple either.
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.press("left");
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.release("left");
+}
+
 #[test]
 fn the_hot_corner_does_nothing_over_a_fullscreen_window_or_with_a_button_held() {
     let mut pila = TestPila::start();
