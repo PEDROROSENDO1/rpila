@@ -1992,6 +1992,65 @@ fn an_x11_window_can_resize_itself() {
     }
 }
 
+/// An X11 app that resizes its own window while it's fullscreen, maximized
+/// or snapped (a game changing resolution) keeps the size Pila gave it: it
+/// would otherwise be smaller and still marked fullscreen. X is told the
+/// size it keeps.
+#[test]
+fn a_filled_x11_window_keeps_its_size_when_it_asks_for_another() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    let ask = |x: &X11| {
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().width(500).height(350))
+            .unwrap();
+        x.conn.flush().unwrap();
+    };
+    let x_size = |x: &X11| {
+        let geometry = x.conn.get_geometry(id).unwrap().reply().unwrap();
+        (geometry.width, geometry.height)
+    };
+    for (how, filled) in [
+        ("fullscreen", (0, 0, 1280, 800)),
+        ("maximized", (0, 28, 1280, 772)),
+        ("snapped", (0, 28, 640, 772)),
+    ] {
+        match how {
+            "fullscreen" => x.net_wm_state(id, true, &["_NET_WM_STATE_FULLSCREEN"]),
+            "maximized" => pila.combo("Super+m"),
+            _ => pila.combo("Super+Left"),
+        }
+        pila.wait(how, |s| {
+            x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == filled)
+        });
+        ask(&x);
+        pila.settle();
+        x.conn.get_input_focus().unwrap().reply().unwrap();
+        pila.stays(
+            &format!("{how}, at its size"),
+            Duration::from_millis(300),
+            |s| x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == filled),
+        );
+        assert_eq!(
+            x_size(&x),
+            (filled.2 as u16, filled.3 as u16),
+            "{how}: X keeps the size"
+        );
+        match how {
+            "fullscreen" => x.net_wm_state(id, false, &["_NET_WM_STATE_FULLSCREEN"]),
+            "maximized" => pila.combo("Super+m"),
+            _ => pila.combo("Super+Right"),
+        }
+        pila.wait("back", |s| {
+            x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) != filled)
+        });
+    }
+}
+
 /// Press the left button at (x, y), on an X11 window, and wait for the app
 /// to see it.
 fn press_on_x11(pila: &mut TestPila, x: &X11, at: (i64, i64)) {

@@ -1796,7 +1796,9 @@ Key flows and invariants:
     to it.
     Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). Moving a
     managed X11 window must call `x11_window_moved`; `X11Surface::last_configure()` holds X's
-    configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS`. Iconic windows map minimized
+    configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS`. An app's own `ConfigureWindow`
+    (`configure_request`) sets its size, never the place of a managed window, and not even the size
+    of a filled or snapped one, which X is told again. Iconic windows map minimized
     (`place_new_window_with`). Override-redirect windows map where X places them unfocused, except
     non-menu input windows like `dmenu` (`override_redirect_takes_keyboard`), which take keyboard
     focus (outside lock/exclusive layers and focus history) and return it on `unmapped_window`.

@@ -1040,7 +1040,16 @@ impl XwmHandler for Pila {
     ) {
         // Sizes are honored. Positions only before pila manages the window:
         // once mapped, pila decides where it goes (like for Wayland windows).
+        // A fullscreen, maximized or snapped window keeps the size it was
+        // given (a game changing resolution would end up smaller and still
+        // marked fullscreen): X is told that size again.
         let mut geo = surface.last_configure();
+        if self.window_for_x11(&surface).is_some_and(|window| {
+            crate::fill::is_filled(&window) || crate::snap::snapped_side(&window).is_some()
+        }) {
+            let _ = surface.configure(geo);
+            return;
+        }
         if let Some(w) = w {
             geo.size.w = w as i32;
         }
