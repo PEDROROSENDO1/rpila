@@ -320,6 +320,80 @@ fn a_window_destroyed_under_its_grabbing_popup_ends_the_grab() {
     pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
 }
 
+/// A menu asking for a grab with no press behind it (the app's last
+/// serial is its keyboard focus's), then a new window: no grab is left
+/// without its menu (found by `random_sequences`).
+#[test]
+fn a_new_window_dismisses_a_menu_grabbing_without_a_press_and_its_grab() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.roundtrip();
+    pila.settle();
+    client.window("b").create();
+    pila.wait_focus("b");
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "no grab without a menu",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A window destroyed under its grabbing menu, the menu left alive: the
+/// pointer's grab ends too, with no input after (found by
+/// `random_sequences`).
+#[test]
+fn a_window_destroyed_under_its_grabbing_menu_frees_the_pointer() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.stays(
+        "no grab without a window",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A window its app unmaps (a null buffer) under its grabbing menu: the
+/// menu is dismissed and the grab ends with no input after (found by
+/// `random_sequences`).
+#[test]
+fn a_window_unmapped_under_its_grabbing_menu_frees_the_pointer() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "no grab without a window",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A menu asking for a grab on a minimized window, which shows nowhere:
+/// refused (dismissed), nothing grabbed.
+#[test]
+fn a_menu_of_a_minimized_window_takes_no_grab() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    client.request(window, |t| t.set_minimized());
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "nothing grabbed",
+        std::time::Duration::from_millis(300),
+        |s| s["pointer"]["grabbed"] == false && s["keyboard_grabbed"] == false,
+    );
+}
+
 #[test]
 fn a_new_window_dismisses_a_grabbing_popup() {
     let (mut pila, client, window, (x, y, ..)) = window_at_its_place();

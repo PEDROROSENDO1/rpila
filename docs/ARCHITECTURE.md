@@ -444,8 +444,9 @@ Key flows and invariants:
     run `Pila::output_removed` (`fixup_windows`, its windows noted to go back when an output of
     that name comes again, if not moved meanwhile; a window mostly on it is moved whole even with a
     sliver on another output, `windows_return::just_left`: `windows_return.rs`, from
-    `refresh_output_heads`; then the pointer's focus refreshed: the pointer
-    put back on a remaining output keeps its focus otherwise, on what was under it there, a lock
+    `refresh_output_heads`; a window's move or resize ends first if the pointer must jump to a
+    remaining output, which the grab would take for a drag; then the pointer's focus refreshed:
+    the pointer put back on a remaining output keeps its focus otherwise, on what was under it there, a lock
     surface just dropped while locked) and retire `wl_output` globals via
     `clients::retire_global` (disabled immediately, destroyed 10 s later). `keep_a_screen_on`
     re-enables internal panels (`is_internal`: eDP/LVDS/DSI) if no output remains, at the end of
@@ -739,10 +740,16 @@ Key flows and invariants:
   panel's). A popup grab ignores focus changes, so `focus_window` dismisses it first
   (`dismiss_popup_grab`, which closes a pointer-only menu through its grab and leaves the
   focused surface's popups alone, and never closes the input method's candidate window), and
-  `focused_window` resolves a focused popup to its window.
+  `focused_window` resolves a focused popup to its window. A menu asking for a grab on a
+  window that shows nowhere (minimized, on another workspace) is dismissed instead: nothing
+  could end that grab by a click outside it. Dismissing ends the menu's grab
+  whole (`InputState::menu_grab`, the last grab taken, ungrabbed), pointer's included: it
+  would otherwise last until the app destroyed its menus, and one slow to (or that never
+  does) kept the pointer grabbed with no menu left.
   Smithay ends a popup grab only at the next input event and spends it (a motion that ends
-  the pointer grab moves nothing), so after a popup is destroyed `end_finished_popup_grab`
-  (idle, after the request) ends a finished grab at once: the manager's cleanup, a motion
+  the pointer grab moves nothing), so after a popup or a toplevel is destroyed
+  `end_finished_popup_grab` (idle, after the request: the app may destroy the window and keep
+  its menu's objects) ends a finished grab at once: the manager's cleanup, a motion
   where the pointer is (passed on if a menu is still open), then a fresh pointer focus. Once
   the pointer's grab is over, there or by a click outside the menu (`pointer_button` calls it
   then, when the button ended a menu's pointer grab), it ends the keyboard's grab too, and
@@ -1773,7 +1780,9 @@ Key flows and invariants:
   move/resize grabs are refused, gestures don't run their actions, bindings and `pila msg`
   only those of `runs_while_locked` (bindings also spawns with `allow-when-locked`,
   `Config::runs_when_locked`, which `input.rs`'s `run_binding` spawns itself), nor does
-  `run_action` itself, save `runs_while_locked`, a VT switch and Quit in debug builds). `lock` ends grabs before the state changes (ending one sends its focus a motion).
+  `run_action` itself, save `runs_while_locked`, a VT switch and Quit in debug builds). `lock` ends grabs before the state changes (ending one sends its focus a motion);
+  so does `drop_lock_surface` (an output gone) for a grab on the lock surface it drops (a button
+  held there), before it's no longer one of the lock's.
   Pila's own panels (share picker, color picker, app shortcuts, capture permission prompt, window menu) take input before
   the focus types see it, so the focus types don't guard them: `lock` closes them, cancelling
   the portal and capture permission requests waiting first (else cancelling the shown picker would show the next one,

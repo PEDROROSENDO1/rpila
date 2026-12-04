@@ -34,6 +34,178 @@ fn two_outputs() -> TestPila {
     })
 }
 
+// --- Unplugging during a grab -------------------------------------------------
+
+/// Two outputs, the pointer on B and a 400x300 window `a` there, focused:
+/// it and its geometry.
+fn a_window_on_b(
+    pila: &mut TestPila,
+    client: &Client,
+) -> (common::client::Window, (i64, i64, i64, i64)) {
+    pila.move_to(1500.0, 300.0);
+    let window = client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let a = window_in(&state, "a").unwrap();
+    assert_eq!(a["output"], "B");
+    (window, rect(&a["geometry"]))
+}
+
+/// After B is gone mid-grab and the input that held it let go: no grab is
+/// left, the window is whole on A, and a click reaches it.
+fn all_on_a_and_clicks_work(pila: &mut TestPila, client: &Client) {
+    pila.wait("the grab over", |s| {
+        s["pointer"]["grabbed"] == false && s["keyboard_grabbed"] == false
+    });
+    let state = pila.wait("a on A", |s| window_in(s, "a").unwrap()["output"] == "A");
+    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    assert!(
+        x >= 0 && y >= 0 && x + w <= 1280 && y + h <= 800,
+        "a whole on A: {:?}",
+        (x, y, w, h)
+    );
+    pila.settle();
+    client.roundtrip();
+    let before = client.buttons().len();
+    pila.click_at((x + w / 2) as f64, (y + h / 2) as f64);
+    client.wait("the click", |s| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { .. }))
+            .count()
+            > before
+    });
+}
+
+/// A window moved with Mod+drag when its output is unplugged: the move
+/// goes on, on A, and ends with the button.
+#[test]
+fn unplugging_the_output_of_a_window_being_moved() {
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let (_, (x, y, ..)) = a_window_on_b(&mut pila, &client);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move", |s| s["pointer"]["grab"] == "move");
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.move_by(-20.0, 10.0);
+    pila.move_by(-20.0, 10.0);
+    pila.release("left");
+    pila.key_release("Super");
+    all_on_a_and_clicks_work(&mut pila, &client);
+}
+
+/// A window resized by its edge when its output is unplugged: the pointer
+/// jumps to A, which isn't a drag (the window took it for one and grew a
+/// thousand pixels wide); the resize ends at the size it had.
+#[test]
+fn unplugging_the_output_of_a_window_being_resized() {
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let (_, (x, y, _, h)) = a_window_on_b(&mut pila, &client);
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.wait("a resize cursor", |s| s["pointer"]["cursor"] == "w-resize");
+    pila.press("left");
+    pila.wait("a resize", |s| s["pointer"]["grab"] == "resize");
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.move_by(-30.0, 0.0);
+    pila.move_by(-30.0, 0.0);
+    pila.release("left");
+    all_on_a_and_clicks_work(&mut pila, &client);
+    let (.., w, h) = rect(&pila.window("a")["geometry"]);
+    assert_eq!((w, h), (400, 300), "the size it had");
+}
+
+/// A drag and drop from a window on B when B is unplugged: dropped (on
+/// nothing that takes it), the drag is over.
+#[test]
+fn unplugging_the_output_a_drag_started_on() {
+    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let (window, (x, y, ..)) = a_window_on_b(&mut pila, &client);
+    pila.move_to((x + 50) as f64, (y + 50) as f64);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let source = client.data_source("drag", "dragged text");
+    source.set_actions(DndAction::Copy);
+    let manager: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
+    device.start_drag(
+        Some(&source),
+        &client.surface(window),
+        None,
+        client.last_serial(),
+    );
+    client.flush();
+    client.roundtrip();
+    pila.wait("the drag", |s| s["pointer"]["grabbed"] == true);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.move_by(-40.0, 0.0);
+    pila.release("left");
+    all_on_a_and_clicks_work(&mut pila, &client);
+}
+
+/// A menu with a grab, open on B when B is unplugged: it's gone or
+/// dismissed by the next click, and the keyboard is free.
+#[test]
+fn unplugging_the_output_of_a_menu_with_a_grab() {
+    use common::protocols::Placement;
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let (window, (x, y, ..)) = a_window_on_b(&mut pila, &client);
+    pila.move_to((x + 20) as f64, (y + 20) as f64);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let (menu, _) = client.popup(
+        "menu",
+        Ok(window),
+        &Placement::default(),
+        true,
+        [255, 0, 0, 255],
+    );
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the menu's grab", |s| s["keyboard_grabbed"] == true);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    // A click outside the menu (on A, under nothing) dismisses it.
+    pila.click_at(5.0, 795.0);
+    client.wait_surface_closed(menu);
+    all_on_a_and_clicks_work(&mut pila, &client);
+}
+
+/// Mod+Tab held, its switcher on B, when B is unplugged: the switch goes on
+/// and ends with Mod.
+#[test]
+fn unplugging_the_output_of_a_window_switch() {
+    let mut pila = two_outputs();
+    let client = pila.client();
+    a_window_on_b(&mut pila, &client);
+    client.window("b").size(300, 200).create();
+    pila.wait_focus("b");
+    pila.key_press("Super");
+    pila.key("Tab");
+    pila.wait("a switch", |s| s["switch"].is_object());
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.key("Tab");
+    pila.key_release("Super");
+    pila.wait("the switch over", |s| s["switch"].is_null());
+    all_on_a_and_clicks_work(&mut pila, &client);
+}
+
 // --- Laptop lid -------------------------------------------------------------------
 
 fn lid(pila: &mut TestPila, closed: bool) {

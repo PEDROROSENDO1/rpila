@@ -343,6 +343,9 @@ pub struct InputState {
     /// the keyboard (`handlers/xdg_shell.rs`): `dismiss_popup_grab` closes
     /// it, wherever it is.
     pub pointer_only_menu: Option<smithay::desktop::PopupGrab<Pila>>,
+    /// The last menu that took a grab: `dismiss_popup_grab` ends it whole,
+    /// as its popups go, not when the app gets to destroy them.
+    pub menu_grab: Option<smithay::desktop::PopupGrab<Pila>>,
 }
 
 /// A binding with `repeat = true` whose key is held: its keycode and the
@@ -824,6 +827,23 @@ impl Pila {
         if let Some(pointer) = self.seat.get_pointer() {
             let pos = pointer.current_location();
             if self.space.output_under(pos).next().is_none() {
+                // The pointer jumps: a window's move or resize would take the
+                // jump for a drag (a resize hundreds of pixels wide). It ends
+                // where the window is, which goes onto an output below.
+                let window_grab = pointer
+                    .with_grab(|_, grab| {
+                        grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
+                            .is_some()
+                            || grab
+                                .downcast_ref::<crate::grabs::ResizeSurfaceGrab>()
+                                .is_some()
+                    })
+                    .unwrap_or(false);
+                if window_grab {
+                    let time = smithay::backend::input::InputTime::now();
+                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+                    pointer.unset_grab(self, serial, time);
+                }
                 if let Some(geo) = self.output_geometry_at(pos) {
                     pointer.set_location((geo.loc + geo.size.downscale(2).to_point()).to_f64());
                 }
@@ -994,6 +1014,17 @@ impl Pila {
         }
         if keyboard_grab {
             keyboard.unset_grab(self);
+        }
+        // The pointer's grab too, which would end only once the app
+        // destroyed its menus (one slow to, or that never does, kept it with
+        // no menu left, and the next click went to it).
+        if let Some(mut menu) = self.input.menu_grab.take() {
+            if !menu.has_ended() {
+                menu.ungrab(PopupUngrabStrategy::All);
+            }
+        }
+        if pointer_grab {
+            self.end_finished_popup_grab();
         }
     }
 

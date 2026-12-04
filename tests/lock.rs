@@ -720,6 +720,51 @@ fn unplugging_the_output_under_the_pointer_while_locked_moves_it_onto_a_lock_sur
     assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
 }
 
+/// The same with a button held on B's lock surface: the click's grab,
+/// which keeps sending the pointer to where the press was, doesn't send it
+/// to that surface once it's no longer one of the lock's (found by
+/// `random_sequences`: a debug build panicked); the next click is on A's.
+#[test]
+fn unplugging_the_output_under_a_held_button_while_locked() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for output in ["A", "B"] {
+        let surf = locker.lock_surface(&lock, output, LOCK_COLOR);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    pila.press("left");
+    locker.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.move_by(10.0, 10.0);
+    pila.release("left");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    let answer = pila.request(json!({ "cmd": "invariants" }));
+    assert_eq!(answer["broken"], Value::Null);
+    let presses = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+            .count()
+    };
+    let before = presses(&locker.lock());
+    pila.click("left");
+    locker.wait("a click on A's lock surface", |s| presses(s) > before);
+}
+
 /// With a lock surface on each output, each output shows its own, and the
 /// keyboard goes to the one under the pointer.
 #[test]

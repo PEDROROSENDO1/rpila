@@ -180,6 +180,27 @@ impl Pila {
     /// Forget the lock surface of an output that went away. The session stays
     /// locked; the remaining outputs keep theirs.
     pub fn drop_lock_surface(&mut self, output: &Output) {
+        // A button held on it: the click's grab would keep sending the
+        // pointer there, no longer one of the lock's. Ended while it still
+        // is (ending it sends one last motion where it was).
+        let dropped: Vec<WlSurface> = self
+            .session_lock
+            .surfaces
+            .iter()
+            .filter(|(o, _)| o == output)
+            .map(|(_, lock)| lock.wl_surface().clone())
+            .collect();
+        if let Some(pointer) = self.seat.get_pointer().filter(|p| p.is_grabbed()) {
+            let on_it = pointer.current_focus().is_some_and(|focus| {
+                focus
+                    .surface()
+                    .is_some_and(|s| dropped.contains(&crate::redraw::root_surface(s)))
+            });
+            if on_it {
+                let time = smithay::backend::input::InputTime::now();
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            }
+        }
         self.session_lock.surfaces.retain(|(o, _)| o != output);
         if self.is_locked() {
             self.focus_lock_surface(SERIAL_COUNTER.next_serial());

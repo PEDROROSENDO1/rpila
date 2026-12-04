@@ -74,6 +74,11 @@ impl XdgShellHandler for Pila {
         if was_focused {
             self.focus_recent_window();
         }
+        // Its menu's grab ends with it, though the app may keep the menu's
+        // objects (it destroys its surface after this request): seen to
+        // after them, as when a menu goes.
+        self.loop_handle
+            .insert_idle(|state| state.end_finished_popup_grab());
     }
 
     // A rule may match the new title or app id (`rules.rs`); the title bar
@@ -235,12 +240,23 @@ impl XdgShellHandler for Pila {
         if self.is_locked() {
             return;
         }
-        let kind = PopupKind::Xdg(surface);
+        let kind = PopupKind::Xdg(surface.clone());
         let Some(root) = find_popup_root_surface(&kind).ok().filter(|root| {
             self.window_for_surface(root).is_some() || self.layer_for_surface(root).is_some()
         }) else {
             return;
         };
+        // A window that shows nowhere (minimized, on another workspace)
+        // takes no input: its menu is dismissed, not given a grab nobody
+        // could end by clicking outside it.
+        if self
+            .window_for_surface(&root)
+            .is_some_and(|window| self.space.element_location(&window).is_none())
+        {
+            debug!("popup grab of a window not shown: dismissed");
+            surface.send_popup_done();
+            return;
+        }
         let mut grab = match self.popups.grab_popup(root.into(), kind, &seat, serial) {
             Ok(grab) => grab,
             Err(err) => {
@@ -285,6 +301,7 @@ impl XdgShellHandler for Pila {
             let grab = crate::grabs::MenuPointerGrab::new(PopupPointerGrab::new(&grab));
             pointer.set_grab(self, grab, serial, Focus::Keep);
         }
+        self.input.menu_grab = Some(grab);
     }
 }
 

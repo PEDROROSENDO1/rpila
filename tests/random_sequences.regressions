@@ -6,3 +6,7 @@
 # everyone who runs the test benefits from these saved cases.
 cc e089d5d9117b1acc038bd43ae9eb25428bdd03f43951bc87dce7b3cbbeaf4cda # shrinks to steps = [Open { client: 0, start: Normal, size: (100, 100) }, Action("toggle-always-on-top"), Open { client: 0, start: Normal, size: (100, 100) }, Lock, Open { client: 0, start: Normal, size: (100, 100) }]
 cc 943c600df5b76c74e9dc372f7eb0f554402acdd98b4e179fda7a1b5bb87c8486 # shrinks to steps = [Open { client: 0, start: Normal, size: (743, 280) }, Action("close"), Open { client: 1, start: Normal, size: (296, 335) }, Action("workspace 2"), Action("overview"), Unmap(0), Minimize(4), Request(3, UnsetMaximized), Focus(5), Action("power-on-monitors")]
+cc 35f57025d77257abe3d74b5e6909903fdc1c5d588f5c8f74b9d9a59b45f9dfb5 # shrinks to steps = [Open { client: 0, start: Normal, size: (100, 100) }, Popup(0), Open { client: 0, start: Normal, size: (100, 100) }]
+cc 661555942b62e406184fe2df4388a592452bfb1e0d2a3c70b09d329ecc59fbca # shrinks to steps = [Open { client: 0, start: Normal, size: (100, 100) }, Popup(0), Close(0)]
+cc 92d11250a459f2d4b0085b7e930c222b2121ff0b7a9e53405d92c704e183aba6 # shrinks to steps = [Open { client: 0, start: Normal, size: (100, 100) }, Minimize(0), Popup(0), Unmap(0)]
+cc 244882739b82d69b13b8fd778c78898ac42164a0a45ad4a738c68b3818515f47 # shrinks to steps = [Lock, MoveTo(1280, 0), Press { button: "left", with_mod: false }, RemoveOutput(5)]

@@ -2,7 +2,8 @@
 //! closed, unmapped and mapped again by their clients, minimized and focused
 //! through IPC, every action a binding can run, apps asking to be maximized,
 //! fullscreen or minimized, clients dying, outputs plugged and unplugged, the
-//! session locked and unlocked, in any order. After every step Pila must hold
+//! session locked and unlocked, the pointer moved and its buttons pressed
+//! and released (with Mod or not), menus opened with a grab, in any order. After every step Pila must hold
 //! its invariants (`headless::broken_invariant`, asked through the control
 //! socket's `invariants`), know exactly the windows the clients have mapped,
 //! and not have panicked (its debug assertions, the redraw and invariant
@@ -25,9 +26,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{client::Window, json, window_in, Client, Options, TestPila, Value};
+use common::{
+    client::Window, json, protocols::Placement, window_in, Client, Options, TestPila, Value,
+};
 use proptest::{prelude::*, test_runner::FileFailurePersistence};
-use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
+use wayland_protocols::{
+    ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1,
+    xdg::shell::client::xdg_popup::XdgPopup,
+};
 
 /// The cases of a normal run (`PROPTEST_CASES` overrides it).
 const CASES: u32 = 6;
@@ -99,7 +105,24 @@ enum Step {
     Lock,
     /// It unlocks.
     Unlock,
+    /// The pointer goes there (anywhere: over windows, title bars, borders,
+    /// panels, off the outputs).
+    MoveTo(i32, i32),
+    /// A button goes down, with Mod held (a move or resize) or not; it
+    /// stays down until a `Release`.
+    Press {
+        button: &'static str,
+        with_mod: bool,
+    },
+    Release(&'static str),
+    /// The app opens a menu on the window, with a grab (Pila takes it if
+    /// the app's last serial was a press, else dismisses it), closing the
+    /// menu it had open first, as apps do (a second grabbing menu that
+    /// isn't the first's child is a protocol error).
+    Popup(Pick),
 }
+
+const BUTTONS: [&str; 3] = ["left", "right", "middle"];
 
 /// Every action a sequence may run: all that bindings can, but those that
 /// end the session, switch VTs or start programs.
@@ -197,6 +220,11 @@ fn step() -> impl Strategy<Value = Step> {
         1 => PICKS.prop_map(Step::RemoveOutput),
         1 => Just(Step::Lock),
         1 => Just(Step::Unlock),
+        4 => (-50..2400i32, -50..900i32).prop_map(|(x, y)| Step::MoveTo(x, y)),
+        3 => (proptest::sample::select(&BUTTONS[..]), any::<bool>())
+            .prop_map(|(button, with_mod)| Step::Press { button, with_mod }),
+        3 => proptest::sample::select(&BUTTONS[..]).prop_map(Step::Release),
+        2 => PICKS.prop_map(Step::Popup),
     ]
 }
 
@@ -224,6 +252,10 @@ struct Run {
     opened: usize,
     plugged: usize,
     locker: Option<Locker>,
+    /// The buttons held down.
+    pressed: Vec<&'static str>,
+    /// The menu each client has open (`Popup`).
+    menus: Vec<Option<XdgPopup>>,
 }
 
 impl Run {
@@ -242,6 +274,8 @@ impl Run {
             opened: 0,
             plugged: 0,
             locker: None,
+            pressed: Vec::new(),
+            menus: (0..CLIENTS).map(|_| None).collect(),
         }
     }
 
@@ -365,6 +399,7 @@ impl Run {
             }
             Step::Disconnect(client) => {
                 if let Some(mut gone) = self.clients[client].take() {
+                    self.menus[client] = None;
                     gone.disconnect();
                     self.windows.retain(|w| w.client != client);
                 }
@@ -423,6 +458,44 @@ impl Run {
                     locker.client.roundtrip();
                     self.pila
                         .wait("the session to unlock", |s| s["locked"] == false);
+                }
+            }
+            Step::MoveTo(x, y) => self.pila.move_to(f64::from(x), f64::from(y)),
+            Step::Press { button, with_mod } => {
+                if self.pressed.contains(&button) {
+                    return;
+                }
+                if with_mod {
+                    self.pila.key_press("Super");
+                }
+                self.pila.press(button);
+                if with_mod {
+                    self.pila.key_release("Super");
+                }
+                self.pressed.push(button);
+            }
+            Step::Release(button) => {
+                if let Some(i) = self.pressed.iter().position(|b| *b == button) {
+                    self.pressed.remove(i);
+                    self.pila.release(button);
+                }
+            }
+            Step::Popup(pick) => {
+                if let Some(i) = self.pick(pick).filter(|&i| self.windows[i].mapped) {
+                    let Tracked { client, window, .. } = self.windows[i];
+                    if let Some(menu) = self.menus[client].take() {
+                        menu.destroy();
+                    }
+                    let name = format!("menu{}", self.opened);
+                    self.opened += 1;
+                    let (_, menu) = self.client(client).popup(
+                        &name,
+                        Ok(window),
+                        &Placement::default(),
+                        true,
+                        [255, 0, 200, 0],
+                    );
+                    self.menus[client] = Some(menu);
                 }
             }
         }

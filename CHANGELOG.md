@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed:** unplugging the monitor of a window being resized by its edge no longer makes it a
+  thousand pixels wide (the pointer's jump to another monitor counted as a drag): the resize, or a
+  move, ends there.
+- **Fixed:** a menu closed by Pila (a new window, a workspace switch) or whose window was closed
+  under it no longer leaves the pointer grabbed until the app gets to destroy the menu, which made
+  the next click go to it; a menu a minimized window opens takes no grab.
+- **Fixed:** unplugging a monitor while locked, with a button held on its lock screen, no longer
+  keeps sending the pointer there.
 - **Fixed:** logging in right after another session (a greeter) let go of the GPU no longer fails
   when that session hadn't quite let go yet: Pila tries again for a few seconds.
 - **Improved:** a monitor that freezes because its graphics driver lost a frame's vblank is said
