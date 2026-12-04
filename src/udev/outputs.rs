@@ -630,7 +630,7 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
     let (panel, transform) = match &state.backend {
         Some(Backend::Udev(data)) => match data.devices.get(&id.node) {
             Some(device) => {
-                reset_color_properties(&device.drm, &connector, &name);
+                reset_color_properties(&device.drm, &connector, id.crtc, &name);
                 let panel = panel_orientation(&device.drm, &connector);
                 (panel, output_config.transform.unwrap_or(panel))
             }
@@ -1026,58 +1026,89 @@ pub(super) fn panel_orientation(
         .unwrap_or(Transform::Normal)
 }
 
-/// Put back the connector's color settings an HDR session (a game in
-/// gamescope, another desktop) may have left, which Pila doesn't set and
-/// would show washed out: no `HDR_OUTPUT_METADATA`, the `Default`
-/// `Colorspace`. Only what differs is set, before the output is set up.
+/// Put back the color settings another session (a game in gamescope, another
+/// desktop) may have left on the connector and its CRTC, which Pila doesn't
+/// set and would show washed out or tinted: no `HDR_OUTPUT_METADATA`, the
+/// `Default` `Colorspace`, no `DEGAMMA_LUT` or `CTM`
+/// (`color_property_reset`). Only what differs is set, before the output is
+/// set up.
 pub(super) fn reset_color_properties(
     drm: &PilaDrmOutputManager,
     connector: &connector::Info,
+    crtc: crtc::Handle,
+    name: &str,
+) {
+    reset_properties_of(drm, connector.handle(), name);
+    reset_properties_of(drm, crtc, name);
+}
+
+/// `reset_color_properties` for one of the connector's DRM objects.
+fn reset_properties_of<H: smithay::reexports::drm::control::ResourceHandle>(
+    drm: &PilaDrmOutputManager,
+    object: H,
     name: &str,
 ) {
     let device = drm.device();
-    let Ok(props) = device.get_properties(connector.handle()) else {
+    let Ok(props) = device.get_properties(object) else {
         return;
     };
     for (handle, value) in props {
         let Ok(info) = device.get_property(handle) else {
             continue;
         };
-        let wanted = match info.name().to_str() {
-            Ok("HDR_OUTPUT_METADATA") => (value != 0).then_some(0),
-            Ok("Colorspace") => match info.value_type() {
-                property::ValueType::Enum(values) => {
-                    let (raw, names) = values.values();
-                    let default = raw
-                        .iter()
-                        .zip(names)
-                        .find(|(_, v)| v.name().to_str() == Ok("Default"))
-                        .map(|(raw, _)| *raw);
-                    default.filter(|default| *default != value)
-                }
-                _ => None,
-            },
+        let default_enum = match info.value_type() {
+            property::ValueType::Enum(values) => {
+                let (raw, names) = values.values();
+                raw.iter()
+                    .zip(names)
+                    .find(|(_, v)| v.name().to_str() == Ok("Default"))
+                    .map(|(raw, _)| *raw)
+            }
             _ => None,
         };
-        let Some(wanted) = wanted else {
+        let property = info.name().to_string_lossy().into_owned();
+        let Some(wanted) = color_property_reset(&property, value, default_enum) else {
             continue;
         };
-        let property = info.name().to_string_lossy().into_owned();
-        match device.set_property(connector.handle(), handle, wanted) {
-            Ok(()) => info!(name, property, "connector color setting reset"),
-            Err(err) => warn!(
-                name,
-                property,
-                ?err,
-                "couldn't reset a connector color setting"
-            ),
+        match device.set_property(object, handle, wanted) {
+            Ok(()) => info!(name, property, "color setting reset"),
+            Err(err) => warn!(name, property, ?err, "couldn't reset a color setting"),
         }
+    }
+}
+
+/// What a color property Pila doesn't set must be put back to, if `value`
+/// isn't it: no blob for `HDR_OUTPUT_METADATA`, `DEGAMMA_LUT` and `CTM`, the
+/// enum's `Default` (`default_enum`) for `Colorspace`. `None` for any other
+/// property, or one already right.
+fn color_property_reset(property: &str, value: u64, default_enum: Option<u64>) -> Option<u64> {
+    match property {
+        "HDR_OUTPUT_METADATA" | "DEGAMMA_LUT" | "CTM" => (value != 0).then_some(0),
+        "Colorspace" => default_enum.filter(|default| *default != value),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_settings_left_by_another_session_are_put_back() {
+        assert_eq!(
+            color_property_reset("HDR_OUTPUT_METADATA", 7, None),
+            Some(0)
+        );
+        assert_eq!(color_property_reset("DEGAMMA_LUT", 12, None), Some(0));
+        assert_eq!(color_property_reset("CTM", 13, None), Some(0));
+        assert_eq!(color_property_reset("CTM", 0, None), None);
+        assert_eq!(color_property_reset("Colorspace", 9, Some(0)), Some(0));
+        assert_eq!(color_property_reset("Colorspace", 0, Some(0)), None);
+        assert_eq!(color_property_reset("Colorspace", 9, None), None);
+        // Pila's own: gamma ramps (`gamma.rs`), and anything else.
+        assert_eq!(color_property_reset("GAMMA_LUT", 14, None), None);
+        assert_eq!(color_property_reset("max bpc", 8, None), None);
+    }
 
     #[test]
     fn a_panels_orientation_is_the_transform_that_puts_it_upright() {

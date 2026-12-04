@@ -38,6 +38,8 @@
 - **Fixed:** `pila.log` no longer ends with a note that it reached its size limit when it didn't.
 - **Changed:** the journal (and syslog) gets each line of Pila's log at its level, so
   `journalctl -t pila -b -p warning` lists only warnings and errors.
+- **Fixed:** on bare metal, a degamma table or color matrix another session (KWin, gamescope)
+  left on a monitor no longer tints Pila's colors.
 
 ## 0.11.2 (2026-12-03)
 

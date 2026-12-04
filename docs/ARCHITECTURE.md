@@ -1577,8 +1577,10 @@ Key flows and invariants:
   in `OutputSurface::adaptive_sync` and set again whenever the CRTC is set up again (powered
   on, enabled: `apply_vrr`), as gamma is. While it's on, `frame_finish` reports a variable
   refresh (`Refresh::Variable`) in presentation feedback. `connector_connected` also resets
-  the connector's color settings an HDR session may have left (`reset_color_properties`:
-  `HDR_OUTPUT_METADATA` to none, `Colorspace` to `Default`, set only if they differ) and reads
+  the color settings another session (HDR, KWin, gamescope) may have left on the connector
+  and its CRTC (`reset_color_properties`, `color_property_reset`: `HDR_OUTPUT_METADATA`,
+  `DEGAMMA_LUT` and `CTM` to none, `Colorspace` to `Default`, set only if they differ; never
+  `GAMMA_LUT`, which gamma control owns) and reads
   its `panel orientation` (`panel_orientation`, as Weston maps it) into
   `OutputSurface::panel_transform`, the transform when `[[output]]` sets none.
 - **Blur** (`blur.rs`, `ext-background-effect-v1`): Client blur regions are `Cacheable` surface
