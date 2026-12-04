@@ -1120,6 +1120,67 @@ impl XwmHandler for Pila {
         }
     }
 
+    // `_NET_WM_STATE_ABOVE`, `_STICKY` and `_DEMANDS_ATTENTION`: Pila's own
+    // always on top, on all workspaces and urgency.
+    fn above_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_on_top(&surface, true);
+    }
+
+    fn unabove_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_on_top(&surface, false);
+    }
+
+    fn stick_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_on_all_workspaces(&surface, true);
+    }
+
+    fn unstick_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_on_all_workspaces(&surface, false);
+    }
+
+    fn demands_attention_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        if let Some(window) = self.window_for_x11(&surface) {
+            self.set_urgent(&window, true);
+        }
+    }
+
+    fn undemands_attention_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        if let Some(window) = self.window_for_x11(&surface) {
+            self.set_urgent(&window, false);
+        }
+    }
+
+    /// `_NET_ACTIVE_WINDOW`: an X11 app bringing a window of its own to the
+    /// front (Steam, a chat app raising itself). X has no tokens: allowed
+    /// when the focused window is the same app's (one window of it
+    /// activating another), as xdg-activation allows a token for input the
+    /// app had; otherwise the window is only marked urgent.
+    fn active_window_request(
+        &mut self,
+        _xwm: XwmId,
+        surface: X11Surface,
+        _timestamp: u32,
+        currently_active: Option<X11Surface>,
+    ) {
+        let Some(window) = self.window_for_x11(&surface) else {
+            return;
+        };
+        let focused = self.focused_window();
+        let focused_x11 = focused.as_ref().and_then(|f| f.x11_surface());
+        let same_app = focused_x11.is_some_and(|f| {
+            Some(f) == currently_active.as_ref() || (f.pid().is_some() && f.pid() == surface.pid())
+        });
+        if same_app {
+            self.activate_window(&window);
+        } else {
+            debug!(
+                class = surface.class(),
+                "X11 activation from another app: urgent"
+            );
+            self.set_urgent(&window, true);
+        }
+    }
+
     fn minimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.window_for_x11(&surface) {
             self.minimize_window(&window);
@@ -1288,6 +1349,26 @@ impl Pila {
         }
         if let Some(window) = self.window_for_x11(surface) {
             self.modal_changed(&window, modal);
+        }
+    }
+}
+
+impl Pila {
+    /// An X11 app asking for its window to be always on top, or not.
+    fn x11_on_top(&mut self, surface: &X11Surface, on: bool) {
+        if let Some(window) = self.window_for_x11(surface) {
+            if crate::stacking::is_always_on_top(&window) != on {
+                self.toggle_always_on_top(&window);
+            }
+        }
+    }
+
+    /// An X11 app asking for its window to be on all workspaces, or not.
+    fn x11_on_all_workspaces(&mut self, surface: &X11Surface, on: bool) {
+        if let Some(window) = self.window_for_x11(surface) {
+            if crate::stacking::is_on_all_workspaces(&window) != on {
+                self.toggle_all_workspaces(&window);
+            }
         }
     }
 }

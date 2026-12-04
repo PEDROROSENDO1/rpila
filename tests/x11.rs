@@ -428,6 +428,65 @@ fn an_x11_window_can_stay_on_top() {
     assert_eq!(stacking(&pila.state()), ["w", "x"]);
 }
 
+/// `_NET_WM_STATE_ABOVE`, `_STICKY` and `_DEMANDS_ATTENTION` an X11 app asks
+/// for are Pila's always on top, on all workspaces and urgency.
+#[test]
+fn x11_state_requests_set_on_top_all_workspaces_and_urgency() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XApp", (200, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    for (state, field) in [
+        ("_NET_WM_STATE_ABOVE", "always_on_top"),
+        ("_NET_WM_STATE_STICKY", "all_workspaces"),
+    ] {
+        x.net_wm_state(id, true, &[state]);
+        pila.wait(state, |s| window_in(s, "XApp").unwrap()[field] == true);
+        x.net_wm_state(id, false, &[state]);
+        pila.wait(state, |s| window_in(s, "XApp").unwrap()[field] == false);
+    }
+    // Urgency: not for the focused window, so another takes the focus.
+    let client = pila.client();
+    client.window("w").create();
+    pila.wait_focus("w");
+    x.net_wm_state(id, true, &["_NET_WM_STATE_DEMANDS_ATTENTION"]);
+    pila.wait("urgent", |s| window_in(s, "XApp").unwrap()["urgent"] == true);
+    x.net_wm_state(id, false, &["_NET_WM_STATE_DEMANDS_ATTENTION"]);
+    pila.wait("not urgent", |s| {
+        window_in(s, "XApp").unwrap()["urgent"] == false
+    });
+}
+
+/// `_NET_ACTIVE_WINDOW`: an X11 app brings a window of its own to the front
+/// while one of its windows has the focus; asked for while another app has
+/// it, the window is only marked urgent.
+#[test]
+fn an_x11_app_activates_its_own_window_and_only_marks_another_urgent() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let first = x.window("First", (200, 200), 0xff0000);
+    pila.wait_focus("First");
+    let second = x.window("Second", (200, 200), 0x00ff00);
+    pila.wait_focus("Second");
+    // Source 1 (an application), timestamp, the app's active window.
+    x.root_message(first, "_NET_ACTIVE_WINDOW", [1, 0, second, 0, 0]);
+    pila.wait_focus("First");
+
+    // Another app (another pid) has the focus.
+    let other = x.unmapped_window("Other", (200, 200), 0x0000ff, false);
+    x.set_pid_to(other, 1);
+    x.conn.map_window(other).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Other");
+    x.root_message(second, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    pila.wait("urgent", |s| window_in(s, "Second").unwrap()["urgent"] == true);
+    assert_eq!(pila.state()["focused"], "Other");
+}
+
 #[test]
 fn xwayland_starts_with_no_signals_blocked() {
     let mut pila = TestPila::start();

@@ -1810,6 +1810,9 @@ Key flows and invariants:
     it lags a `configure`). Pila places and sizes what a window shows: `xwayland::configure_shown`
     gives X that rect with the shadow around it, and a new shadow (GTK drops it when tiled) refits
     a filled or snapped window, or tells X where another now starts (`x11_frame_extents_changed`).
+    `_NET_WM_STATE` above, sticky and demands-attention requests are always on top, all workspaces
+    and urgency; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
+    while the focused window is the same app's (X has no tokens), else marks the window urgent.
     An app's own `ConfigureWindow`
     (`configure_request`) sets its size, never the place of a managed window, and not even the size
     of a filled or snapped one, which X is told again. Iconic windows map minimized

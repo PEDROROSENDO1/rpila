@@ -72,26 +72,33 @@ impl XdgActivationHandler for Pila {
             self.set_urgent(&window, true);
             return;
         }
-        // A token from before the screen locked brings nothing back.
+        self.activate_window(&window);
+    }
+}
+
+impl Pila {
+    /// Bring `window` to the front for an activation that passed the
+    /// focus-stealing policy (a token, an X11 app's `_NET_ACTIVE_WINDOW`):
+    /// to its workspace, back from minimized, focused. Nothing while locked:
+    /// a request from before the screen locked brings nothing back.
+    pub(crate) fn activate_window(&mut self, window: &smithay::desktop::Window) {
         if self.is_locked() {
             debug!("ignoring an activation while locked");
             return;
         }
         // On another workspace: go there; minimized: bring it back (as a
         // taskbar's activate does).
-        self.reveal_workspace_of(&window);
-        if self.is_minimized(&window) {
-            self.show_window(&window);
+        self.reveal_workspace_of(window);
+        if self.is_minimized(window) {
+            self.show_window(window);
         }
         // Unmapped windows are focused when they map anyway.
-        if self.space.elements().any(|w| w == &window) {
+        if self.space.elements().any(|w| w == window) {
             debug!("activating window");
-            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
         }
     }
-}
 
-impl Pila {
     /// A token for a program Pila starts (a binding, the launcher, autostart:
     /// `Pila::spawn`), in its XDG_ACTIVATION_TOKEN: an app already running
     /// that it hands the launch to (a single-instance app) brings its window

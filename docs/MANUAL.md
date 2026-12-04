@@ -1214,6 +1214,11 @@ focus.
 opened (even over Wayland windows) and return focus on close, while X11 menus and tooltips don't
 steal focus.
 
+**X11 window requests:** An X11 app can make its window always on top, show it on all workspaces,
+or ask for attention (`_NET_WM_STATE`), as Pila's own actions do. An app bringing one of its windows
+to the front (`_NET_ACTIVE_WINDOW`) gets it only while one of its windows has the focus; otherwise
+the window is marked urgent, as a Wayland app's request without user input is.
+
 **Steam game rule example:** Disable window animations for Steam games:
 
 ```toml
