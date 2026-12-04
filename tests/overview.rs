@@ -709,9 +709,17 @@ fn the_hot_corner_leaves_a_ripple_that_fades_when_it_opens_or_closes_it() {
         pila.move_to(0.0, 0.0);
         pila.wait("toggled", |s| s["overview"]["open"] == open);
         wait_ripple(&mut pila, true);
-        // It fades, and its last frame goes (the redraw check holds it to
-        // asking for that frame).
+        // It fades, and ends with a frame without it: the redraw check,
+        // back on once nothing animates, holds it to asking for that frame.
         wait_ripple(&mut pila, false);
+        pila.wait("the ripple over", |s| s["animations"]["running"] == false);
+        pila.settle();
+        assert!(!ripple_shown(&mut pila));
+        // Still, before the next input redraws the corner anyway: time for
+        // the redraw check to see a frame missing.
+        pila.stays("still", Duration::from_millis(200), |s| {
+            s["animations"]["running"] == false
+        });
         pila.move_to(100.0, 100.0);
     }
 }
