@@ -481,13 +481,26 @@ impl Pila {
                 ?kb,
                 "invalid keyboard config; using the default keymap"
             );
+            // Spelled out and blind to `XKB_DEFAULT_*`: xkbcommon fills what
+            // a config leaves empty from them, and they may be what broke it.
+            let fallback = XkbConfig {
+                rules: "evdev",
+                model: "pc105",
+                layout: "us",
+                ..XkbConfig::default()
+            };
             #[expect(
                 clippy::expect_used,
-                reason = "startup: the default keymap (or the environment's XKB_DEFAULT_*), \
-                          and nothing to run without a keyboard"
+                reason = "startup: xkeyboard-config's US layout, ignoring the environment; \
+                          nothing to run without a keyboard"
             )]
-            seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
-                .expect("failed to initialize keyboard");
+            seat.add_keyboard_with_context_flags(
+                fallback,
+                kb.repeat_delay,
+                kb.repeat_rate,
+                smithay::input::keyboard::xkb::CONTEXT_NO_ENVIRONMENT_NAMES,
+            )
+            .expect("failed to initialize keyboard");
             // Only in the log otherwise: say so on screen too.
             let what = crate::config::keymap_description(kb);
             crate::spawn::notify_after_startup(

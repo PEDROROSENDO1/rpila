@@ -282,6 +282,29 @@ fn an_invalid_keymap_at_startup_falls_back_to_the_default_one() {
     client.wait("close request", |s| s.windows[a.0].close_requested);
 }
 
+/// A keymap the environment breaks (`XKB_DEFAULT_*`, e.g. from a profile
+/// script) with no layout in the config: the fallback ignores the
+/// environment, so Pila still starts with a keyboard.
+#[test]
+fn a_bad_xkb_environment_at_startup_falls_back_to_the_default_keymap() {
+    for (var, config) in [
+        ("XKB_DEFAULT_LAYOUT", "[keyboard]\nrepeat-rate = 25\n"),
+        ("XKB_DEFAULT_RULES", "[keyboard]\nlayout = \"us\"\n"),
+    ] {
+        let mut pila = TestPila::start_with(Options {
+            config: config.into(),
+            env: vec![(var.into(), "no-such-thing".into())],
+            ..Default::default()
+        });
+        pila.wait_log("invalid keyboard config; using the default keymap");
+        let client = pila.client();
+        let a = client.window("a").create();
+        pila.wait_focus("a");
+        pila.combo("Super+Shift+q");
+        client.wait("close request", |s| s.windows[a.0].close_requested);
+    }
+}
+
 #[test]
 fn the_mod_key_changes_on_reload() {
     let mut pila = TestPila::start();
