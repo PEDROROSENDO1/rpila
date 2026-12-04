@@ -24,7 +24,8 @@ User-requested features get priority here.
 - **More built-in desktop portals**
   ([discussion #12](https://github.com/igalmarino/pila/discussions/12)): Screen sharing has been
   built into Pila since 0.9.0, followed by single-window sharing, app screenshots, the color
-  picker, and global shortcuts in 0.9.1. Next up, if apps need it: the `RemoteDesktop` portal.
+  picker, and global shortcuts in 0.9.1. Next up, if apps need it: the `RemoteDesktop` portal,
+  its input through libei.
 
 ## Waiting for hardware and testers
 
@@ -36,7 +37,11 @@ far, and by whom, is in [TESTERS.md](TESTERS.md).
 - **Monitors on a second GPU** (`other-gpus = true`, disabled by default): Untested on a real
   dual-GPU machine (a cloud NVIDIA T4 rendering for a virtual `vkms` display works, with frames
   copied through memory); direct scanout on secondary-GPU outputs will follow once basic multi-GPU
-  is verified.
+  is verified. With a tester: buffers the secondary GPU can scan out, no cursor plane on USB
+  DisplayLink monitors (`evdi`), and rendering on the GPU that drives the monitor.
+- **A primary GPU that comes late or goes away:** a machine whose only display device at startup
+  is `simpledrm` (the GPU's driver loads later), or whose rendering GPU is removed. Pila would wait
+  for a GPU that can render without blocking, or exit cleanly so the session restarts.
 - **NVIDIA** beyond the tested GTX 1060 and a cloud Tesla T4 (Turing: NVIDIA's driver and
   nouveau with NVK), on real monitors, as well as hybrid-graphics laptops.
 - **Built but never run on hardware that takes these paths** (the development machine's doesn't):
@@ -66,7 +71,8 @@ there wait for a reported problem or a session set aside for testing them. Two a
 
 ## Under consideration
 
-Behaviors that could reasonably go either way. Each remains as it is unless users ask for a change.
+Behaviors and features that could reasonably go either way. Each remains as it is unless users ask
+for a change.
 
 - **Virtual keyboards on the lock screen:** Programs using `virtual-keyboard-unstable-v1`
   (`wtype`, on-screen keyboards, remote input) can type into the lock screen. Sandboxed apps
@@ -79,6 +85,12 @@ Behaviors that could reasonably go either way. Each remains as it is unless user
   every monitor, leaving a black screen until a monitor is re-enabled by another command or from a
   TTY. Refusing to disable the last monitor would prevent mistakes, but would break scripts that do
   so intentionally.
+- **Screen magnifier** (accessibility): zooming an output around the pointer, with hit testing
+  mapped through the zoom.
+- **Push-to-talk keys for X11 apps:** forwarding chosen keys to X11 apps without focus (Discord or
+  Mumble under Xwayland). It would be off by default and limited to apps the user names, since it
+  lets an app see keys typed elsewhere.
+- **`pila -c` exiting with the command's exit code**, for kiosk setups and scripts.
 
 ## Waiting for other projects
 
