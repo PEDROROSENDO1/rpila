@@ -9,8 +9,8 @@ use smithay::{
     backend::input::ButtonState,
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorImageStatus, GestureHoldBeginEvent, GestureHoldEndEvent,
-        GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+        AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, GestureHoldBeginEvent,
+        GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
         GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
         GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
         RelativeMotionEvent,
@@ -33,6 +33,11 @@ pub struct MoveSurfaceGrab {
     /// starts following the pointer) only once the pointer has moved
     /// `RESTORE_DISTANCE` from where the grab started.
     pub restore_on_drag: bool,
+    /// A move the client asked for on a press (Qt's title bars do): its
+    /// window keeps the pointer, and gets the motion and the release, until
+    /// the pointer has moved `CLIENT_MOVE_DISTANCE`; released before, it's
+    /// a click (a double click on the title bar works).
+    pub keeps_pointer: bool,
     /// How the window was when the move started, for Escape to put it back.
     pub origin: MoveOrigin,
     /// Escape put the window back: the rest of the drag moves nothing.
@@ -121,16 +126,31 @@ impl Pila {
 /// window, in logical pixels: less is a click.
 const RESTORE_DISTANCE: f64 = 8.0;
 
+/// How far the pointer moves before a move a client asked for on its press
+/// takes the pointer from it (`MoveSurfaceGrab::keeps_pointer`).
+const CLIENT_MOVE_DISTANCE: f64 = 1.0;
+
 impl PointerGrab<Pila> for MoveSurfaceGrab {
     fn motion(
         &mut self,
         data: &mut Pila,
         handle: &mut PointerInnerHandle<'_, Pila>,
-        _focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
+        focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
+        if self.keeps_pointer {
+            let delta = event.location - self.start_data.location;
+            if delta.x.hypot(delta.y) < CLIENT_MOVE_DISTANCE {
+                handle.motion(data, focus, event);
+                return;
+            }
+        }
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
+        if std::mem::take(&mut self.keeps_pointer) {
+            // A drag: the move took the pointer, and shows its cursor.
+            data.set_cursor(CursorImageStatus::Named(CursorIcon::Grabbing));
+        }
         // Minimized, moved to another workspace or closed meanwhile: the
         // move is over (and must not map the window again).
         if !self.window.alive() || data.space.element_location(&self.window).is_none() {

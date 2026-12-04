@@ -434,6 +434,54 @@ fn a_client_can_start_a_resize() {
     pila.release("left");
 }
 
+/// An app that asks to move its window on the press (Qt's title bars do)
+/// and is released without a motion still gets the release, and keeps the
+/// pointer: a double click on its title bar works. A motion then moves.
+#[test]
+fn a_move_asked_for_on_the_press_waits_for_a_motion() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Client);
+    let press_and_ask = |pila: &mut TestPila| {
+        pila.move_to((x + 100) as f64, (y + 10) as f64);
+        let presses = client.buttons().len();
+        pila.press("left");
+        client.wait("the press", |s| {
+            s.events
+                .iter()
+                .filter(|e| matches!(e, common::client::Ev::Button { .. }))
+                .count()
+                > presses
+        });
+        let serial = client.last_serial();
+        let seat = client.seat();
+        client.request(window, |t| t._move(&seat, serial));
+        client.roundtrip();
+        pila.settle();
+    };
+    press_and_ask(&mut pila);
+    pila.release("left");
+    client.wait("the release", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: false, .. }))
+    });
+    let state = pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    assert_eq!(state["pointer"]["focus"], "a");
+    assert_eq!(
+        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+
+    press_and_ask(&mut pila);
+    pila.move_by(30.0, 20.0);
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(30.0, 20.0);
+    pila.wait("moved", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x + 60, y + 40, w, h)
+    });
+    pila.release("left");
+    pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
+}
+
 /// An app asking twice for the same resize (Steam does) gets one: it stays
 /// told it's resizing, and a resize from the top-left corner still moves
 /// the window as it grows.

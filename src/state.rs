@@ -1049,6 +1049,27 @@ impl Pila {
         start_data: PointerGrabStartData<Self>,
         serial: Serial,
     ) {
+        self.start_move(window, start_data, serial, false);
+    }
+
+    /// A move an xdg client asked for with its press: the window keeps the
+    /// pointer until it moves (`MoveSurfaceGrab::keeps_pointer`).
+    pub fn begin_client_move(
+        &mut self,
+        window: Window,
+        start_data: PointerGrabStartData<Self>,
+        serial: Serial,
+    ) {
+        self.start_move(window, start_data, serial, true);
+    }
+
+    fn start_move(
+        &mut self,
+        window: Window,
+        start_data: PointerGrabStartData<Self>,
+        serial: Serial,
+        keeps_pointer: bool,
+    ) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -1078,9 +1099,14 @@ impl Pila {
             snap: None,
             moved: false,
             restore_on_drag,
+            keeps_pointer,
             origin,
             cancelled: false,
         };
+        if keeps_pointer {
+            pointer.set_grab(self, grab, serial, Focus::Keep);
+            return;
+        }
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After set_grab: clearing the focus resets the cursor to the default.
         self.set_cursor(CursorImageStatus::Named(CursorIcon::Grabbing));

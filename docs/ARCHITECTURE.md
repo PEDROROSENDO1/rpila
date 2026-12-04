@@ -679,7 +679,10 @@ Key flows and invariants:
   ends the resize goes regardless. Client-requested move/resize goes through
   `check_grab` (`handlers/xdg_shell.rs`), which requires a live implicit grab on that
   client's surface, and not a drag's (`Pila::dnd_serial`: GTK asks to move with the press its
-  drag started from, GTK issue 7113). No move or resize starts while one runs
+  drag started from, GTK issue 7113). A move an xdg client asks for keeps its pointer focus until
+  the pointer moves (`begin_client_move`, `MoveSurfaceGrab::keeps_pointer`): an app asking on the
+  press (Qt's title bars) still gets the release of a click, and its double click works. No move
+  or resize starts while one runs
   (`moving_or_resizing`): an app asking twice for the same one (Steam) would end the first, and
   the client would be told it's not resizing any more. A left press on a title bar's drag area starts a move, but the second of a
   double click (`input::TitleBarPress`: the same window's bar, within GTK's 400 ms and 5 px;
