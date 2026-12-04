@@ -969,11 +969,59 @@ fn open_device(
     session: &mut LibSeatSession,
     path: &Path,
 ) -> Result<DrmDeviceFd, Box<dyn std::error::Error>> {
-    let fd = session.open(
-        path,
-        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-    )?;
+    let fd = session.open(path, DEVICE_FLAGS)?;
     Ok(DrmDeviceFd::new(DeviceFd::from(fd)))
+}
+
+const DEVICE_FLAGS: OFlags = OFlags::RDWR
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::NONBLOCK);
+
+/// How long the GPU may stay busy at startup: the session handing it over
+/// (a greeter's compositor quitting) may still hold it.
+const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(5);
+
+/// `open_device` at startup, tried again while the device is busy or
+/// refused (`STARTUP_OPEN_WAIT`). Nothing else runs yet: the wait blocks.
+fn open_device_at_startup(
+    session: &mut LibSeatSession,
+    path: &Path,
+) -> Result<DrmDeviceFd, Box<dyn std::error::Error>> {
+    use smithay::backend::session::AsErrno;
+    let fd = retry_while_busy(STARTUP_OPEN_WAIT, Duration::from_millis(100), || {
+        session.open(path, DEVICE_FLAGS).map_err(|err| {
+            let errno = err.as_errno();
+            (err, errno)
+        })
+    })?;
+    Ok(DrmDeviceFd::new(DeviceFd::from(fd)))
+}
+
+/// `attempt` until it works, fails other than busy or refused (`EBUSY`,
+/// `EACCES`, `EPERM`, which it gives with its error), or `wait` is over,
+/// `pause` apart; the first busy try is logged.
+fn retry_while_busy<T, E: std::fmt::Display>(
+    wait: Duration,
+    pause: Duration,
+    mut attempt: impl FnMut() -> Result<T, (E, Option<i32>)>,
+) -> Result<T, E> {
+    let started = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let (err, errno) = match attempt() {
+            Ok(done) => return Ok(done),
+            Err(failed) => failed,
+        };
+        let busy = matches!(errno, Some(libc::EBUSY | libc::EACCES | libc::EPERM));
+        if !busy || started.elapsed() >= wait {
+            return Err(err);
+        }
+        if !std::mem::replace(&mut said, true) {
+            warn!(%err, "the GPU is busy (another session still has it?): trying again");
+        }
+        std::thread::sleep(pause);
+    }
 }
 
 /// A GPU's render node (`node` if it has none), which its renderer is keyed
@@ -1034,7 +1082,7 @@ pub fn init_udev(
     let node = primary_node(&path)?;
     info!(gpu = %path.display(), ?reason, "using GPU");
 
-    let fd = open_device(&mut session, &path)?;
+    let fd = open_device_at_startup(&mut session, &path)?;
     if supports_syncobj_eventfd(&fd) {
         state.protocols.syncobj = Some(DrmSyncobjState::new::<Pila>(
             &state.display_handle,
@@ -1246,6 +1294,37 @@ pub fn init_udev(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The GPU busy or refused at startup is tried again until it opens or
+    /// the wait is over; any other failure is at once.
+    #[test]
+    fn a_busy_gpu_is_tried_again_for_a_while() {
+        let pause = Duration::ZERO;
+        let mut tries = 0;
+        let opened = retry_while_busy(Duration::from_secs(5), pause, || {
+            tries += 1;
+            if tries < 3 {
+                Err(("busy", Some(libc::EBUSY)))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(opened, Ok(3));
+
+        let mut tries = 0;
+        let missing: Result<(), &str> = retry_while_busy(Duration::from_secs(5), pause, || {
+            tries += 1;
+            Err(("missing", Some(libc::ENOENT)))
+        });
+        assert_eq!((missing, tries), (Err("missing"), 1));
+
+        let mut tries = 0;
+        let refused: Result<(), &str> = retry_while_busy(Duration::ZERO, pause, || {
+            tries += 1;
+            Err(("refused", Some(libc::EACCES)))
+        });
+        assert_eq!((refused, tries), (Err("refused"), 1), "no time left");
+    }
 
     #[test]
     fn the_swapchain_is_opaque_like_a_clients_buffer_on_the_primary_plane() {

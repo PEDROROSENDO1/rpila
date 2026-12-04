@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** logging in right after another session (a greeter) let go of the GPU no longer fails
+  when that session hadn't quite let go yet: Pila tries again for a few seconds.
 - **Improved:** a monitor that freezes because its graphics driver lost a frame's vblank is said
   in the log ("page flip timed out"), once, instead of nothing.
 - **Fixed:** a monitor turned off by `power-off-monitors` (or the idle timeout) that drops off and
