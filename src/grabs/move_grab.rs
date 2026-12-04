@@ -191,10 +191,12 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         data.keep_transients_above(&self.window);
         data.x11_window_moved(&self.window);
 
-        // At an output edge: preview where the window would snap.
+        // At an output edge: preview where the window would snap (not one
+        // that can't change size).
         let target = data
             .output_geometry_at(event.location)
-            .and_then(|output| edge_target(output, event.location));
+            .and_then(|output| edge_target(output, event.location))
+            .filter(|_| crate::fill::resizable(&self.window));
         if target != self.snap {
             tracing::debug!(?target, location = ?event.location, "move grab: snap target changed");
             self.snap = target;

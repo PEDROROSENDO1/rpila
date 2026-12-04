@@ -1154,6 +1154,40 @@ fn net_wm_state_requests_maximize_and_fullscreen() {
     });
 }
 
+/// An X11 window of a fixed size (`WM_NORMAL_HINTS` minimum = maximum) isn't
+/// maximized, by its own `_NET_WM_STATE` request or a binding.
+#[test]
+fn an_x11_window_of_a_fixed_size_isnt_maximized() {
+    use x11rb::properties::WmSizeHints;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.unmapped_window("XApp", (300, 200), 0xff0000, false);
+    let hints = WmSizeHints {
+        min_size: Some((300, 200)),
+        max_size: Some((300, 200)),
+        ..WmSizeHints::default()
+    };
+    hints.set_normal_hints(&x.conn, id).unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XApp");
+    let before = rect(&x11_window(&pila.state(), "XApp").unwrap()["geometry"]);
+    x.net_wm_state(
+        id,
+        true,
+        &[
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+        ],
+    );
+    pila.combo("Super+m");
+    pila.stays("not maximized", Duration::from_millis(300), |s| {
+        rect(&x11_window(s, "XApp").unwrap()["geometry"]) == before
+    });
+}
+
 #[test]
 fn pila_maximizing_an_x11_window_sets_its_state() {
     let mut pila = TestPila::start();

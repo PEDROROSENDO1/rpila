@@ -215,7 +215,7 @@ impl Pila {
             }
             if let Some(bar) = decoration::title_bar_rect(window, loc) {
                 if bar.to_f64().contains(pos) {
-                    let part = decoration::title_bar_part(bar, pos);
+                    let part = decoration::title_bar_part(bar, pos, crate::fill::resizable(window));
                     return Some((window.clone(), Hit::Decoration(Decoration::TitleBar(part))));
                 }
             }

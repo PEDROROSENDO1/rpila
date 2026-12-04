@@ -384,7 +384,7 @@ impl Pila {
 
     /// Snap `window` to `side`, or restore it if it's already there.
     pub fn snap_window(&mut self, window: &Window, side: Side) {
-        if self.is_locked() {
+        if self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
         if snapped_side(window) == Some(side) {

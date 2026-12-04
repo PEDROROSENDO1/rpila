@@ -80,6 +80,7 @@ impl Pila {
         maximized: bool,
         fullscreen: bool,
     ) -> bool {
+        let maximized = maximizable(window, maximized);
         if fill_state(window) == (maximized, fullscreen) {
             return false;
         }
@@ -100,6 +101,14 @@ impl Pila {
         fullscreen: bool,
         output: Option<&Output>,
     ) {
+        // Maximizing one that can't change size: nothing (not a restore).
+        if maximized && !maximizable(window, maximized) {
+            if fill_state(window) == (false, fullscreen) {
+                return;
+            }
+            self.apply_fill_state(window, false, fullscreen, output, true);
+            return;
+        }
         self.apply_fill_state(window, maximized, fullscreen, output, true);
     }
 
@@ -255,6 +264,36 @@ pub fn restore_geometry(window: &Window) -> Option<Rectangle<i32, Logical>> {
 pub fn is_filled(window: &Window) -> bool {
     let (maximized, fullscreen) = fill_state(window);
     maximized || fullscreen
+}
+
+/// Whether the window can change size: not one whose minimum size is its
+/// maximum (a dialog of a fixed size, xdg's `set_min_size`/`set_max_size` or
+/// X11's `WM_NORMAL_HINTS`). One that can't isn't maximized or snapped, and
+/// has no maximize button or resize border; fullscreen it still goes.
+pub fn resizable(window: &Window) -> bool {
+    if let Some(x11) = window.x11_surface() {
+        return !matches!(
+            (x11.min_size(), x11.max_size()),
+            (Some(min), Some(max)) if min == max && min.w > 0 && min.h > 0
+        );
+    }
+    let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+        return true;
+    };
+    smithay::wayland::compositor::with_states(&surface, |states| {
+        let mut cached = states
+            .cached_state
+            .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+        let current = cached.current();
+        let (min, max) = (current.min_size, current.max_size);
+        !(min == max && min.w > 0 && min.h > 0)
+    })
+}
+
+/// `maximized` as it can be for `window`: false for one that can't change
+/// size (`resizable`), unless it's maximized already.
+fn maximizable(window: &Window, maximized: bool) -> bool {
+    maximized && (fill_state(window).0 || resizable(window))
 }
 
 /// (maximized, fullscreen) as last requested by the compositor.

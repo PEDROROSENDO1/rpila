@@ -149,17 +149,25 @@ pub fn title_bar_rect(
 }
 
 /// Which part of a title bar `pos` is on. `pos` must be inside `bar`.
-pub fn title_bar_part(bar: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> TitleBarPart {
+/// Without a `maximize` button (a window that can't change size,
+/// `fill::resizable`), minimize takes its place.
+pub fn title_bar_part(
+    bar: Rectangle<i32, Logical>,
+    pos: Point<f64, Logical>,
+    maximize: bool,
+) -> TitleBarPart {
     let from_right = (bar.loc.x + bar.size.w) as f64 - pos.x;
-    if from_right <= BUTTON_WIDTH as f64 {
-        TitleBarPart::Close
-    } else if from_right <= 2.0 * BUTTON_WIDTH as f64 {
-        TitleBarPart::Maximize
-    } else if from_right <= 3.0 * BUTTON_WIDTH as f64 {
-        TitleBarPart::Minimize
+    let buttons: &[TitleBarPart] = if maximize {
+        &[
+            TitleBarPart::Close,
+            TitleBarPart::Maximize,
+            TitleBarPart::Minimize,
+        ]
     } else {
-        TitleBarPart::Drag
-    }
+        &[TitleBarPart::Close, TitleBarPart::Minimize]
+    };
+    let slot = (from_right / BUTTON_WIDTH as f64).ceil().max(1.0) as usize - 1;
+    buttons.get(slot).copied().unwrap_or(TitleBarPart::Drag)
 }
 
 /// The resize edge(s) for `pos` if it's on the invisible border around a
@@ -170,7 +178,7 @@ pub fn border_edges(
     pos: Point<f64, Logical>,
 ) -> Option<ResizeEdge> {
     let bar = title_bar_rect(window, loc)?;
-    if is_maximized(window) {
+    if is_maximized(window) || !crate::fill::resizable(window) {
         return None;
     }
     // The window plus its title bar.
@@ -396,7 +404,14 @@ pub fn title_bar_elements(
     };
     let close_loc = Point::from((rect.loc.x + rect.size.w - BUTTON_WIDTH, rect.loc.y));
     let maximize_loc = close_loc - Point::from((BUTTON_WIDTH, 0));
-    let minimize_loc = maximize_loc - Point::from((BUTTON_WIDTH, 0));
+    // No maximize button for a window that can't change size: minimize
+    // takes its place (`title_bar_part`).
+    let has_maximize = crate::fill::resizable(window);
+    let minimize_loc = if has_maximize {
+        maximize_loc - Point::from((BUTTON_WIDTH, 0))
+    } else {
+        maximize_loc
+    };
     let maximize_icon = if maximized {
         Icon::Restore
     } else {
@@ -477,6 +492,9 @@ pub fn title_bar_elements(
             minimize_loc,
         ),
     ] {
+        if part == TitleBarPart::Maximize && !has_maximize {
+            continue;
+        }
         let corner = match (part, radius) {
             (TitleBarPart::Close, Some(radius)) => {
                 (radius * f64::from(buffer_scale)).round() as i32
@@ -791,27 +809,50 @@ mod tests {
         Rectangle::new((100, 50).into(), (300, TITLE_BAR_HEIGHT).into())
     }
 
+    fn title_bar_part_3(bar: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> TitleBarPart {
+        title_bar_part(bar, pos, true)
+    }
+
+    #[test]
+    fn without_maximize_minimize_takes_its_place() {
+        let y = 50.0 + TITLE_BAR_HEIGHT as f64 / 2.0;
+        let right = 400.0;
+        let part = |x: f64| title_bar_part(bar(), (x, y).into(), false);
+        assert_eq!(part(right - 1.0), TitleBarPart::Close);
+        assert_eq!(
+            part(right - BUTTON_WIDTH as f64 - 1.0),
+            TitleBarPart::Minimize
+        );
+        assert_eq!(
+            part(right - 2.0 * BUTTON_WIDTH as f64 - 1.0),
+            TitleBarPart::Drag
+        );
+    }
+
     #[test]
     fn title_bar_buttons_are_at_the_right_end() {
         let y = 50.0 + TITLE_BAR_HEIGHT as f64 / 2.0;
         let right = 400.0;
         assert_eq!(
-            title_bar_part(bar(), (right - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 1.0, y).into()),
             TitleBarPart::Close
         );
         assert_eq!(
-            title_bar_part(bar(), (right - BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Maximize
         );
         assert_eq!(
-            title_bar_part(bar(), (right - 2.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 2.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Minimize
         );
         assert_eq!(
-            title_bar_part(bar(), (right - 3.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 3.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Drag
         );
-        assert_eq!(title_bar_part(bar(), (101.0, y).into()), TitleBarPart::Drag);
+        assert_eq!(
+            title_bar_part_3(bar(), (101.0, y).into()),
+            TitleBarPart::Drag
+        );
     }
 
     fn alpha_at(pixels: &[u8], x: i32, y: i32) -> u8 {

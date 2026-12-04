@@ -396,3 +396,79 @@ fn a_fill_before_the_app_redraws_comes_back_to_the_size_asked_for() {
         (g.2, g.3) == (before.2, before.3)
     });
 }
+
+/// A window of a fixed size (its minimum is its maximum: a dialog that can't
+/// be resized) isn't maximized or snapped, by a binding, a double click on
+/// its title bar, a drag to the top edge or its own request (answered with
+/// a configure all the same); fullscreen still works. Its title bar has no
+/// maximize button: the minimize one is in its place.
+#[test]
+fn a_window_of_a_fixed_size_isnt_maximized_or_snapped() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    let before = pila.geometry("a");
+    let (x, y, _, _) = before;
+    let unchanged = |s: &Value| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && w["snapped"].is_null() && rect(&w["geometry"]) == before
+    };
+    pila.combo("Super+m");
+    pila.combo("Super+Left");
+    pila.combo("Super+Up");
+    let (bar_x, bar_y) = ((x + 20) as f64, (y - BAR / 2) as f64);
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x, bar_y);
+    pila.settle();
+    let state = pila.state();
+    assert!(unchanged(&state), "{}", window_in(&state, "a").unwrap());
+    let configures = client.lock().windows[a.0].configures.len();
+    client.request(a, |t| t.set_maximized());
+    client.wait("a configure all the same", |s| {
+        s.windows[a.0].configures.len() > configures
+    });
+    // Dragged by its title bar to the top edge.
+    pila.move_to(bar_x, bar_y);
+    pila.press("left");
+    pila.move_to(640.0, 0.0);
+    pila.release("left");
+    pila.settle();
+    pila.wait("back where it was dropped", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && w["snapped"].is_null()
+    });
+    assert!(!client.lock().windows[a.0]
+        .configures
+        .iter()
+        .any(|c| c.has(states::MAXIMIZED)));
+    // Its title bar: close, then minimize where maximize would be.
+    let (x, y, w, _) = pila.geometry("a");
+    pila.click_at((x + w - 36 - 18) as f64, (y - BAR / 2) as f64);
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+}
+
+/// Fullscreen still fills the output for a window of a fixed size.
+#[test]
+fn a_window_of_a_fixed_size_still_goes_fullscreen() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    client.request(a, |t| t.set_fullscreen(None));
+    client.wait_configure(a, "fullscreen", |c| {
+        c.has(states::FULLSCREEN) && c.size == (1280, 800)
+    });
+}

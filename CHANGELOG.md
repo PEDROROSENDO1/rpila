@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a window of a fixed size (a dialog that can't be resized, from Qt, Java or Wine) is no
+  longer maximized or snapped, which moved it to a corner at the same size; its title bar has no
+  maximize button and its edges don't resize. It still goes fullscreen.
 - **Fixed:** a window's menu near a panel (a bar at the bottom) opens away from it, as from the
   screen's edge, instead of under it.
 - **Fixed:** the menus and tooltips of a panel on the bottom layer (waybar's own default) open
