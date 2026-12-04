@@ -127,8 +127,11 @@ pub struct Outputs {
     pub gamma: crate::gamma_control::GammaControls,
     /// Clients watching or setting outputs' power (`output_power.rs`).
     pub power: crate::output_power::OutputPowers,
-    /// Outputs `power-off-monitors` turned off, back on with any input.
-    pub off_until_input: Vec<smithay::output::Output>,
+    /// Outputs `power-off-monitors` turned off, back on with any input, by
+    /// name: one that drops off and comes back meanwhile (a DisplayPort
+    /// monitor, seconds after it's off) comes back off
+    /// (`Pila::keep_off_until_input`).
+    pub off_until_input: Vec<String>,
     /// A laptop's lid is closed (libinput's lid switch): with a monitor
     /// on, the built-in screen is off (`Pila::effective_output_config`).
     pub lid_closed: bool,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a monitor turned off by `power-off-monitors` (or the idle timeout) that drops off and
+  comes back while off, as many DisplayPort monitors do, stays off until input instead of lighting
+  up by itself.
 - **Fixed:** an app sharing the screen of a monitor at a fractional or doubled scale with the
   pointer sent apart (browsers) draws it at the right size, its tip where it points, instead of
   too big or off by a few pixels.

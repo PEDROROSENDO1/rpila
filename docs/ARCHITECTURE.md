@@ -1579,7 +1579,9 @@ Key flows and invariants:
   Code using `drm_output` must handle `None`; a powered-off output stays mapped and counts
   as showing the lock screen. Nested: fails. Clients and the actions go through
   `Pila::set_output_power` (the backend, a lighter mode's refit, power objects told).
-  `power-off-monitors` remembers what it turned off (`Outputs::off_until_input`); any input then
+  `power-off-monitors` remembers what it turned off (`Outputs::off_until_input`), by name: an
+  output that drops off and comes back meanwhile (DisplayPort monitors do, once off) is turned
+  off again as it connects (`keep_off_until_input`, from each backend's connect); any input then
   turns those back on (`wake_monitors`, from `process_input_event`), and a key or click that does
   is kept from apps (`suppressed_keys`, `InputState::suppressed_buttons`). Outputs a client turned
   off aren't woken: that client says when.

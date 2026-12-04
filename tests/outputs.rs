@@ -1184,6 +1184,23 @@ fn power_off_monitors_lasts_until_a_key_which_the_app_doesnt_get() {
     });
 }
 
+/// A monitor turned off that drops off and comes back while off
+/// (DisplayPort monitors do, seconds after) stays off until input, as the
+/// others do.
+#[test]
+fn a_monitor_turned_off_that_drops_off_and_comes_back_stays_off_until_input() {
+    let (mut pila, _app) = ready_to_power_off();
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| powered(s).len() == 1);
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("B back", |s| powered(s).len() == 2);
+    pila.stays("B off", Duration::from_millis(300), |s| {
+        powered(s) == [false, false]
+    });
+    pila.key("a");
+    pila.wait("every monitor on", |s| powered(s) == [true, true]);
+}
+
 #[test]
 fn a_click_wakes_the_monitors_and_does_nothing_else() {
     let (mut pila, app) = ready_to_power_off();

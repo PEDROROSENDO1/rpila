@@ -615,7 +615,7 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
         .then(|| (OutputDamageTracker::from_output(&output), None));
     data.outputs.push(HeadlessOutput {
         damage_tracker: OutputDamageTracker::from_output(&output),
-        output,
+        output: output.clone(),
         modes,
         global: None,
         texture: None,
@@ -632,6 +632,7 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
     });
     info!(name = spec.name, size = ?spec.size, refresh_mhz = spec.refresh_mhz, "output connected");
     apply_output_config(state);
+    state.keep_off_until_input(&output);
     state.reserve_uploads();
     state.refit_to_usable_area();
     state.configure_lock_surfaces();

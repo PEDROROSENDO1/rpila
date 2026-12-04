@@ -87,7 +87,7 @@ impl Pila {
         for output in outputs {
             let on = self.backend.as_ref().and_then(|b| b.output_power(&output));
             if on == Some(true) && self.set_output_power(&output, false) {
-                self.outputs.off_until_input.push(output);
+                self.outputs.off_until_input.push(output.name());
             }
         }
     }
@@ -108,10 +108,16 @@ impl Pila {
     /// back (not those a client turned off: that client says when). `true`
     /// if this input did it, so a key or click can be kept from apps.
     pub fn wake_monitors(&mut self) -> bool {
-        let outputs = std::mem::take(&mut self.outputs.off_until_input);
-        if outputs.is_empty() {
+        let names = std::mem::take(&mut self.outputs.off_until_input);
+        if names.is_empty() {
             return false;
         }
+        let outputs: Vec<Output> = self
+            .space
+            .outputs()
+            .filter(|o| names.contains(&o.name()))
+            .cloned()
+            .collect();
         for output in outputs {
             let on = self.backend.as_ref().and_then(|b| b.output_power(&output));
             if on == Some(false) {
@@ -122,7 +128,8 @@ impl Pila {
         true
     }
 
-    /// An output went away: its power objects are over.
+    /// An output went away: its power objects are over. Off until input,
+    /// it stays so by name (`keep_off_until_input`).
     pub fn output_power_removed(&mut self, output: &Output) {
         self.outputs.power.retain(|(resource, o)| {
             if o == output {
@@ -130,7 +137,20 @@ impl Pila {
             }
             o != output
         });
-        self.outputs.off_until_input.retain(|o| o != output);
+    }
+
+    /// An output just connected: if `power-off-monitors` had turned it off
+    /// and no input came since, it goes off again (it was unplugged while
+    /// off, or dropped off the bus as monitors do once off).
+    pub fn keep_off_until_input(&mut self, output: &Output) {
+        if !self.outputs.off_until_input.contains(&output.name()) {
+            return;
+        }
+        let on = self.backend.as_ref().and_then(|b| b.output_power(output));
+        if on == Some(true) {
+            debug!(output = output.name(), "back while off until input: off");
+            self.set_output_power(output, false);
+        }
     }
 }
 
@@ -207,7 +227,10 @@ impl Dispatch<ZwlrOutputPowerV1, Option<Output>> for Pila {
         }
         debug!(output = output.name(), on, "output power request");
         // A client's choice now: input doesn't turn it back on.
-        state.outputs.off_until_input.retain(|o| o != output);
+        state
+            .outputs
+            .off_until_input
+            .retain(|name| *name != output.name());
         if !state.set_output_power(output, on) {
             resource.failed();
             state.outputs.power.retain(|(r, _)| r != resource);
