@@ -40,6 +40,8 @@
   `journalctl -t pila -b -p warning` lists only warnings and errors.
 - **Fixed:** on bare metal, a degamma table or color matrix another session (KWin, gamescope)
   left on a monitor no longer tints Pila's colors.
+- **Changed:** dialogs open centered over the window they belong to, on its monitor, instead of
+  in the middle of the monitor under the pointer.
 
 ## 0.11.2 (2026-12-03)
 

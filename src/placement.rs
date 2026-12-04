@@ -70,7 +70,7 @@ impl Pila {
     }
 
     /// Map a window the first time it has content: centered on the pointer's
-    /// output, or where its session says if the client restored one
+    /// output (a dialog over its parent), or where its session says if the client restored one
     /// (`session_management.rs`), cascaded if that spot is taken; or filling
     /// the output if the client asked for maximize/fullscreen before mapping
     /// or its session has it filled. Window rules may give it an output, a
@@ -102,16 +102,35 @@ impl Pila {
             .filter(|_| props.position.is_none())
             .filter(|(_, output)| rule_output.as_ref().is_none_or(|rule| rule == output));
         let restored_rect = restored.as_ref().map(|(rect, _)| *rect);
-        let anchor = rule_output
+        let placed_output = rule_output
             .or(restored.map(|(_, output)| output))
-            .and_then(|output| self.space.output_geometry(&output))
-            .map_or(pointer_location, |geo| geo.loc.to_f64());
-        let output_geo = if fullscreen {
-            self.output_geometry_at(anchor)
-        } else {
-            self.usable_geometry_at(anchor)
+            .and_then(|output| self.space.output_geometry(&output));
+        // A dialog (a window set on another) opens over its parent, on the
+        // parent's output, unless a rule or its session says where.
+        let parent = self
+            .transient_parent(&window)
+            .filter(|_| placed_output.is_none())
+            .and_then(|parent| Some((self.window_location(&parent)?, parent)));
+        let output_geo = match &parent {
+            Some((_, parent)) => self.output_geometry_for_window(parent, !fullscreen),
+            None => {
+                let anchor = placed_output.map_or(pointer_location, |geo| geo.loc.to_f64());
+                if fullscreen {
+                    self.output_geometry_at(anchor)
+                } else {
+                    self.usable_geometry_at(anchor)
+                }
+            }
         }
         .unwrap_or_else(|| Rectangle::from_size((800, 600).into()));
+        // The parent with its title bar.
+        let parent_frame = parent.map(|(loc, parent)| {
+            let bar = decoration::layout_offset(&parent, fill_state(&parent).1);
+            Rectangle::new(
+                loc - Point::from((0, bar)),
+                parent.geometry().size + smithay::utils::Size::from((0, bar)),
+            )
+        });
 
         // Room for the title bar above the window, if pila draws one.
         let bar = decoration::layout_offset(&window, fullscreen);
@@ -144,7 +163,10 @@ impl Pila {
                 Some(rect) => {
                     crate::session_management::fit_in_area(rect.loc, size, bar, output_geo)
                 }
-                None => centered_location(output_geo, size, bar),
+                None => match parent_frame {
+                    Some(frame) => centered_over(frame, size, bar, output_geo),
+                    None => centered_location(output_geo, size, bar),
+                },
             };
             // Each window takes at most one spot, so this many steps find a
             // free one unless wrapping comes back to taken spots.
@@ -231,9 +253,48 @@ pub fn centered_location(
         ))
 }
 
+/// Where a window of `size` goes to be centered, with its title bar (`bar`
+/// pixels above it), over `parent` (its frame, title bar included), kept
+/// inside `area` as far as it fits.
+pub fn centered_over(
+    parent: Rectangle<i32, Logical>,
+    size: smithay::utils::Size<i32, Logical>,
+    bar: i32,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let end = area.loc + area.size.to_point();
+    let x = parent.loc.x + (parent.size.w - size.w) / 2;
+    let top = parent.loc.y + (parent.size.h - size.h - bar) / 2;
+    let x = x.min(end.x - size.w).max(area.loc.x);
+    let top = top.min(end.y - size.h - bar).max(area.loc.y);
+    Point::from((x, top + bar))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_over_centers_on_the_parent_and_stays_in_the_area() {
+        let area = Rectangle::new((0, 0).into(), (1280, 800).into());
+        // A 400x330 frame (30 px bar); a 200x100 window with a 30 px bar.
+        let parent = Rectangle::new((100, 100).into(), (400, 330).into());
+        assert_eq!(
+            centered_over(parent, (200, 100).into(), 30, area),
+            Point::from((200, 100 + 100 + 30))
+        );
+        // Off the bottom right: pulled in.
+        let parent = Rectangle::new((1100, 700).into(), (400, 330).into());
+        assert_eq!(
+            centered_over(parent, (200, 100).into(), 30, area),
+            Point::from((1080, 700))
+        );
+        // Larger than the area: its top left.
+        assert_eq!(
+            centered_over(parent, (2000, 1000).into(), 30, area),
+            Point::from((0, 30))
+        );
+    }
 
     #[test]
     fn centered_location_centers_window_and_title_bar() {

@@ -719,6 +719,73 @@ fn a_parent_set_late_brings_the_child_above_it_without_the_focus() {
     assert_eq!(state["focused"], "parent");
 }
 
+/// Move "parent" with Mod+drag, grabbed `grab` pixels in, so its left edge
+/// lands at about `to`; its geometry after.
+fn drag_parent(pila: &mut TestPila, to: (i64, i64)) -> (i64, i64, i64, i64) {
+    let (x, y, ..) = rect(&pila.window("parent")["geometry"]);
+    pila.move_to((x + 50) as f64, (y + 50) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to((to.0 + 50) as f64, (to.1 + 50) as f64);
+    pila.release("left");
+    pila.key_release("Super");
+    let state = pila.wait("moved", |s| s["pointer"]["grabbed"] == false);
+    rect(&window_in(&state, "parent").unwrap()["geometry"])
+}
+
+/// A dialog opens centered over its parent, on the parent's output, not on
+/// the pointer's.
+#[test]
+fn a_dialog_opens_centered_over_its_parent() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let parent = client.window("parent").size(400, 300).create();
+    pila.wait_focus("parent");
+    let (px, py, ..) = drag_parent(&mut pila, (1280 + 700, 150));
+    assert!(px > 1280, "on B: {px}");
+    // The pointer back on A.
+    pila.move_to(300.0, 300.0);
+    pila.settle();
+    let toplevel = client.toplevel(parent);
+    client
+        .window("child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    let state = pila.wait_focus("child");
+    let child = rect(&window_in(&state, "child").unwrap()["geometry"]);
+    assert_eq!((child.0, child.1), (px + 100, py + 100), "{state}");
+}
+
+/// A dialog over a parent partly off the screen stays inside the output's
+/// usable area.
+#[test]
+fn a_dialog_over_a_parent_off_the_edge_stays_on_the_output() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let parent = client.window("parent").size(400, 300).create();
+    pila.wait_focus("parent");
+    let (px, py, ..) = drag_parent(&mut pila, (1280 - 120, 800 - 100));
+    assert!(px + 400 > 1280 && py + 300 > 800, "partly off: {px},{py}");
+    let toplevel = client.toplevel(parent);
+    client
+        .window("child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    let state = pila.wait_focus("child");
+    let child = rect(&window_in(&state, "child").unwrap()["geometry"]);
+    assert_eq!(
+        (child.0 + child.2, child.1 + child.3),
+        (1280, 800),
+        "{state}"
+    );
+}
+
 #[test]
 fn moving_a_parent_keeps_its_child_above() {
     let mut pila = TestPila::start();

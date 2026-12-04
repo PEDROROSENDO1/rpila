@@ -1291,7 +1291,8 @@ app-id = "thunderbird"
 open-on-workspace = 3
 ```
 
-By default, new windows open on the monitor under the pointer. `open-on-output` targets a specific
+By default, new windows open centered on the monitor under the pointer, and dialogs centered over
+the window they belong to (on its monitor and workspace). `open-on-output` targets a specific
 monitor by connector (`eDP-1`) or make/model (`"Make Model"`, same as `[[output]]`), falling back
 to the pointer's monitor if unavailable. `open-focused = false` opens a window without stealing
 keyboard focus. Combining both is useful for keeping background or development windows (such as a

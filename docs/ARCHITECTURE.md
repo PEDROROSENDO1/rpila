@@ -747,7 +747,10 @@ Key flows and invariants:
   (`XdgDecorationHandler::decoration_destroyed`, called by Smithay on the commit that applies
   it, the mode already dropped) forgets it: the client draws its own from then on.
   `handle_xdg_commit` sends the initial configure, then on the first commit with a
-  buffer moves it into `space` via `place_new_window` (`placement.rs`; centered on the pointer's output, or
+  buffer moves it into `space` via `place_new_window` (`placement.rs`; centered on the pointer's output;
+  a window with a transient parent placed (a dialog) centered over the parent's frame on the
+  parent's output, kept in its usable area (`centered_over`), unless a rule's output or its
+  session places it; or
   where its session restores it, see "Session management"; cascaded by `CASCADE_STEP` if
   the spot is taken). Moving a window goes through `place_window`, which places it in the
   `Space` if it's there, else where it comes back to when shown again (minimized, on another
