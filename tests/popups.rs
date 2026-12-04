@@ -135,6 +135,69 @@ fn a_popup_slides_back_onto_the_output_when_allowed() {
     );
 }
 
+/// A window of 400x300 on two outputs side by side (A and B, 1280x800
+/// each), moved with Mod+drag: grabbed `grab` from its left edge and
+/// dropped with the pointer at `to_x` (away from the edges, where it would
+/// snap).
+fn window_moved_on_two_outputs(
+    grab: i64,
+    to_x: i64,
+) -> (TestPila, Client, common::client::Window, i64) {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    pila.move_to((x + grab) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(to_x as f64, (y + 100) as f64);
+    pila.release("left");
+    pila.key_release("Super");
+    let state = pila.wait("moved", |s| s["pointer"]["grabbed"] == false);
+    let x = rect(&window_in(&state, "a").unwrap()["geometry"]).0;
+    (pila, client, window, x)
+}
+
+/// A popup of a window across two outputs is kept on the output it opens
+/// on, not on the one the window's corner is on: a menu opened on the part
+/// on B stays there.
+#[test]
+fn a_popup_stays_on_the_output_it_opens_on() {
+    let (_pila, client, window, x) = window_moved_on_two_outputs(100, 1200);
+    assert!(x < 1280 && x + 400 > 1280, "across both outputs: {x}");
+    let anchor = 1280 - x as i32 + 50;
+    let placement = Placement {
+        size: (300, 80),
+        anchor_rect: (anchor, 10, 1, 1),
+        constraints: ConstraintAdjustment::SlideX,
+        ..Placement::default()
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    let (px, ..) = client.wait_surface_configured(menu);
+    assert_eq!(px, anchor, "on B, where it fits, and not slid onto A");
+}
+
+/// A popup of a window whose corner is off every output is still kept on
+/// the output.
+#[test]
+fn a_popup_of_a_window_partly_off_the_outputs_is_kept_on_them() {
+    let (_pila, client, window, x) = window_moved_on_two_outputs(380, 60);
+    assert!(x < 0, "partly off the left edge: {x}");
+    let placement = Placement {
+        anchor_rect: (-(x as i32) - 50, 10, 1, 1),
+        constraints: ConstraintAdjustment::SlideX,
+        ..Placement::default()
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    let (px, ..) = client.wait_surface_configured(menu);
+    assert_eq!(x + px as i64, 0, "slid onto the output");
+}
+
 #[test]
 fn a_popup_flips_when_allowed_and_that_fits() {
     let (_pila, client, window, (_, y, _, h)) = window_at_its_place();

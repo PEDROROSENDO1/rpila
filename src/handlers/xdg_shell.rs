@@ -575,8 +575,9 @@ impl Pila {
         }
     }
 
-    /// Keep a popup inside its parent's output. The parent is a window or a
-    /// layer surface.
+    /// Keep a popup inside the output it opens on: for a window's, the one
+    /// its anchor point is on (a window may be across two), else the one
+    /// the window is mostly on; for a layer surface's, the layer's.
     pub fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
@@ -586,7 +587,17 @@ impl Pila {
             let Some(window_geo) = self.space.element_geometry(&window) else {
                 return;
             };
-            let Some(output_geo) = self.output_geometry_at(window_geo.loc.to_f64()) else {
+            let anchor = window_geo.loc
+                + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()))
+                + popup.with_pending_state(|state| state.positioner.get_anchor_point());
+            let on_anchor = self
+                .space
+                .outputs()
+                .filter_map(|output| self.space.output_geometry(output))
+                .find(|geo| geo.contains(anchor));
+            let Some(output_geo) =
+                on_anchor.or_else(|| self.output_geometry_for_window(&window, false))
+            else {
                 return;
             };
             (window_geo.loc, output_geo)
