@@ -387,6 +387,18 @@ impl Pila {
         self.overview.hot_corner.ripple = None;
     }
 
+    /// `output` is gone: so is a ripple on it, which no frame would end.
+    pub(crate) fn drop_ripple_on(&mut self, output: &Output) {
+        let hot_corner = &mut self.overview.hot_corner;
+        if hot_corner
+            .ripple
+            .as_ref()
+            .is_some_and(|r| r.output == *output)
+        {
+            hot_corner.ripple = None;
+        }
+    }
+
     /// Whether the window on top on `output` is fullscreen.
     fn fullscreen_on(&self, output: &Output) -> bool {
         self.space

@@ -1051,7 +1051,8 @@ Key flows and invariants:
     (`ripple_element`, compiled in `render::warm_up`) among `render::screen_elements`, so on the
     screen alone, never in a capture or while locked. It's an animation like the others
     (`rippling` in `animating`, `ripple_held` in `animations_held`, `drop_ripple` in
-    `drop_animations`), but redraws only its output (`step_ripple`), its square repainted each frame.
+    `drop_animations`), but redraws only its output (`step_ripple`), its square repainted each frame;
+    unplugging that output drops it (`drop_ripple_on`), as no frame there would end it.
 - **Shortcuts cheatsheet** (`shortcuts_view.rs`): a panel Pila draws with the bindings as
   they're bound: a fixed list of actions looked up in `config.bindings` (`keys_for`: the
   combination to name first, or a run of numbers or arrows as one key, `merged`), an unbound one

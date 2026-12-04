@@ -739,6 +739,24 @@ fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
 }
 
 #[test]
+fn a_ripple_on_an_output_unplugged_meanwhile_ends() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: "[overview]\nhot-corner-position = \"top-right\"\n\
+                 [animations]\nspeed = 4.0\nhot-corner = 1000\n"
+            .into(),
+        ..Options::default()
+    });
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(2000.0, 100.0);
+    pila.move_to(2303.0, 0.0);
+    pila.wait("opened from B's corner", |s| s["overview"]["open"] == true);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    // Its 4 s are up well within the wait: nothing is left running.
+    pila.wait("no animation left", |s| s["animations"]["running"] == false);
+}
+
+#[test]
 fn the_hot_corner_does_nothing_over_a_fullscreen_window_or_with_a_button_held() {
     let mut pila = TestPila::start();
     let _client = windows(&mut pila, &["a"]);

@@ -780,6 +780,7 @@ impl Pila {
             layer.layer_surface().send_close();
         }
         self.drop_lock_surface(output);
+        self.drop_ripple_on(output);
         self.share_picker_output_removed(output);
 
         if let Some(pointer) = self.seat.get_pointer() {
