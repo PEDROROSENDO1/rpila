@@ -347,12 +347,14 @@ class Workload:
         self.check("a space closes the candidate window", gone is not None)
 
         # A binding of Pila's, with the input method holding the keyboard.
-        self.ctl(cmd="combo", keys="Super+m")
-        maximized = self.wait(lambda s: self.window(s)["maximized"], 3)
-        self.check("Super+m maximizes the window while the input method holds the keyboard",
-                   maximized is not None)
-        self.ctl(cmd="combo", keys="Super+m")
-        self.wait(lambda s: not self.window(s)["maximized"], 3)
+        # Fullscreen: GTK's demo window has a fixed size, which Pila doesn't
+        # maximize.
+        self.ctl(cmd="combo", keys="Super+f")
+        fullscreen = self.wait(lambda s: self.window(s)["fullscreen"], 3)
+        self.check("Super+f makes the window fullscreen while the input method holds the keyboard",
+                   fullscreen is not None)
+        self.ctl(cmd="combo", keys="Super+f")
+        self.wait(lambda s: not self.window(s)["fullscreen"], 3)
         time.sleep(0.5)
 
         if how == "clipboard":
