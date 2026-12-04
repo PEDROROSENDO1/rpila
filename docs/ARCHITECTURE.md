@@ -415,8 +415,8 @@ Key flows and invariants:
   - *Failure recovery, CRTC lifecycle, and link retraining:* DRM render/queue failures isolate only
     the failing output with exponential backoff (`recovery.rs`: 100 ms doubling to 10 s, logged at
     1st/2nd/4th… failure, acquiring DRM master before retry; reset on success, `ActivateSession`, or
-    power-on; a failed queue resets the swapchain's buffer ages, which Smithay already counted the
-    frame in, so the retry draws whole). Per-CRTC runtime state (`CrtcState`) always resets wholesale via `CrtcState::default`
+    power-on; a failed render or queue resets the swapchain's buffer ages, as Smithay already
+    counted the frame in, its damage tracker or its swapchain, so the retry draws whole). Per-CRTC runtime state (`CrtcState`) always resets wholesale via `CrtcState::default`
     on `OutputSurface::crtc_cleared`, `crtc_set_up`, and `ActivateSession`. CRTC setup
     (`enable_output`, `set_output_power`) uses `initialize_with_fallback` (up to 8 tries along
     `fallback_order`: lower refresh, then smaller modes; `output_power.rs` follows with

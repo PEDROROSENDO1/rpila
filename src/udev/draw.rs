@@ -584,6 +584,10 @@ fn draw(
             }
         }
         Err(err) => {
+            // Smithay's damage tracker kept this frame's damage before the
+            // draw failed: a frame no buffer shows. Drawn whole next, as
+            // the ages would otherwise leave out what changed before it.
+            drm_output.with_compositor(|c| c.reset_buffer_ages());
             surface.needs_redraw();
             Outcome::Failed("render", err)
         }
