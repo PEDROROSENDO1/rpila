@@ -428,6 +428,25 @@ fn too_many_clients_are_turned_away_until_one_leaves() {
     }
 }
 
+/// Out of file descriptors, a connection to the IPC socket is turned away
+/// without spinning on it; `pila msg` works again once descriptors are free.
+#[test]
+fn running_out_of_file_descriptors_turns_ipc_clients_away_without_spinning() {
+    let mut pila = TestPila::start();
+    pila.limit_open_files(4);
+    let clients: Vec<Raw> = (0..12).map(|_| Raw::connect(&pila)).collect();
+    pila.wait_log("out of file descriptors: an IPC client was turned away");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(pila.alive(), "{}", pila.log_tail());
+    let warnings = pila.log().matches("out of file descriptors").count();
+    assert!(warnings < 10, "{warnings} warnings: {}", pila.log_tail());
+    drop(clients);
+    let started = Instant::now();
+    while !msg(&pila, &["version"]).status.success() {
+        assert!(started.elapsed() < TIMEOUT, "pila msg never worked again");
+    }
+}
+
 #[test]
 fn a_client_that_doesnt_read_doesnt_hold_pila_back() {
     let mut pila = TestPila::start();

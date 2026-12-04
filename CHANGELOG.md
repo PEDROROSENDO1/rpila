@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** running out of file descriptors (a client holding thousands of them) no longer ends
+  the session: apps that connect meanwhile are turned away, and `pila msg` no longer makes Pila
+  spin and flood its log.
 - **Fixed:** Pila starts when the login environment sets an `XKB_DEFAULT_*` variable to a layout,
   variant or rules file that doesn't exist (it fell back to a keymap built from the same values and
   crashed); it uses the US layout and says so.

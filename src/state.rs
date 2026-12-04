@@ -38,7 +38,6 @@ use smithay::{
             xdg::{decoration::XdgDecorationState, XdgShellState},
         },
         shm::ShmState,
-        socket::ListeningSocketSource,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
@@ -632,23 +631,47 @@ impl Pila {
         display: Display<Pila>,
         event_loop: &mut EventLoop<'static, Pila>,
     ) -> OsString {
-        // Picks the next free wayland-N name in $XDG_RUNTIME_DIR.
+        // Picks the next free wayland-N name in $XDG_RUNTIME_DIR (not
+        // wayland-0, which clients without WAYLAND_DISPLAY would take).
         let listening_socket =
-            ListeningSocketSource::new_auto().expect("failed to create Wayland socket");
-        let socket_name = listening_socket.socket_name().to_os_string();
+            smithay::reexports::wayland_server::ListeningSocket::bind_auto("wayland", 1..33)
+                .expect("failed to create Wayland socket");
+        let socket_name = listening_socket
+            .socket_name()
+            .expect("an auto-bound socket has a name")
+            .to_os_string();
         info!(socket = ?socket_name, "listening for Wayland clients");
 
+        // Pila's own source rather than Smithay's, whose error (out of file
+        // descriptors) would end the event loop: `accept::Spare`.
+        let mut spare = crate::accept::Spare::new("a Wayland client");
         let loop_handle = event_loop.handle();
         loop_handle
-            .insert_source(listening_socket, |client_stream, _, state| {
-                let client_state = Arc::new(ClientState::for_stream(&client_stream));
-                if let Err(err) = state
-                    .display_handle
-                    .insert_client(client_stream, client_state)
-                {
-                    warn!(?err, "failed to insert client");
-                }
-            })
+            .insert_source(
+                Generic::new(listening_socket, Interest::READ, Mode::Level),
+                move |_, socket, state| {
+                    loop {
+                        let client_stream = match socket.accept() {
+                            Ok(Some(stream)) => stream,
+                            Ok(None) => break,
+                            Err(err) => {
+                                if spare.failed(&err, || socket.accept().map(|s| s.is_some())) {
+                                    continue;
+                                }
+                                break;
+                            }
+                        };
+                        let client_state = Arc::new(ClientState::for_stream(&client_stream));
+                        if let Err(err) = state
+                            .display_handle
+                            .insert_client(client_stream, client_state)
+                        {
+                            warn!(?err, "failed to insert client");
+                        }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
             .expect("failed to init the Wayland listening source");
 
         loop_handle

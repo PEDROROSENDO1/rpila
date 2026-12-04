@@ -132,6 +132,7 @@ fn open(state: &mut Pila) -> std::io::Result<()> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let clients = Rc::new(Cell::new(0));
+    let mut spare = crate::accept::Spare::new("an IPC client");
     state
         .loop_handle
         .insert_source(
@@ -146,8 +147,9 @@ fn open(state: &mut Pila) -> std::io::Result<()> {
                         Ok((stream, _)) => add_client(state, stream, &clients),
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(err) => {
-                            warn!(?err, "IPC: accept failed");
-                            break;
+                            if !spare.failed(&err, || listener.accept().map(|_| true)) {
+                                break;
+                            }
                         }
                     }
                 }

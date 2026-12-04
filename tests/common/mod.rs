@@ -544,6 +544,28 @@ impl TestPila {
         self.child.id()
     }
 
+    /// Lower this pila's limit of open files (soft and hard) to what it has
+    /// open now plus `room`, so the next few descriptors it takes run out.
+    pub fn limit_open_files(&self, room: u64) {
+        let open = std::fs::read_dir(format!("/proc/{}/fd", self.pid()))
+            .unwrap()
+            .count() as u64;
+        let limit = libc::rlimit {
+            rlim_cur: open + room,
+            rlim_max: open + room,
+        };
+        // SAFETY: `limit` is a valid rlimit; pila is our own child.
+        let set = unsafe {
+            libc::prlimit(
+                self.pid() as libc::pid_t,
+                libc::RLIMIT_NOFILE,
+                &limit,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
+
     /// Connect a synthetic client.
     pub fn client(&self) -> Client {
         Client::connect(&self.dir.join(&self.display))

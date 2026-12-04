@@ -17,6 +17,7 @@
 // Tests may unwrap (`clippy.toml`).
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod accept;
 pub mod animation;
 pub mod app_shortcuts;
 pub mod backend;

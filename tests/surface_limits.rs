@@ -361,3 +361,27 @@ fn damage_of_a_negative_size_harms_nothing() {
     client.roundtrip();
     assert!(pila.alive());
 }
+
+/// Out of file descriptors (a client holding thousands of shm pools), the
+/// clients that connect meanwhile are turned away; Pila goes on, without
+/// spinning on the connection it can't take, and takes new clients again once
+/// descriptors are free.
+#[test]
+fn running_out_of_file_descriptors_turns_clients_away_and_goes_on() {
+    let mut pila = TestPila::start();
+    let socket = pila.dir.join(&pila.display);
+    pila.limit_open_files(8);
+    let streams: Vec<_> = (0..40)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    pila.wait_log("out of file descriptors: a Wayland client was turned away");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(pila.alive(), "{}", pila.log_tail());
+    let warnings = pila.log().matches("out of file descriptors").count();
+    assert!(warnings < 10, "{warnings} warnings: {}", pila.log_tail());
+    drop(streams);
+    pila.settle();
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_window("a");
+}
