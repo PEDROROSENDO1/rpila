@@ -1807,7 +1807,10 @@ Key flows and invariants:
   `SeatHandler::focus_changed` releases it (`release_constraint_for_focus`), which makes
   Mod+Tab / clicking elsewhere / locking the escape. The motion path checks the active
   constraint before moving the pointer: a confined pointer that would leave goes as far as the
-  edge and slides along it (`confined_motion`, by bisection: a region may be any shape). Nested, relative motion is derived from the host
+  edge and slides along it (`confined_motion`, by bisection: a region may be any shape). A
+  pointer the active constraint's surface left behind (its window shrank: a game leaving
+  fullscreen) is brought back to the nearest point of it on the next motion
+  (`pull_into_constraint`), not left free while the client believes it's held. Nested, relative motion is derived from the host
   pointer (`Pila::input.host_pointer`); a DRM backend sends real relative motion through the same
   checks. A locked client's cursor position hint (`cursor_position_hint`) moves Pila's pointer
   there, kept within its window (found by `wl_surface()`: an X11 window has no toplevel), so

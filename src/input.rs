@@ -763,6 +763,23 @@ impl Pila {
             return;
         };
 
+        // Left outside the surface whose constraint holds it (its window
+        // shrank away): back inside it first.
+        let before = pointer.current_location();
+        if let Some(inside) = self.pull_into_constraint(before) {
+            let under = self.surface_under(inside);
+            pointer.motion(
+                self,
+                under.map(|(s, at)| (s.into(), at)),
+                &MotionEvent {
+                    location: inside,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            // The motion goes on from there.
+            location = inside + (location - before);
+        }
         // The constraint of the surface the pointer is on now (none during
         // pila's own move/resize grabs).
         let current = pointer.current_location();

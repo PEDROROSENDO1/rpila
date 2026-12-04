@@ -190,6 +190,55 @@ impl Pila {
         farthest(along_x, Point::from((along_x.x, to.y)))
     }
 
+    /// Where the pointer at `pos` goes back to when the surface whose
+    /// constraint is active no longer is under it (its window shrank away:
+    /// a game left fullscreen): the nearest point of what the surface shows
+    /// (in the constraint's region: its first rectangle there), so it isn't
+    /// left free while the client believes it's held. `None` while it's
+    /// still on it, or during one of Pila's own grabs.
+    pub fn pull_into_constraint(&self, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        let surface = self.input.constrained.clone().filter(|s| s.is_alive())?;
+        let pointer = self.seat.get_pointer()?;
+        if pointer.is_grabbed() {
+            return None;
+        }
+        let region = with_pointer_constraint(&surface, &pointer, |constraint| {
+            constraint
+                .filter(|c| c.is_active())
+                .map(|c| c.region().cloned())
+        })?;
+        let (origin, shown) = self.surface_origin(&surface)?;
+        let on_it = self
+            .constraint_surface_under(pos)
+            .is_some_and(|(under, _)| under == surface);
+        if on_it && in_region(region.as_ref(), pos - origin) {
+            return None;
+        }
+        let area = region
+            .as_ref()
+            .and_then(|region| {
+                region.rects.iter().find_map(|(kind, rect)| {
+                    matches!(kind, smithay::wayland::compositor::RectangleKind::Add)
+                        .then(|| rect.intersection(shown))
+                        .flatten()
+                })
+            })
+            .unwrap_or(shown);
+        if area.is_empty() {
+            return None;
+        }
+        let local = pos - origin;
+        let clamp =
+            |v: f64, start: i32, len: i32| v.clamp(start as f64, (start + len) as f64 - 1.0);
+        Some(
+            origin
+                + Point::from((
+                    clamp(local.x, area.loc.x, area.size.w),
+                    clamp(local.y, area.loc.y, area.size.h),
+                )),
+        )
+    }
+
     /// Global origin of a window's or layer surface's main surface, and
     /// the part of it that's shown (surface-local: a window's geometry, a
     /// layer surface's size).

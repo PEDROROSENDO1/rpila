@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a game holding the pointer in its window that leaves fullscreen (Alt+Enter) with the
+  pointer outside its new size gets the pointer back inside, instead of letting it roam free while
+  the game believes it's held.
 - **Fixed:** an X11 dialog with no window of its own app as parent (Qt and Java set it on a hidden
   window of the app) belongs to the app's main window: it stays above it, and a modal one takes
   the focus when that window is clicked, instead of being buried under it.

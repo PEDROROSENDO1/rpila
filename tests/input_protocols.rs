@@ -541,6 +541,51 @@ fn a_confined_pointer_stays_inside_the_surface() {
     );
 }
 
+/// A window confining the pointer shrinks away from under it (a game leaves
+/// fullscreen with Alt+Enter): the next motion brings the pointer back
+/// inside it, instead of leaving it free while the client thinks it's
+/// confined.
+#[test]
+fn a_confined_pointer_left_outside_a_shrinking_window_comes_back_in() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    client.request(window, |t| t.set_fullscreen(None));
+    pila.wait("fullscreen", |s| {
+        rect(&window_in(s, "game").unwrap()["geometry"]) == (0, 0, 1280, 800)
+    });
+    pila.move_to(1200.0, 750.0);
+    let constraints: ZwpPointerConstraintsV1 = client.bind("zwp_pointer_constraints_v1", 1);
+    let _confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        None,
+        Lifetime::Persistent,
+        &client.qh,
+        "confined".into(),
+    );
+    client.flush();
+    client.wait_logged("confined", "Confined");
+    client.request(window, |t| t.unset_fullscreen());
+    let state = pila.wait("restored", |s| {
+        window_in(s, "game").unwrap()["geometry"]["w"] == 400
+    });
+    let (x, y, w, h) = rect(&window_in(&state, "game").unwrap()["geometry"]);
+    assert!(x + w < 1200 || y + h < 750, "still under the pointer");
+    pila.move_by(5.0, 5.0);
+    let state = pila.settle();
+    let (px, py) = (
+        state["pointer"]["x"].as_f64().unwrap(),
+        state["pointer"]["y"].as_f64().unwrap(),
+    );
+    assert!(
+        px < (x + w) as f64 && py < (y + h) as f64 && px >= x as f64 && py >= y as f64,
+        "pointer at {px},{py} outside {x},{y} {w}x{h}"
+    );
+    assert!(!client.has_logged("confined", "Unconfined"));
+}
+
 /// A confined pointer that would leave goes as far as the edge, and slides
 /// along it with what's left of the motion (a game scrolling at the screen's
 /// edge): it doesn't stop short. Inside a region too.
