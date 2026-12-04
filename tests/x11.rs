@@ -2051,6 +2051,79 @@ fn a_filled_x11_window_keeps_its_size_when_it_asks_for_another() {
     }
 }
 
+/// An X11 window that draws its own shadow (`_GTK_FRAME_EXTENTS`, GTK on
+/// X11) fills the half it's snapped to and the output it's maximized on with
+/// what it shows: X gets the rectangle with the shadow around it.
+#[test]
+fn an_x11_window_with_a_shadow_fills_with_what_it_shows() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.unmapped_window("XApp", (340, 240), 0xff0000, false);
+    let extents = x.atom("_GTK_FRAME_EXTENTS");
+    // left, right, top, bottom
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            id,
+            extents,
+            AtomEnum::CARDINAL,
+            &[20, 20, 20, 20],
+        )
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XApp");
+    pila.combo("Super+Left");
+    let state = pila.wait("snapped", |s| {
+        x11_window(s, "XApp").is_some_and(|w| w["snapped"] == "left" && w["geometry"]["w"] != 300)
+    });
+    assert_eq!(
+        rect(&x11_window(&state, "XApp").unwrap()["geometry"]),
+        (0, 28, 640, 772)
+    );
+    let on_root = |x: &X11| {
+        let g = x.conn.get_geometry(id).unwrap().reply().unwrap();
+        let at = x
+            .conn
+            .translate_coordinates(id, x.root, 0, 0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        (at.dst_x, at.dst_y, g.width, g.height)
+    };
+    assert_eq!(
+        on_root(&x),
+        (-20, 8, 680, 812),
+        "X has the window where it's drawn, its shadow around what it shows"
+    );
+    // The shadow dropped, as GTK does when tiled: what it shows fills the
+    // half again.
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            id,
+            extents,
+            AtomEnum::CARDINAL,
+            &[0, 0, 0, 0],
+        )
+        .unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("the half again, without a shadow", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (0, 28, 640, 772))
+    });
+    let started = Instant::now();
+    loop {
+        let g = on_root(&x);
+        if g == (0, 28, 640, 772) {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "X: {g:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Press the left button at (x, y), on an X11 window, and wait for the app
 /// to see it.
 fn press_on_x11(pila: &mut TestPila, x: &X11, at: (i64, i64)) {

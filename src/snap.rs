@@ -370,7 +370,7 @@ impl Pila {
                 toplevel.send_pending_configure();
             }
         } else if let Some(x11) = window.x11_surface() {
-            let _ = x11.configure(rect);
+            crate::xwayland::configure_shown(x11, rect);
         }
         if raise || self.space.element_location(window).is_none() {
             self.map_window(window.clone(), rect.loc, true);

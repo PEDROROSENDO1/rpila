@@ -51,6 +51,22 @@ impl Pila {
         self.refit_snapped();
     }
 
+    /// An X11 window's shadow (`_GTK_FRAME_EXTENTS`) changed, as GTK drops
+    /// it when maximized or tiled: a filled or snapped window fills its
+    /// place again with what it now shows; another stays where it shows,
+    /// and X is told where the window now starts.
+    pub fn x11_frame_extents_changed(&mut self, window: &Window) {
+        let (maximized, fullscreen) = fill_state(window);
+        if maximized || fullscreen {
+            self.apply_fill_state(window, maximized, fullscreen, None, false);
+        } else if crate::snap::snapped_side(window).is_some() {
+            self.refit_snapped();
+        } else {
+            self.x11_window_moved(window);
+        }
+        self.queue_redraw_window(window);
+    }
+
     /// Set a window's maximized/fullscreen states. Entering either state from
     /// a normal window remembers its geometry; leaving both restores it.
     /// `set_fill_state` for a client's or a taskbar's request: asked for the
@@ -164,7 +180,7 @@ impl Pila {
                 // X applies the new geometry directly (no configure/ack cycle).
                 let _ = x11.set_maximized(maximized);
                 let _ = x11.set_fullscreen(fullscreen);
-                let _ = x11.configure(output_geo);
+                crate::xwayland::configure_shown(x11, output_geo);
             }
             self.place_window(window, output_geo.loc, raise);
         } else {
@@ -190,7 +206,7 @@ impl Pila {
                 let _ = x11.set_maximized(false);
                 let _ = x11.set_fullscreen(false);
                 if let Some(saved) = saved {
-                    let _ = x11.configure(saved);
+                    crate::xwayland::configure_shown(x11, saved);
                 }
             }
             if let Some(saved) = saved {

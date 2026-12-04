@@ -33,7 +33,7 @@ use smithay::{
         TokenFactory,
     },
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::CompositorHandler,
         selection::{
@@ -809,7 +809,11 @@ impl Pila {
             return;
         }
         if let Some(loc) = self.space.element_location(window) {
-            let _ = x11.configure(Rectangle::new(loc, x11.last_configure().size));
+            // The size X was last given (`geometry` follows X's answer), and
+            // the place where what it shows starts, its shadow around it.
+            let extents = x11.frame_extents();
+            let start = loc - Point::from((extents.left, extents.top));
+            let _ = x11.configure(Rectangle::new(start, x11.last_configure().size));
         }
     }
 
@@ -965,7 +969,7 @@ impl XwmHandler for Pila {
         if let Some((w, h)) = props.size {
             let loc = surface.last_configure().loc;
             debug!(target: "pila::rules", app_id = surface.class(), w, h, "initial size");
-            let _ = surface.configure(Rectangle::new(loc, (w, h).into()));
+            configure_shown(&surface, Rectangle::new(loc, (w, h).into()));
         }
         // Placed like a Wayland window (centered on the pointer's output,
         // focused), then X is told where it ended up. A window that asked to
@@ -1086,6 +1090,14 @@ impl XwmHandler for Pila {
             if let Some(window) = self.window_for_x11(&surface) {
                 let urgent = surface.hints().is_some_and(|hints| hints.urgent);
                 self.set_urgent(&window, urgent);
+            }
+        }
+        // The shadow it draws changed (GTK drops it when maximized or
+        // tiled): what it shows fills its place again, or stays where it is
+        // with X told where the window now starts.
+        if property == WmWindowProperty::FrameExtents {
+            if let Some(window) = self.window_for_x11(&surface) {
+                self.x11_frame_extents_changed(&window);
             }
         }
         if property == WmWindowProperty::TransientFor {
@@ -1278,6 +1290,13 @@ impl Pila {
             self.modal_changed(&window, modal);
         }
     }
+}
+
+/// Configure an X11 window so that what it shows (its geometry, without the
+/// shadow it draws around: `_GTK_FRAME_EXTENTS`) is `shown`: X gets the
+/// rectangle with the shadow.
+pub fn configure_shown(x11: &X11Surface, shown: Rectangle<i32, Logical>) {
+    let _ = x11.configure(shown + x11.frame_extents());
 }
 
 /// The pointer grab a client-initiated X11 move/resize starts from: the

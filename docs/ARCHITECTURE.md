@@ -1804,7 +1804,11 @@ Key flows and invariants:
     to it.
     Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). Moving a
     managed X11 window must call `x11_window_moved`; `X11Surface::last_configure()` holds X's
-    configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS`. An app's own `ConfigureWindow`
+    configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS` (and follows X's answer, so
+    it lags a `configure`). Pila places and sizes what a window shows: `xwayland::configure_shown`
+    gives X that rect with the shadow around it, and a new shadow (GTK drops it when tiled) refits
+    a filled or snapped window, or tells X where another now starts (`x11_frame_extents_changed`).
+    An app's own `ConfigureWindow`
     (`configure_request`) sets its size, never the place of a managed window, and not even the size
     of a filled or snapped one, which X is told again. Iconic windows map minimized
     (`place_new_window_with`). Override-redirect windows map where X places them unfocused, except

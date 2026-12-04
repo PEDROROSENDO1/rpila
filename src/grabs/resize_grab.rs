@@ -154,7 +154,7 @@ impl ResizeSurfaceGrab {
             if self.edges.intersects(ResizeEdge::TOP) {
                 loc.y += self.initial_rect.size.h - self.last_window_size.h;
             }
-            let _ = x11.configure(Rectangle::new(loc, self.last_window_size));
+            crate::xwayland::configure_shown(x11, Rectangle::new(loc, self.last_window_size));
             data.map_window(self.window.clone(), loc, true);
             data.keep_transients_above(&self.window);
         }
