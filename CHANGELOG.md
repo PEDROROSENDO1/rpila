@@ -52,6 +52,8 @@
   while it started.
 - **Added:** what display tools (`wlr-randr`, `wdisplays`, a shell's settings) set is kept for the
   monitors connected: it comes back after a restart and when the same monitors are connected again.
+- **Changed:** windows a monitor's unplugging moved to another go back where they were when it's
+  plugged in again (or the lid opened), unless moved meanwhile.
 
 ## 0.11.2 (2026-12-03)
 

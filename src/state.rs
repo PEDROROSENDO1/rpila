@@ -793,7 +793,10 @@ impl Pila {
                 }
             }
         }
+        // Noted, to go back if it comes again (`windows_return.rs`).
+        self.note_windows_leaving(output);
         self.fixup_windows();
+        self.note_windows_placed();
         // `set_location` moves the pointer, not its focus: that would stay on
         // what was under it on the gone output (while locked, a lock surface
         // just dropped), and the next click would go there.
@@ -805,12 +808,7 @@ impl Pila {
     /// fullscreen, then refit maximized and fullscreen windows.
     pub fn fixup_windows(&mut self) {
         let pointer = self.pointer_location();
-        let on_an_output = |space: &Space<Window>, rect: Rectangle<i32, Logical>| {
-            space
-                .outputs()
-                .filter_map(|o| space.output_geometry(o))
-                .any(|geo| geo.overlaps(rect))
-        };
+        let on_an_output = crate::windows_return::on_an_output;
         // No output left: nothing to move windows onto.
         let area = self.usable_geometry_at(pointer);
         let windows: Vec<Window> = self.space.elements().cloned().collect();

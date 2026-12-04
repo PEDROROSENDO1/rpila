@@ -393,7 +393,12 @@ Runtime tools (`wlr-randr`, `wdisplays`, a shell's display settings) can adjust 
 Their changes are kept for the monitors connected at the time, in `~/.local/state/pila/outputs.json`:
 they come back after a restart and whenever the same monitors are connected again (a dock's
 monitors one way, the laptop alone another); a set of monitors never adjusted keeps what's set.
-Nested and secondary instances keep them in memory only. Editing a monitor's `[[output]]` block in `config.toml` drops what tools set for it.
+Nested and secondary instances keep them in memory only. Editing a monitor's `[[output]]` block in
+`config.toml` drops what tools set for it.
+
+**Unplugging a monitor.** Its windows move to a monitor still connected, and go back where they
+were, maximized ones maximized, when it's plugged in again (or the lid opened); a window you moved
+meanwhile stays where you put it.
 
 **Closing a laptop's lid.** With an external monitor on, closing the lid turns the built-in screen
 (`eDP`, `LVDS` or `DSI`) off and moves its windows to the monitor; opening it turns the screen back

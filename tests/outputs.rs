@@ -133,6 +133,64 @@ fn unplugging_an_output_moves_its_windows_and_the_pointer() {
     assert!(px < 1280.0, "the pointer is still off every output: {px}");
 }
 
+/// A monitor plugged in again gets back the windows its unplugging moved
+/// away, where they were on it, a maximized one maximized on it.
+#[test]
+fn windows_go_back_to_a_monitor_plugged_in_again() {
+    let mut pila = two_outputs();
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    let b = rect(&pila.wait_window("b")["geometry"]);
+    client.window("m").size(400, 300).create();
+    pila.wait_focus("m");
+    pila.combo("Super+m");
+    let on_b = (1280, BAR, 1024, 768 - BAR);
+    pila.wait("m maximized on B", |s| {
+        rect(&window_in(s, "m").unwrap()["geometry"]) == on_b
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("both on A", |s| {
+        window_in(s, "b").unwrap()["output"] == "A" && window_in(s, "m").unwrap()["output"] == "A"
+    });
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("both back on B", |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == b
+            && rect(&window_in(s, "m").unwrap()["geometry"]) == on_b
+    });
+    // Restored, the maximized one is on B too.
+    pila.combo("Super+m");
+    let state = pila.wait("m restored", |s| {
+        window_in(s, "m").unwrap()["geometry"]["w"] == 400
+    });
+    assert_eq!(window_in(&state, "m").unwrap()["output"], "B");
+}
+
+/// A window moved after its monitor went stays where it was put when the
+/// monitor comes back.
+#[test]
+fn a_window_moved_after_its_monitor_went_stays_where_it_was_put() {
+    let mut pila = two_outputs();
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    pila.wait_focus("b");
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("b on A", |s| window_in(s, "b").unwrap()["output"] == "A");
+    pila.combo("Super+Left");
+    let snapped = (0, BAR, 640, 800 - BAR);
+    pila.wait("b snapped left", |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == snapped
+    });
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("two outputs", |s| {
+        s["outputs"].as_array().unwrap().len() == 2
+    });
+    pila.stays("b where it was put", Duration::from_millis(300), |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == snapped
+    });
+}
+
 /// Clients are told an unplugged output's `wl_output` is gone (its global
 /// removed: `clients::retire_global`).
 #[test]

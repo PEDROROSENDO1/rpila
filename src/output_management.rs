@@ -403,6 +403,8 @@ impl Pila {
             self.apply_outputs();
             return;
         }
+        // Windows an output's going moved go back to it (windows_return.rs).
+        self.bring_windows_back();
         // Workspace listeners are told about outputs too (ext_workspace.rs),
         // and X11 apps which is primary (x11_primary.rs).
         self.refresh_workspaces();
