@@ -1,0 +1,23 @@
+# cargo-mutants (CONTRIBUTING.md, "Mutation testing"):
+# `cargo mutants --config .cargo/mutants/sandbox.toml` changes the code below
+# one way at a time and runs its tests; each change must make one fail. Run
+# weekly by the Mutants job (.github/workflows/fuzz.yml).
+
+# What Pila keeps of each client: whether it may use the privileged protocols
+# (sandboxed apps may not), its process (which permission rules and capture
+# names go by), and globals taken away from it.
+examine_globs = ["src/clients.rs"]
+additional_cargo_test_args = [
+    "--test", "surface_protocols",
+    "--test", "gestures",
+    "--test", "permissions",
+    "--test", "outputs",
+    "--test", "smoke",
+]
+minimum_test_timeout = 300
+
+exclude_re = [
+    # A pid of 0 is a process outside Pila's pid namespace, which a test
+    # can't start.
+    "replace > with >= in peer_pid",
+]

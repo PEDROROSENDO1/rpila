@@ -5,8 +5,9 @@
 # Also a long hunt of random window management (tests/random_sequences.rs:
 # every push runs a few cases, this runs thousands); a failure's seed is in
 # the uploaded regressions file, to commit with the fix (tests/CLAUDE.md).
-# And mutation testing (cargo-mutants, .cargo/mutants.toml): every change it
-# makes to what it examines must fail a test; what survived is uploaded.
+# And mutation testing (cargo-mutants, each file of .cargo/mutants/): every
+# change it makes to what it examines must fail a test; what survived is
+# uploaded.
 name: Fuzz
 
 on:
@@ -101,14 +102,25 @@ jobs:
           path: tests/random_sequences.regressions
 
   mutants:
-    name: Mutants (${{ matrix.shard }}/4)
+    name: Mutants ${{ matrix.config }} (${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
     container: archlinux:latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        # Shards keep each job under an hour or so.
+        include:
+          - { config: block-out, shard: 0, shards: 4 }
+          - { config: block-out, shard: 1, shards: 4 }
+          - { config: block-out, shard: 2, shards: 4 }
+          - { config: block-out, shard: 3, shards: 4 }
+          - { config: lock, shard: 0, shards: 4 }
+          - { config: lock, shard: 1, shards: 4 }
+          - { config: lock, shard: 2, shards: 4 }
+          - { config: lock, shard: 3, shards: 4 }
+          - { config: sandbox, shard: 0, shards: 2 }
+          - { config: sandbox, shard: 1, shards: 2 }
     steps:
       - name: Packages
         run: |
@@ -122,10 +134,11 @@ jobs:
       - name: Mutate
         env:
           PILA_HEADLESS_DEVICE: software
-          SHARD: ${{ matrix.shard }}
-        run: cargo mutants --in-place --shard "$SHARD/4"
+          CONFIG: .cargo/mutants/${{ matrix.config }}.toml
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: cargo mutants --config "$CONFIG" --in-place --shard "$SHARD"
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: mutants-${{ matrix.shard }}
+          name: mutants-${{ matrix.config }}-${{ matrix.shard }}
           path: mutants.out/

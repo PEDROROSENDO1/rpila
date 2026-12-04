@@ -118,19 +118,30 @@ hand with `gh workflow run fuzz.yml`, and saves any crash artifacts.
 
 [cargo-mutants](https://mutants.rs) checks the tests themselves: it changes the code one way at a
 time (a condition flipped, a function returning a constant) and runs the tests, each of which
-changes must make one fail. `.cargo/mutants.toml` says what it examines (what hides windows from
-captures, `block_out.rs`, whose tests must hold on every way a window is drawn), the tests it runs
-and what it leaves out, with the reason (code only bare metal reaches). The dev container has it;
-elsewhere `cargo install cargo-mutants --locked`.
+changes must make one fail. It runs where a missing test would let something through unseen: what
+Pila hides or refuses. Each file in `.cargo/mutants/` says what it examines, the tests it runs and
+what it leaves out, with the reason:
+
+- `block-out.toml`: what hides windows from captures (`block_out.rs`), whose tests must hold on
+  every way a window is drawn;
+- `lock.toml`: the session lock and the focus types that enforce it (`session_lock.rs`,
+  `focus.rs`);
+- `sandbox.toml`: which clients see the privileged protocols (`clients.rs`).
+
+The dev container has it; elsewhere `cargo install cargo-mutants --locked`.
 
 ```sh
-cargo mutants --list   # the changes it would make
-cargo mutants -j 4     # every one, four at a time (about half an hour)
+cargo mutants --config .cargo/mutants/lock.toml --list   # the changes it would make
+cargo mutants --config .cargo/mutants/lock.toml -j 4     # every one, four at a time
 ```
 
+Always with `--config`: without one it takes the whole crate (some 10,000 changes).
+
 A change no test noticed is listed in `mutants.out/missed.txt`: write the test that would catch it,
-or exclude it in `.cargo/mutants.toml` with the reason. The `Fuzz` workflow's `Mutants` jobs run it
-weekly in four shards and upload `mutants.out/` when one survives.
+or exclude it in its file with the reason. A test that hangs rather than fails (a read with no
+timeout) makes every such change take the whole timeout: tests wait with `TIMEOUT`. The `Fuzz`
+workflow's `Mutants` jobs run each file weekly, in shards, and upload `mutants.out/` when one
+survives.
 
 ## Profiling
 

@@ -1,6 +1,7 @@
-# cargo-mutants (CONTRIBUTING.md, "Mutation testing"): `cargo mutants` changes
-# the code below one way at a time and runs its tests; each change must make
-# one fail. Run weekly by the Mutants job (.github/workflows/fuzz.yml).
+# cargo-mutants (CONTRIBUTING.md, "Mutation testing"):
+# `cargo mutants --config .cargo/mutants/block-out.toml` changes the code
+# below one way at a time and runs its tests; each change must make one fail.
+# Run weekly by the Mutants job (.github/workflows/fuzz.yml).
 
 # What hides windows from captures (block-out-from), whose tests sweep every
 # way a window is drawn (CLAUDE.md: a feature that hides something).
