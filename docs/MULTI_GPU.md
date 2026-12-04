@@ -40,7 +40,9 @@ been tested on real dual-GPU hardware. Read alongside `docs/ARCHITECTURE.md` (*B
 Following Smithay's multigpu design, **all rendering happens on the primary GPU; secondary GPUs only
 scan out.** For any output on a secondary GPU, `GpuManager::renderer(&primary, &target, format)`
 returns a `MultiRenderer` that renders on the primary GPU and copies the finished frame to a buffer
-the target GPU can scan out.
+the target GPU can scan out. Rendering on the GPU that drives the monitor instead, which saves the
+copy, is a possible later step (listed in [ROADMAP.md](ROADMAP.md)) that waits for a dual-GPU
+tester.
 
 - `UdevData` owns a `GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>` plus per-device
   (`DrmNode`) `DrmOutputManager`, GBM device, and connector scanner. Outputs are keyed by

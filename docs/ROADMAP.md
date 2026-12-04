@@ -36,9 +36,10 @@ far, and by whom, is in [TESTERS.md](TESTERS.md).
 
 - **Monitors on a second GPU** (`other-gpus = true`, disabled by default): Untested on a real
   dual-GPU machine (a cloud NVIDIA T4 rendering for a virtual `vkms` display works, with frames
-  copied through memory); direct scanout on secondary-GPU outputs will follow once basic multi-GPU
-  is verified. With a tester: buffers the secondary GPU can scan out, no cursor plane on USB
-  DisplayLink monitors (`evdi`), and rendering on the GPU that drives the monitor.
+  copied through memory). Once basic multi-GPU is verified, with a tester: client buffers scanned
+  out directly on secondary-GPU outputs (a scanout tranche in their dmabuf feedback), no cursor
+  plane on USB DisplayLink monitors (`evdi`), and, as a later step, rendering on the GPU that drives
+  the monitor instead of copying frames from the primary one ([MULTI_GPU.md](MULTI_GPU.md)).
 - **A primary GPU that comes late or goes away:** a machine whose only display device at startup
   is `simpledrm` (the GPU's driver loads later), or whose rendering GPU is removed. Pila would wait
   for a GPU that can render without blocking, or exit cleanly so the session restarts.
@@ -90,7 +91,8 @@ for a change.
 - **Push-to-talk keys for X11 apps:** forwarding chosen keys to X11 apps without focus (Discord or
   Mumble under Xwayland). It would be off by default and limited to apps the user names, since it
   lets an app see keys typed elsewhere.
-- **`pila -c` exiting with the command's exit code**, for kiosk setups and scripts.
+- **An option to quit when the `-c` command exits**, with the command's exit code, for kiosk
+  setups and scripts. Without it, `pila -c` would keep running after its command ends, as today.
 
 ## Waiting for other projects
 
@@ -124,7 +126,7 @@ for a change.
 - **Built-in desktop shell components:** Pila will not ship its own bar, launcher, on-screen
   display, wallpaper daemon, idle daemon, or screenshot tool. Standard tools (`waybar`, `fuzzel`,
   `swayosd`, `swaybg`, `swayidle`, `grim`, `slurp`) handle those well. Pila only draws what belongs
-  in the compositor: title bars, the window switcher, and the overview.
+  in the compositor, such as title bars, the window switcher, and the overview.
 - **Vendor protocols:** KDE, GNOME, and Hyprland protocols won't be added even if Smithay supports
   them (wlroots protocols are accepted only under the policy in
   [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md)). Features
