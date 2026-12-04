@@ -166,6 +166,40 @@ fn windows_go_back_to_a_monitor_plugged_in_again() {
     assert_eq!(window_in(&state, "m").unwrap()["output"], "B");
 }
 
+/// A window mostly on a monitor that goes, a sliver of it on another, is
+/// moved whole onto that one (not left there as a sliver, its title bar's
+/// buttons off screen), and goes back when the monitor comes again.
+#[test]
+fn a_window_mostly_on_a_monitor_that_goes_is_moved_whole() {
+    let mut pila = two_outputs();
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    pila.wait_focus("b");
+    let (x, y, ..) = rect(&pila.window("b")["geometry"]);
+    // Dragged by its title bar until 30 px of it are on A.
+    let bar = ((x + 200) as f64, (y - BAR / 2) as f64);
+    pila.move_to(bar.0, bar.1);
+    pila.press("left");
+    pila.move_to(bar.0 - 200.0, bar.1);
+    pila.move_to(bar.0 + (1250 - x) as f64, bar.1);
+    pila.release("left");
+    let state = pila.wait("30 px on A", |s| {
+        window_in(s, "b").unwrap()["geometry"]["x"] == 1250
+    });
+    let placed = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    let state = pila.wait("moved onto A", |s| {
+        window_in(s, "b").unwrap()["geometry"]["x"] != 1250
+    });
+    let (x, _, w, _) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    assert!(x >= 0 && x + w <= 1280, "{x} {w}");
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("back where it was", |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == placed
+    });
+}
+
 /// A window moved after its monitor went stays where it was put when the
 /// monitor comes back.
 #[test]

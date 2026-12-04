@@ -57,9 +57,25 @@ pub(crate) fn on_an_output(space: &Space<Window>, rect: Rectangle<i32, Logical>)
         .any(|geo| geo.overlaps(rect))
 }
 
+/// Whether `window` was just noted as leaving an output and not put
+/// anywhere yet: `fixup_windows` moves it, even with a sliver of it on
+/// another output.
+pub(crate) fn just_left(window: &Window) -> bool {
+    window
+        .user_data()
+        .get::<LeftOutput>()
+        .is_some_and(|left| left.0.borrow().as_ref().is_some_and(|n| n.placed.is_none()))
+}
+
+fn area(rect: Option<Rectangle<i32, Logical>>) -> i64 {
+    rect.map_or(0, |r| i64::from(r.size.w) * i64::from(r.size.h))
+}
+
 impl Pila {
-    /// `output` was taken out of the `Space`: note the windows on it alone,
-    /// which `fixup_windows` moves next, and where they were on it.
+    /// `output` was taken out of the `Space`: note the windows that were
+    /// mostly on it (more of it there than on any output left: a sliver
+    /// elsewhere doesn't keep it where it is), which `fixup_windows` moves
+    /// next, and where they were on it.
     pub(crate) fn note_windows_leaving(&mut self, output: &Output) {
         let Some(gone) = output_rect(output) else {
             return;
@@ -68,7 +84,15 @@ impl Pila {
             let Some(geo) = self.space.element_geometry(window) else {
                 continue;
             };
-            if !geo.overlaps(gone) || on_an_output(&self.space, geo) {
+            let on_gone = area(geo.intersection(gone));
+            let elsewhere = self
+                .space
+                .outputs()
+                .filter_map(|o| self.space.output_geometry(o))
+                .map(|o| area(geo.intersection(o)))
+                .max()
+                .unwrap_or(0);
+            if on_gone == 0 || elsewhere >= on_gone {
                 continue;
             }
             let restore_at = window

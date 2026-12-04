@@ -832,14 +832,14 @@ impl Pila {
         // Noted, to go back if it comes again (`windows_return.rs`).
         self.note_windows_leaving(output);
         self.fixup_windows();
-        self.note_windows_placed();
         // `set_location` moves the pointer, not its focus: that would stay on
         // what was under it on the gone output (while locked, a lock surface
         // just dropped), and the next click would go there.
         self.refresh_pointer_focus();
     }
 
-    /// Move windows that aren't on any output anymore onto the pointer's
+    /// Move windows that aren't on any output anymore, or were mostly on
+    /// one that just went (`windows_return::just_left`), onto the pointer's
     /// output (centered), including where they return to after maximize or
     /// fullscreen, then refit maximized and fullscreen windows.
     pub fn fixup_windows(&mut self) {
@@ -854,7 +854,7 @@ impl Pila {
             };
             let bar = decoration::layout_offset(&window, false);
             if let Some(geo) = self.space.element_geometry(&window) {
-                if !on_an_output(&self.space, geo) {
+                if !on_an_output(&self.space, geo) || crate::windows_return::just_left(&window) {
                     let loc = centered_location(area, geo.size, bar);
                     debug!(?loc, "moving window off a removed output");
                     self.map_window(window.clone(), loc, false);
@@ -870,6 +870,9 @@ impl Pila {
             }
         }
         self.refit_to_usable_area();
+        // Where those that left an output went (`windows_return.rs`): once
+        // put, a later fixup leaves them be.
+        self.note_windows_placed();
     }
 
     /// The usable area (minus panels) of the output a window is mostly on.

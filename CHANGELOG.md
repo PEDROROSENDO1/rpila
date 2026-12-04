@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a window mostly on a monitor that's unplugged, with a sliver of it on another, is
+  moved whole onto that one instead of being left almost off screen (and goes back when the
+  monitor does).
 - **Fixed:** a game holding the pointer in its window that leaves fullscreen (Alt+Enter) with the
   pointer outside its new size gets the pointer back inside, instead of letting it roam free while
   the game believes it's held.
