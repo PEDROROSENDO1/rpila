@@ -1858,7 +1858,10 @@ Key flows and invariants:
     its `wl_surface` after it's mapped, even after that surface's commit (X names it last):
     `surface_associated` then redraws everything, as what it shows appears, and moves the focus shown
     to it.
-    Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). Moving a
+    Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). A window
+    that takes no input (`xwayland::takes_no_input`: `WM_HINTS` input False and no `WM_TAKE_FOCUS`,
+    xclock or conky) is only raised by `focus_window`, opening or clicked: the keyboard stays where
+    it was, and `focus_recent_window` passes over it. Moving a
     managed X11 window must call `x11_window_moved`; `X11Surface::last_configure()` holds X's
     configured rect while `geometry()` excludes `_GTK_FRAME_EXTENTS` (and follows X's answer, so
     it lags a `configure`). Pila places and sizes what a window shows: `xwayland::configure_shown`

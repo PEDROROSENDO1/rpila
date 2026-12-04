@@ -908,6 +908,11 @@ impl Pila {
         match window {
             Some(window) => {
                 let window = self.focus_redirect(window);
+                // Raised only: the keyboard stays where it was.
+                if crate::xwayland::takes_no_input(&window) {
+                    self.raise_family(&window);
+                    return;
+                }
                 self.touch_focus_history(&window);
                 self.raise_family(&window);
                 let target = focus_target(&window);

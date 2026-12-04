@@ -428,6 +428,48 @@ fn an_x11_window_can_stay_on_top() {
     assert_eq!(stacking(&pila.state()), ["w", "x"]);
 }
 
+/// An X11 window that takes no input (`WM_HINTS` input False, no
+/// `WM_TAKE_FOCUS`: xclock, conky) doesn't take the keyboard from the window
+/// that has it, when it opens or is clicked: it's only raised.
+#[test]
+fn an_x11_window_that_takes_no_input_leaves_the_focus_where_it_is() {
+    use x11rb::properties::WmHints;
+    let mut pila = TestPila::start();
+    let Some(x11) = X11::connect(&mut pila) else {
+        return;
+    };
+    let client = pila.client();
+    client.window("w").size(300, 300).create();
+    pila.wait_focus("w");
+    let id = x11.unmapped_window("clock", (200, 200), 0xff0000, false);
+    let mut hints = WmHints::new();
+    hints.input = Some(false);
+    hints.set(&x11.conn, id).unwrap();
+    x11.conn.map_window(id).unwrap();
+    x11.conn.flush().unwrap();
+    pila.wait("the clock mapped, on top", |s| {
+        window_in(s, "clock").is_some_and(|w| w["mapped"] == true)
+            && stacking(s).last().unwrap() == "clock"
+    });
+    pila.stays("the focus on w", Duration::from_millis(300), |s| {
+        s["focused"] == "w"
+    });
+    pila.combo("Super+Left");
+    let (x, y, w, h) = rect(&window_in(&pila.state(), "w").unwrap()["geometry"]);
+    pila.click_at((x + w / 2) as f64, (y + h / 2) as f64);
+    pila.wait("w on top", |s| stacking(s).last().unwrap() == "w");
+    // Its right part, clear of w snapped to the left half.
+    let (x, y, w, _) = rect(&window_in(&pila.state(), "clock").unwrap()["geometry"]);
+    assert!(x + w > 650, "{x} {w}");
+    pila.click_at((x + w - 10) as f64, (y + 10) as f64);
+    pila.wait("the clock raised", |s| {
+        stacking(s).last().unwrap() == "clock"
+    });
+    pila.stays("the focus on w", Duration::from_millis(300), |s| {
+        s["focused"] == "w"
+    });
+}
+
 /// `_NET_WM_STATE_ABOVE`, `_STICKY` and `_DEMANDS_ATTENTION` an X11 app asks
 /// for are Pila's always on top, on all workspaces and urgency.
 #[test]

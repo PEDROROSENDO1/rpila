@@ -872,6 +872,15 @@ impl XWaylandKeyboardGrabHandler for Pila {
     }
 }
 
+/// Whether `window` is an X11 one that takes no input (`WM_HINTS` input
+/// False and no `WM_TAKE_FOCUS`: xclock, conky): it's raised, never given
+/// the keyboard, which stays where it was (`Pila::focus_window`).
+pub fn takes_no_input(window: &Window) -> bool {
+    window
+        .x11_surface()
+        .is_some_and(|surface| surface.input_model() == WmInputModel::None)
+}
+
 /// Whether an override-redirect window gets the keyboard when it's mapped:
 /// one with no menu-like window type (a launcher like dmenu, which grabs the
 /// keyboard in X) that takes input. Menus, tooltips and the like don't, as
