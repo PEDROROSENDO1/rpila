@@ -371,6 +371,70 @@ fn applying_a_configuration_changes_the_outputs() {
         .any(|e| e == "Scale { scale: 2.0 }"));
 }
 
+/// Set output `name`'s scale with a display tool (wlr-output-management),
+/// every other head kept as it is.
+fn set_scale_with_a_tool(pila: &mut TestPila, name: &str, scale: f64) {
+    let (client, manager) = manager(pila);
+    let config = configuration(&client, &manager);
+    let heads: Vec<String> = pila.state()["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap().to_string())
+        .collect();
+    for head_name in heads {
+        let head_config =
+            config.enable_head(&head(&client, &head_name), &client.qh, "config_head".into());
+        if head_name == name {
+            head_config.set_scale(scale);
+        }
+    }
+    config.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+}
+
+/// What a display tool sets is kept for the monitors connected then: it
+/// comes back when they're connected again, each set of monitors with its
+/// own (a dock's monitors and the laptop alone), and after Pila restarts.
+#[test]
+fn a_display_tools_settings_are_kept_for_each_set_of_monitors() {
+    let state_home =
+        std::env::temp_dir().join(format!("pila-saved-outputs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state_home);
+    let options = || Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        env: vec![("XDG_STATE_HOME".into(), state_home.display().to_string())],
+        ..Options::default()
+    };
+    let mut pila = TestPila::start_with(options());
+    set_scale_with_a_tool(&mut pila, "B", 1.5);
+    pila.wait("B at 1.5", |s| scale_of(s, "B") == 1.5);
+    // Another set: B's scale there is its own.
+    pila.request(json!({ "cmd": "output_add", "spec": "C:800x600" }));
+    pila.wait("C", |s| s["outputs"].as_array().unwrap().len() == 3);
+    set_scale_with_a_tool(&mut pila, "B", 2.0);
+    pila.wait("B at 2", |s| scale_of(s, "B") == 2.0);
+    pila.request(json!({ "cmd": "output_remove", "name": "C" }));
+    pila.wait("B back at 1.5 without C", |s| scale_of(s, "B") == 1.5);
+    pila.request(json!({ "cmd": "output_add", "spec": "C:800x600" }));
+    pila.wait("B at 2 with C again", |s| scale_of(s, "B") == 2.0);
+    let file = state_home.join("pila/outputs.json");
+    let started = std::time::Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < TIMEOUT, "nothing saved");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(pila);
+
+    // Pila again, with A and B: B at its scale for them.
+    let mut pila = TestPila::start_with(options());
+    pila.wait("B at 1.5 after a restart", |s| scale_of(s, "B") == 1.5);
+    assert_eq!(scale_of(&pila.state(), "A"), 1.0);
+    drop(pila);
+    let _ = std::fs::remove_dir_all(&state_home);
+}
+
 /// A position far past any desk is refused, not added up until it
 /// overflows: the configuration fails and nothing changes.
 #[test]
@@ -689,6 +753,17 @@ fn editing_an_outputs_config_section_drops_its_override() {
     // B's section edited: the file takes over again.
     pila.write_config("workspaces = 3\n\n[[output]]\nname = \"B\"\nscale = 1.5\n");
     pila.wait("B at 1.5", |s| s["outputs"][1]["scale"] == 1.5);
+    // And from what's kept for these monitors (`saved_outputs.rs`).
+    let saved = pila.dir.join("state/pila/outputs.json");
+    let started = std::time::Instant::now();
+    loop {
+        let text = std::fs::read_to_string(&saved).unwrap_or_default();
+        if text.contains("\"A\": {") && !text.contains("\"B\": {") {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// A `mode` without a refresh is the monitor's preferred mode if it has that

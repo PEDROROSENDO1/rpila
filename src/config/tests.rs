@@ -2028,3 +2028,37 @@ fn an_include_the_config_file_overrides_in_part_is_no_warning() {
         read.warnings
     );
 }
+
+#[test]
+fn an_output_section_written_reads_back_the_same() {
+    use smithay::utils::Transform;
+    let config = OutputConfig {
+        mode: Some(ModeSpec {
+            width: 2560,
+            height: 1440,
+            refresh_hz: Some(143.912),
+        }),
+        scale: Some(1.25),
+        position: Some((-1280, 40)),
+        transform: Some(Transform::Flipped90),
+        enabled: Some(false),
+        adaptive_sync: Some(true),
+        primary: Some(true),
+        ..OutputConfig::named("DP-1")
+    };
+    assert_eq!(OutputFile::from(&config).validate(), Ok(config));
+    let bare = OutputConfig::named("eDP-1");
+    assert_eq!(OutputFile::from(&bare).validate(), Ok(bare));
+    for transform in [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ] {
+        assert_eq!(parse_transform(transform_name(transform)), Ok(transform));
+    }
+}

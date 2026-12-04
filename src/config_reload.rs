@@ -233,10 +233,20 @@ impl Pila {
             // An edited [[output]] section takes over from what a display
             // tool set for that monitor; untouched sections don't.
             let (monitors, config) = (&self.outputs.monitors, &self.config);
-            self.outputs.overrides.retain(|name, _| {
+            let edited = |name: &str| {
                 let monitor = monitors.get(name);
-                old.output(name, monitor) == config.output(name, monitor)
-            });
+                old.output(name, monitor) != config.output(name, monitor)
+            };
+            self.outputs.overrides.retain(|name, _| !edited(name));
+            let edited: Vec<String> = self
+                .outputs
+                .saved
+                .values()
+                .flat_map(|set| set.keys())
+                .filter(|name| edited(name))
+                .cloned()
+                .collect();
+            self.forget_saved_outputs(|name| edited.iter().any(|e| e == name));
         }
         if old.other_gpus != self.config.other_gpus {
             crate::backend::apply_other_gpus(self);

@@ -486,6 +486,10 @@ Crashes log a "pila crashed" entry with a backtrace.
 Saved window positions and states for apps using xdg\-session\-management.
 Nested and secondary instances keep this state in memory only.
 .TP
+.IR ~/.local/state/pila/outputs.json " (or " $XDG_STATE_HOME/pila/outputs.json )
+Monitor settings made by display tools (wlr\-output\-management), kept for each set of
+connected monitors. Nested and secondary instances keep them in memory only.
+.TP
 .IR ~/.local/state/pila/app\-shortcuts.json " (or " $XDG_STATE_HOME/pila/app\-shortcuts.json )
 Persisted global shortcut assignments confirmed through the GlobalShortcuts portal.
 .TP

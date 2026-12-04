@@ -10,7 +10,8 @@
 //! built. A configuration is checked against the snapshot (`test`) and,
 //! for `apply`, turned into `[[output]]`-style overrides
 //! (`Pila::outputs.overrides`) that go through the same path as the config
-//! file (`apply_outputs`); editing a monitor's `[[output]]` section drops
+//! file (`apply_outputs`), kept for the monitors connected
+//! (`saved_outputs.rs`); editing a monitor's `[[output]]` section drops
 //! its override. Nested, only the scale can change.
 
 use std::collections::HashMap;
@@ -114,6 +115,11 @@ pub struct Outputs {
     /// `[[output]]`, by output name.
     pub management: OutputManagement,
     pub overrides: HashMap<String, crate::config::OutputConfig>,
+    /// What tools set, kept for each set of monitors (`saved_outputs.rs`),
+    /// the set connected now, and whether this pila writes them down.
+    pub saved: crate::saved_outputs::Saved,
+    pub monitor_set: Option<String>,
+    pub save_outputs: bool,
     /// The monitor on each output that says which it is, by output name
     /// (`edid.rs`).
     pub monitors: HashMap<String, crate::edid::Monitor>,
@@ -391,6 +397,12 @@ impl Pila {
     /// Tell every client what changed about the monitors. Called whenever
     /// an output is connected, removed or reconfigured.
     pub fn refresh_output_heads(&mut self) {
+        // Other monitors with settings saved for them: set up again first,
+        // which comes back here.
+        if self.monitor_set_changed() {
+            self.apply_outputs();
+            return;
+        }
         // Workspace listeners are told about outputs too (ext_workspace.rs),
         // and X11 apps which is primary (x11_primary.rs).
         self.refresh_workspaces();
@@ -555,6 +567,7 @@ impl Pila {
             self.outputs.overrides.insert(name, over);
         }
         if self.apply_outputs() {
+            self.save_output_overrides();
             return true;
         }
         warn!("the backend couldn't apply an output configuration");

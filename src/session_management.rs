@@ -206,6 +206,13 @@ pub fn fit_in_area(
 }
 
 impl SessionManagement {
+    /// Whether this pila saves sessions: it holds their lock (or the
+    /// filesystem has none), as the login session does. What else it keeps
+    /// in the state directory goes by it (`saved_outputs.rs`).
+    pub fn saves(&self) -> bool {
+        self.writer.is_some()
+    }
+
     /// Load the saved sessions (a broken file: none), and save them from now on.
     pub fn load_and_persist(&mut self) {
         let Some(path) = sessions_path() else {

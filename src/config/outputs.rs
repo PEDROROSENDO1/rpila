@@ -1,9 +1,9 @@
 //! Monitors: `[[output]]` sections, their modes and positions.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use smithay::utils::Transform;
 
-use super::parse_transform;
+use super::{parse_transform, transform_name};
 
 /// `[[output]]`: settings for one monitor, matched by connector name
 /// (`eDP-1`, `DP-1`, `HDMI-A-1`, ...; `winit` is the nested window) or by the
@@ -130,23 +130,51 @@ pub fn output_position_in_range((x, y): (i32, i32)) -> bool {
     range.contains(&x) && range.contains(&y)
 }
 
-/// `[[output]]` as written in the file.
-#[derive(Debug, Default, Deserialize)]
+/// `[[output]]` as written in the file, and as what display tools set is
+/// kept (`saved_outputs.rs`).
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct OutputFile {
+pub struct OutputFile {
     pub(super) name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) position: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) transform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) enabled: Option<bool>,
-    #[serde(rename = "adaptive-sync")]
+    #[serde(rename = "adaptive-sync", skip_serializing_if = "Option::is_none")]
     pub(super) adaptive_sync: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) primary: Option<bool>,
 }
 
+impl From<&OutputConfig> for OutputFile {
+    /// A section written as it would be in the file: read back by
+    /// `validate`, it's `config` again.
+    fn from(config: &OutputConfig) -> Self {
+        OutputFile {
+            name: config.name.clone(),
+            mode: config.mode.map(|mode| match mode.refresh_hz {
+                Some(hz) => format!("{}x{}@{hz}", mode.width, mode.height),
+                None => format!("{}x{}", mode.width, mode.height),
+            }),
+            scale: config.scale,
+            position: config.position.map(|(x, y)| [x, y]),
+            transform: config.transform.map(|t| transform_name(t).to_string()),
+            enabled: config.enabled,
+            adaptive_sync: config.adaptive_sync,
+            primary: config.primary,
+        }
+    }
+}
+
 impl OutputFile {
-    pub(super) fn validate(self) -> Result<OutputConfig, String> {
+    /// The section, checked as the config file's are.
+    pub fn validate(self) -> Result<OutputConfig, String> {
         if self.name.is_empty() {
             return Err("an [[output]] has no name".into());
         }

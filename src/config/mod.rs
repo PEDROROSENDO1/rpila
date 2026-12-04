@@ -145,6 +145,20 @@ pub(crate) fn parse_transform(text: &str) -> Result<Transform, String> {
     })
 }
 
+/// The name `parse_transform` reads as `transform`.
+pub(crate) fn transform_name(transform: Transform) -> &'static str {
+    match transform {
+        Transform::Normal => "normal",
+        Transform::_90 => "90",
+        Transform::_180 => "180",
+        Transform::_270 => "270",
+        Transform::Flipped => "flipped",
+        Transform::Flipped90 => "flipped-90",
+        Transform::Flipped180 => "flipped-180",
+        Transform::Flipped270 => "flipped-270",
+    }
+}
+
 /// An `[environment]` value as written: the variable's value, or `false` to
 /// remove it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

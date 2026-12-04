@@ -389,8 +389,11 @@ connector (`eDP-1`, `DP-1`, `HDMI-A-1`) or by make, model, and optional serial n
 follow the display regardless of which port it's plugged into. Run `wlr-randr` or check Pila's log
 to see connected monitor names, makes, and models.
 
-Runtime tools (`wlr-randr`, desktop display settings) can adjust monitors on the fly; their changes
-remain in effect until you edit that monitor's `[[output]]` block in `config.toml`.
+Runtime tools (`wlr-randr`, `wdisplays`, a shell's display settings) can adjust monitors on the fly.
+Their changes are kept for the monitors connected at the time, in `~/.local/state/pila/outputs.json`:
+they come back after a restart and whenever the same monitors are connected again (a dock's
+monitors one way, the laptop alone another); a set of monitors never adjusted keeps what's set.
+Nested and secondary instances keep them in memory only. Editing a monitor's `[[output]]` block in `config.toml` drops what tools set for it.
 
 **Closing a laptop's lid.** With an external monitor on, closing the lid turns the built-in screen
 (`eDP`, `LVDS` or `DSI`) off and moves its windows to the monitor; opening it turns the screen back

@@ -411,6 +411,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Nested, a pila on the side mustn't touch the login session's file.
     if backend != BackendKind::Winit {
         state.session_management.load_and_persist();
+        // Before the outputs are set up.
+        state.load_saved_outputs();
     }
 
     ipc::init(&mut state);

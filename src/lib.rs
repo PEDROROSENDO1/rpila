@@ -75,6 +75,7 @@ pub mod redraw;
 pub mod render;
 pub mod rounded;
 pub mod rules;
+pub mod saved_outputs;
 pub mod scale;
 pub mod scene;
 pub mod screen_grants;

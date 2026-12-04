@@ -1577,7 +1577,15 @@ Key flows and invariants:
   in `Pila::outputs.overrides`, which `Pila::effective_output_config` layers over the file
   for `connector_connected` and `apply_output_config`. If the backend can't do it
   (`apply_outputs` returns false: a failed modeset) the overrides go back to what they were
-  and the client gets `failed`. A head's property set twice (a mode and a custom mode
+  and the client gets `failed`. Applied, they're kept for the monitors connected
+  (`saved_outputs.rs`: `save_output_overrides`, keyed by each head's name, make, model and
+  serial, `monitor_set_key`) in `$XDG_STATE_HOME/pila/outputs.json` (`state_file`, on its
+  thread), read at startup into `Outputs::saved` by the pila that saves sessions alone
+  (`Pila::load_saved_outputs`; nested and second ones keep them in memory); when the connected set changes to one saved
+  (`monitor_set_changed`, first thing in `refresh_output_heads`), its settings replace the
+  overrides and `apply_outputs` sets the outputs up again, which comes back to
+  `refresh_output_heads`; a set with nothing saved keeps the overrides as they are. An edited
+  `[[output]]` section drops its monitor from every set too (`forget_saved_outputs`). A head's property set twice (a mode and a custom mode
   count as one) is the protocol error `already_set`, as the protocol says. Disabling a head
   (`disable_output`) clears its CRTC, removes its global and runs `output_removed`; the
   `OutputSurface` stays so the head is still listed; `enable_output` is the reverse (also

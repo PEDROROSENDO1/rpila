@@ -50,6 +50,8 @@
   at the pace it draws, one size at a time, without edges showing a size it hasn't drawn yet.
 - **Changed:** an app opens on the workspace it was launched from, even if you went to another
   while it started.
+- **Added:** what display tools (`wlr-randr`, `wdisplays`, a shell's settings) set is kept for the
+  monitors connected: it comes back after a restart and when the same monitors are connected again.
 
 ## 0.11.2 (2026-12-03)
 
