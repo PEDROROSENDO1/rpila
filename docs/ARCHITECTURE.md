@@ -421,7 +421,9 @@ Key flows and invariants:
     (`enable_output`, `set_output_power`) uses `initialize_with_fallback` (up to 8 tries along
     `fallback_order`: lower refresh, then smaller modes; `output_power.rs` follows with
     `Pila::fit_to_outputs`), whereas explicit `apply_output_config` mode changes fail directly
-    without fallback. After active connector scans, `retrain_bad_links` detects kernel
+    without fallback. When a mode didn't fit the link's bandwidth, Smithay may have taken the
+    other outputs' modifiers (compression) away; an output powered off, disabled or disconnected
+    frees bandwidth and gives them back (`udev::restore_modifiers`). After active connector scans, `retrain_bad_links` detects kernel
     `link-status = Bad` DisplayPort links, re-reads modes, and resets the link via atomic
     `ALLOW_MODESET` (or power-cycles with `initialize_with_fallback` / `fallback_for_unlisted` and
     `Pila::fit_to_outputs`; outputs that fail to come back stay off as `off_until_input`).

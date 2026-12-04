@@ -187,6 +187,40 @@ pub(super) enum OutputRenderer<'a> {
 /// The renderer to set outputs of the GPU `render_node` up with (its own;
 /// they're drawn with `draw_renderer`). `None` (logged once) if it can't be
 /// lent.
+/// Give the device's outputs back the modifiers (compression) a fallback
+/// took away when a mode didn't fit the link's bandwidth, now that an output
+/// went off, away or out of use and freed some. Only after such a fallback
+/// does it commit anything: an empty frame on each output, drawn over at
+/// its next frame.
+pub(super) fn restore_modifiers(
+    gpus: &mut GpuManager<GpuApi>,
+    primary: &DrmNode,
+    render_node: &DrmNode,
+    drm: &mut PilaDrmOutputManager,
+    after: &str,
+) {
+    let restored = match setup_renderer(gpus, primary, render_node) {
+        Some(OutputRenderer::Primary(mut renderer)) => drm
+            .lock()
+            .try_to_restore_modifiers(
+                renderer.as_mut(),
+                &DrmOutputRenderElements::<_, PilaRenderElement>::default(),
+            )
+            .map_err(|err| format!("{err:?}")),
+        Some(OutputRenderer::Secondary(mut renderer)) => drm
+            .lock()
+            .try_to_restore_modifiers(
+                &mut renderer,
+                &DrmOutputRenderElements::<_, secondary::PrimaryGpuElement>::default(),
+            )
+            .map_err(|err| format!("{err:?}")),
+        None => Ok(()),
+    };
+    if let Err(err) = restored {
+        debug!(?err, after, "couldn't restore modifiers");
+    }
+}
+
 fn setup_renderer<'a>(
     gpus: &'a mut GpuManager<GpuApi>,
     primary: &DrmNode,
@@ -694,6 +728,22 @@ impl UdevData {
         true
     }
 
+    /// `restore_modifiers` on the device of `node`.
+    pub(super) fn restore_modifiers_of(&mut self, node: DrmNode, after: &str) {
+        let UdevData {
+            devices,
+            gpus,
+            primary,
+            ..
+        } = self;
+        if let Some(GpuDevice {
+            drm, render_node, ..
+        }) = devices.get_mut(&node)
+        {
+            restore_modifiers(gpus, primary, render_node, drm, after);
+        }
+    }
+
     /// Whether the output is powered on, or asked to come on when the
     /// session is back (`power_on_when_active`: what power clients were
     /// told, and what `power-off-monitors` must turn off); `None` for an
@@ -745,26 +795,7 @@ impl UdevData {
         if !on {
             surface.crtc_cleared();
             // Off goes ahead without a renderer; only this needs one.
-            let restored = match setup_renderer(gpus, primary, render_node) {
-                Some(OutputRenderer::Primary(mut renderer)) => drm
-                    .lock()
-                    .try_to_restore_modifiers(
-                        renderer.as_mut(),
-                        &DrmOutputRenderElements::<_, PilaRenderElement>::default(),
-                    )
-                    .map_err(|err| format!("{err:?}")),
-                Some(OutputRenderer::Secondary(mut renderer)) => drm
-                    .lock()
-                    .try_to_restore_modifiers(
-                        &mut renderer,
-                        &DrmOutputRenderElements::<_, secondary::PrimaryGpuElement>::default(),
-                    )
-                    .map_err(|err| format!("{err:?}")),
-                None => Ok(()),
-            };
-            if let Err(err) = restored {
-                debug!(?err, "couldn't restore modifiers after powering off");
-            }
+            restore_modifiers(gpus, primary, render_node, drm, "powering off");
             info!(name, "output powered off");
             return true;
         }

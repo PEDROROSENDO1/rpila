@@ -861,6 +861,7 @@ pub(super) fn disable_output(state: &mut Pila, id: OutputId) {
     surface.scanout_feedback = None;
     let output = surface.output.clone();
     info!(name = output.name(), "output disabled");
+    data.restore_modifiers_of(id.node, "disabling an output");
     state.retire_output(&output, global);
 }
 
@@ -939,10 +940,13 @@ pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
-    let Some(surface) = data.outputs.remove(&id) else {
+    let Some(mut surface) = data.outputs.remove(&id) else {
         return;
     };
     info!(name = surface.output.name(), "output disconnected");
+    // Its CRTC freed first: the others may get their modifiers back.
+    surface.crtc_cleared();
+    data.restore_modifiers_of(id.node, "a disconnect");
     state.outputs.monitors.remove(&surface.output.name());
     // Before it's unmapped: the windows of the monitor that went away move
     // onto the built-in screen, if that has to come back.
