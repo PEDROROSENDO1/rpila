@@ -10,6 +10,28 @@
 - **Added:** when the hot corner opens or closes the overview, a ring in the accent color grows
   from the corner and fades, showing where it fired (`hot-corner` in `[animations]`, 1 s;
   `false` turns it off).
+- **Fixed:** an X11 app resizing its own window while it's fullscreen, maximized or snapped (a game
+  changing resolution) no longer leaves it smaller and still marked fullscreen.
+- **Fixed:** a window that inhibits shortcuts (a virtual machine, a remote desktop) gets
+  `Mod`+click and `Mod`+drag, which no longer move or resize it.
+- **Fixed:** a menu of a window across two monitors stays on the monitor it opens on.
+- **Fixed:** a pointer a game confines reaches the edge of its area and slides along it, instead
+  of stopping short of it.
+- **Fixed:** an app asking twice for the same resize (Steam) no longer keeps a resize from the top
+  or left edge from moving the window as it grows.
+- **Fixed:** a double click on a title bar the app draws itself (Qt) works: an app asking to move
+  its window on the press keeps the pointer until it moves.
+- **Fixed:** X11 windows that draw their own shadow (GTK on X11) fill the half or the screen they're
+  snapped or maximized to, and their menus open where they should.
+- **Fixed:** on bare metal, a frame that failed to draw is followed by one of the whole screen,
+  leaving nothing stale; and a monitor unplugged or turned off with a display tool gives the
+  others back the compression a mode too large for the link had taken from them.
+- **Added:** X11 apps can make their windows always on top, show them on all workspaces, ask for
+  attention, and bring a window of their own to the front while one of theirs has the focus
+  (`_NET_WM_STATE`, `_NET_ACTIVE_WINDOW`); otherwise the window is marked urgent.
+- **Fixed:** X11 windows that set no cursor of their own show the cursor theme's arrow instead of
+  X's.
+- **Added:** `wl_fixes`, so clients can destroy their registry objects.
 
 ## 0.11.2 (2026-12-03)
 

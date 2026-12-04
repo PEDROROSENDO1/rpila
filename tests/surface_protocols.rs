@@ -45,6 +45,7 @@ const PUBLIC: &[&str] = &[
     "wp_alpha_modifier_v1",
     "wl_compositor",
     "wl_data_device_manager",
+    "wl_fixes",
     "wl_output",
     "wl_seat",
     "wl_shm",

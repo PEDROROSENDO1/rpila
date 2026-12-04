@@ -14,6 +14,7 @@ use smithay::{
     wayland::{
         alpha_modifier::AlphaModifierState,
         content_type::ContentTypeState,
+        fixes::FixesState,
         foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
         idle_inhibit::IdleInhibitManagerState,
@@ -68,6 +69,9 @@ pub fn init_globals(
     // state is dropped.
     ViewporterState::new::<Pila>(dh);
     SinglePixelBufferState::new::<Pila>(dh);
+    // wl_fixes (core): clients destroy their wl_registry, which core
+    // Wayland has no request for.
+    FixesState::new::<Pila>(dh);
     ContentTypeState::new::<Pila>(dh);
     AlphaModifierState::new::<Pila>(dh);
     FractionalScaleManagerState::new::<Pila>(dh);

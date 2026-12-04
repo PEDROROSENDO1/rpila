@@ -223,8 +223,8 @@ Beyond the basics, supported protocols include `xdg-session-management`, `ext-ba
 `xdg-toplevel-drag`,
 `xdg-system-bell`, `wp-fifo`, `wp-commit-timing`, `wp-alpha-modifier`, `wp-pointer-warp`,
 `wp-tearing-control`, `xwayland-keyboard-grab`, `linux-drm-syncobj`, `wp-security-context`,
-`cursor-shape`, `pointer-constraints`, `relative-pointer`, `idle-notify`, `idle-inhibit`, and
-`text-input-v3`. Xwayland runs through Smithay's X11 window manager, restarts automatically if it
+`cursor-shape`, `pointer-constraints`, `relative-pointer`, `idle-notify`, `idle-inhibit`,
+`text-input-v3`, and `wl_fixes`. Xwayland runs through Smithay's X11 window manager, restarts automatically if it
 crashes, and bridges clipboards in both directions.
 
 ## Security model
