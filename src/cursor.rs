@@ -163,6 +163,8 @@ pub struct NamedCursor {
     /// The same image in memory, for what can't take a render buffer (a
     /// screen share's cursor metadata, `screencast.rs`).
     pub image: Arc<CursorPixels>,
+    /// The image's pixels per logical pixel: its buffer scale.
+    pub scale: i32,
 }
 
 /// A cursor image's pixels: Argb8888 (B, G, R, A in memory, premultiplied),
@@ -173,6 +175,43 @@ pub struct CursorPixels {
     pub width: i32,
     pub height: i32,
     pub hotspot: (i32, i32),
+}
+
+impl CursorPixels {
+    /// This image `factor` times as big (bilinear, its premultiplied
+    /// pixels mixed as they are), its hotspot moved with it; at least a
+    /// pixel a side.
+    pub fn scaled(&self, factor: f64) -> CursorPixels {
+        let side = |n: i32| ((f64::from(n) * factor).round() as i32).max(1);
+        let (width, height) = (side(self.width), side(self.height));
+        let at = |n: i32| (f64::from(n) * factor).round() as i32;
+        let hotspot = (at(self.hotspot.0), at(self.hotspot.1));
+        let (sw, sh) = (self.width.max(1) as usize, self.height.max(1) as usize);
+        let pixel = |x: usize, y: usize, c: usize| f64::from(self.pixels[(y * sw + x) * 4 + c]);
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            // The source point under the middle of this pixel.
+            let fy = ((f64::from(y) + 0.5) / factor - 0.5).clamp(0.0, (sh - 1) as f64);
+            let (y0, ty) = (fy.floor() as usize, fy.fract());
+            let y1 = (y0 + 1).min(sh - 1);
+            for x in 0..width {
+                let fx = ((f64::from(x) + 0.5) / factor - 0.5).clamp(0.0, (sw - 1) as f64);
+                let (x0, tx) = (fx.floor() as usize, fx.fract());
+                let x1 = (x0 + 1).min(sw - 1);
+                for c in 0..4 {
+                    let top = pixel(x0, y0, c) * (1.0 - tx) + pixel(x1, y0, c) * tx;
+                    let bottom = pixel(x0, y1, c) * (1.0 - tx) + pixel(x1, y1, c) * tx;
+                    pixels.push((top * (1.0 - ty) + bottom * ty).round() as u8);
+                }
+            }
+        }
+        CursorPixels {
+            pixels,
+            width,
+            height,
+            hotspot,
+        }
+    }
 }
 
 /// A cursor image for drawing magnified, at buffer scale 1: it's shown at
@@ -340,6 +379,7 @@ impl RawImage {
                 height: self.size.1,
                 hotspot: self.hotspot,
             }),
+            scale: buffer_scale,
         }
     }
 
@@ -482,12 +522,33 @@ fn builtin_arrow() -> NamedCursor {
             pixels,
             hotspot: (0, 0),
         }),
+        scale: 1,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scaled, an image keeps its colors (one alone stays as it is), and
+    /// its size and hotspot follow the factor, rounded.
+    #[test]
+    fn a_cursor_image_scales_with_its_hotspot() {
+        let image = CursorPixels {
+            pixels: [10, 20, 30, 255].repeat(16 * 16),
+            width: 16,
+            height: 16,
+            hotspot: (4, 4),
+        };
+        let scaled = image.scaled(1.25);
+        assert_eq!((scaled.width, scaled.height), (20, 20));
+        assert_eq!(scaled.hotspot, (5, 5));
+        assert_eq!(scaled.pixels, [10, 20, 30, 255].repeat(20 * 20));
+        let half = image.scaled(0.5);
+        assert_eq!((half.width, half.height, half.hotspot), (8, 8, (2, 2)));
+        let tiny = image.scaled(0.01);
+        assert_eq!((tiny.width, tiny.height), (1, 1), "at least a pixel");
+    }
 
     /// A theme of size 24 whose loading thread hasn't finished.
     fn unloaded() -> CursorTheme {

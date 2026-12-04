@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an app sharing the screen of a monitor at a fractional or doubled scale with the
+  pointer sent apart (browsers) draws it at the right size, its tip where it points, instead of
+  too big or off by a few pixels.
 - **Fixed:** a screen share sends no more frames than the app asks for (OBS or a browser at 30 fps
   on a 144 Hz monitor got one per refresh, each read back for nothing), and a shared window that's
   minimized draws at the refresh rate instead of as fast as it can. A change made while the app

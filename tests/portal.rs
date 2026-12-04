@@ -27,18 +27,24 @@ fn start_with_env(
     outputs: &str,
     env: Vec<(String, String)>,
 ) -> (TestPila, notifications::Bus, Daemon) {
-    start_with_options(outputs, env, false)
+    start_with_options(outputs, env, false, String::new())
+}
+
+/// `start_with`, with a config.
+fn start_with_config(outputs: &str, config: &str) -> (TestPila, notifications::Bus, Daemon) {
+    start_with_options(outputs, Vec::new(), false, config.into())
 }
 
 /// `start`, with the fonts held back until `TestPila::release_fonts`.
 fn start_holding_fonts() -> (TestPila, notifications::Bus, Daemon) {
-    start_with_options("HEADLESS-1:640x480", Vec::new(), true)
+    start_with_options("HEADLESS-1:640x480", Vec::new(), true, String::new())
 }
 
 fn start_with_options(
     outputs: &str,
     env: Vec<(String, String)>,
     hold_fonts: bool,
+    config: String,
 ) -> (TestPila, notifications::Bus, Daemon) {
     let bus = notifications::Bus::start();
     let pipewire = Daemon::start();
@@ -64,6 +70,7 @@ fn start_with_options(
         .chain(env)
         .collect(),
         hold_fonts,
+        config,
         ..Default::default()
     });
     (pila, bus, pipewire)
@@ -299,9 +306,63 @@ fn pointer_with_a_cursor_surface(
     (px as u32, py as u32)
 }
 
+/// On an output at scale 1.25, the pointer's image sent as metadata is at
+/// the stream's scale, its hotspot in its pixels: an app's cursor drawn at
+/// scale 2 with its hotspot at (4, 4), and the arrow the theme has at scale
+/// 1 (the built-in one: the tests have no theme).
+#[test]
+fn the_pointers_metadata_is_at_the_streams_scale() {
+    let (mut pila, bus, pipewire) = start_with_config(
+        "HEADLESS-1:640x480",
+        "[[output]]\nname = \"HEADLESS-1\"\nscale = 1.25\n",
+    );
+    let client = pila.client();
+    client.window("app").size(300, 200).color(BLUE).create();
+    pila.wait_focus("app");
+    let (x, y, ..) = rect(&pila.window("app")["geometry"]);
+    let (px, py) = ((x + 100) as f64, (y + 80) as f64);
+    pila.move_to(px, py);
+    client.wait("pointer enter", |s| {
+        s.pointer_name.as_deref() == Some("app")
+    });
+    let serial = client.lock().pointer_enter_serial;
+    let compositor = client.lock().compositor.clone().unwrap();
+    let surface = compositor.create_surface(&client.qh, ());
+    let shm = client.lock().shm.clone().unwrap();
+    surface.set_buffer_scale(2);
+    common::client::paint(&shm, &client.qh, &surface, RED, (32, 32));
+    let pointer = client.lock().pointer.clone().expect("a pointer");
+    pointer.set_cursor(serial, Some(&surface), 4, 4);
+    client.flush();
+    pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
+    pila.settle();
+
+    let mut portal = Portal::connect(&bus.address);
+    let node = share_with_cursor(&mut pila, &mut portal, "metadata", 4);
+    let consumer = pipewire.consume(node);
+    let frame = consumer.wait_frame("with the app's cursor", |f| {
+        f.cursor.as_ref().is_some_and(|c| c.bitmap.is_some())
+    });
+    let cursor = frame.cursor.unwrap();
+    let at = |v: f64| (v * 1.25).round() as i32;
+    assert_eq!(cursor.position, (at(px), at(py)), "in the stream's pixels");
+    assert_eq!(cursor.hotspot, (5, 5), "(4, 4) at scale 1.25");
+    let (w, h, _) = cursor.bitmap.unwrap();
+    assert_eq!((w, h), (20, 20), "16 by 16 at scale 1.25");
+
+    // Off the window: the arrow.
+    pila.move_to(px + 250.0, py);
+    let frame = consumer.wait_buffer("with the arrow", |f| {
+        f.cursor
+            .as_ref()
+            .is_some_and(|c| c.bitmap.as_ref().is_some_and(|(w, ..)| *w != 20))
+    });
+    let (w, h, _) = frame.cursor.unwrap().bitmap.unwrap();
+    assert_eq!((w, h), (14, 21), "the arrow, 11 by 17, at scale 1.25");
+}
+
 #[test]
 fn the_pointer_shows_as_the_app_asks() {
-    const RED: [u8; 4] = [255, 220, 40, 40];
     let (mut pila, bus, pipewire) = start();
     let client = pila.client();
     let (px, py) = pointer_with_a_cursor_surface(&mut pila, &client, RED);

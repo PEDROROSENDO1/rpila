@@ -1107,18 +1107,25 @@ impl Pila {
         let position = (pointer - origin.to_f64())
             .to_physical(scale)
             .to_i32_round();
+        // Images come at their own scale (a theme's at the next whole
+        // one, an app's at its buffer's): sent at the stream's, which the
+        // app draws them at.
         let image = match &self.cursor_status {
             CursorImageStatus::Hidden => None,
-            CursorImageStatus::Named(icon) => Some(
-                self.cursor_theme
-                    .get(*icon, crate::scale::buffer_scale(scale))
-                    .image,
-            ),
+            CursorImageStatus::Named(icon) => {
+                let named = self
+                    .cursor_theme
+                    .get(*icon, crate::scale::buffer_scale(scale));
+                Some(at_scale(
+                    named.image,
+                    scale.x / f64::from(named.scale.max(1)),
+                ))
+            }
             CursorImageStatus::Surface(surface) => {
                 let hotspot = crate::cursor::surface_position(&self.cursor_status, pointer)
                     .map(|(_, top_left)| pointer.to_i32_round() - top_left)
                     .unwrap_or_default();
-                shm_cursor(surface, (hotspot.x, hotspot.y)).map(Arc::new)
+                shm_cursor(surface, (hotspot.x, hotspot.y), scale.x).map(Arc::new)
             }
         };
         CursorFrame {
@@ -1128,18 +1135,31 @@ impl Pila {
     }
 }
 
-/// A client's cursor surface as an image, if its buffer is shm in a format
-/// a cursor bitmap takes (most are; one that isn't goes without a picture).
+/// `image` `factor` times as big: itself if that's its size.
+fn at_scale(image: Arc<CursorPixels>, factor: f64) -> Arc<CursorPixels> {
+    if (factor - 1.0).abs() < 1e-6 {
+        return image;
+    }
+    Arc::new(image.scaled(factor))
+}
+
+/// A client's cursor surface as an image at `scale`, if its buffer is shm
+/// in a format a cursor bitmap takes (most are; one that isn't goes without
+/// a picture). `hotspot` is in logical pixels.
 fn shm_cursor(
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     hotspot: (i32, i32),
+    scale: f64,
 ) -> Option<CursorPixels> {
     use smithay::{
         backend::renderer::utils::with_renderer_surface_state,
         reexports::wayland_server::protocol::wl_shm, wayland::shm::with_buffer_contents,
     };
-    let buffer = with_renderer_surface_state(surface, |state| state.buffer().cloned()).flatten()?;
-    with_buffer_contents(&buffer, |ptr, len, data| {
+    let (buffer, surface_size) = with_renderer_surface_state(surface, |state| {
+        Some((state.buffer().cloned()?, state.surface_size()?))
+    })
+    .flatten()?;
+    let image = with_buffer_contents(&buffer, |ptr, len, data| {
         let opaque = match data.format {
             wl_shm::Format::Argb8888 => false,
             wl_shm::Format::Xrgb8888 => true,
@@ -1171,11 +1191,25 @@ fn shm_cursor(
             pixels,
             width: w,
             height: h,
-            hotspot,
+            hotspot: (0, 0),
         })
     })
     .ok()
-    .flatten()
+    .flatten()?;
+    // Its buffer's pixels cover its logical size (a buffer scale, a
+    // viewport): made the stream's for that size.
+    let factor = scale * f64::from(surface_size.w) / f64::from(image.width);
+    let mut image = if (factor - 1.0).abs() < 1e-6 {
+        image
+    } else {
+        image.scaled(factor)
+    };
+    if image.width > CURSOR_META_MAX || image.height > CURSOR_META_MAX {
+        return None;
+    }
+    let at = |n: i32| (f64::from(n) * scale).round() as i32;
+    image.hotspot = (at(hotspot.0), at(hotspot.1));
+    Some(image)
 }
 
 /// Stamp a dequeued `buffer`'s header, if the consumer asked for one: when

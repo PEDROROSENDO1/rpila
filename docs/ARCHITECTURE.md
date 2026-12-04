@@ -1383,7 +1383,9 @@ Key flows and invariants:
     one-shot timer that sets `capture_due` (`Pila::retry_cast`, one armed per cast; with no
     buffer free a refresh later, doubling to 16), so the last change goes even if nothing else
     changes; the damage tracker keeps the changes since the frame sent. Cursor modes (`AvailableCursorModes`) support hidden, embedded, or
-    `SPA_META_Cursor` metadata (`cursor::NamedCursor::image`; pointer-only updates send empty
+    `SPA_META_Cursor` metadata (`cursor::NamedCursor::image`, resized to the stream's scale with
+    its hotspot, as an app's cursor surface is from its logical size: `CursorPixels::scaled`;
+    pointer-only updates send empty
     `chunk.size = 0` corrupted buffers so consumers keep the last frame). Every buffer writes
     `SPA_META_Header` (`write_header`, `pts` on `CLOCK_MONOTONIC`) so GStreamer (`pipewiresrc` /
     Kooha) doesn't record 0-second files.
