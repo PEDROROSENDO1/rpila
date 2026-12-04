@@ -475,6 +475,7 @@ tray = true
 #                           # flipped, flipped-90, flipped-180, flipped-270
 # adaptive-sync = true      # enable VRR if supported by the monitor
 # enabled = false           # disable output (built-in screen re-enables if no other remains)
+# primary = true            # X11 apps' primary monitor (games, Wine); default: the leftmost one
 
 # Window and layer rules.
 # `[[window-rule]]` matches by `app-id` (WM_CLASS class for X11), `title`, and

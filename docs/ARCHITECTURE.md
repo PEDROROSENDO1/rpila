@@ -1813,6 +1813,15 @@ Key flows and invariants:
     dispatch) and lets `xwayland_gone` tear down `X11Wm` cleanly (Pila's Smithay
     fork removes `X11Wm` event sources on drop so restart cycles don't leak); otherwise (a settings
     daemon, an app with no window yet) it checks again a timeout later.
+  - *Primary output* (`x11_primary.rs`): RandR's primary, which Wine and games go full screen
+    on, is the output an `[[output]]` marks `primary`, else the leftmost (the top one of those)
+    (`Pila::x11_primary_choice`), told when the window manager starts and on every
+    `refresh_output_heads` where the choice changed (`xwayland.primary_output`; reset with
+    Xwayland). An `off_loop` thread connects as Pila's own X client (counted as Pila's by the
+    idle check), finds the output by name and sets it; an output Pila just added that X hasn't
+    made yet (Xwayland makes it once it has bound the `wl_output`) is waited for on RandR's
+    events, no timer. A newer choice supersedes a waiting thread (`x11_primary::Ask`), which
+    gives up at X's next RandR event; Xwayland stopping ends it too.
   - *Windows, focus, and selections:* X11 windows live in the same `Space` (`Window::new_x11_window`),
     so generic window code must never assume `window.toplevel()` is `Some`—use `wl_surface()`,
     `fill_state`, `close_window`, `focus_target`, and branch on `x11_surface()`. A window may get

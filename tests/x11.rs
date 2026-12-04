@@ -524,6 +524,70 @@ fn an_x11_window_without_a_cursor_shows_pilas_arrow() {
     }
 }
 
+/// The output X's RandR has as primary, by name; `None` if it has none.
+fn x11_primary(x11: &X11) -> Option<String> {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let primary = x11
+        .conn
+        .randr_get_output_primary(x11.root)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .output;
+    if primary == x11rb::NONE {
+        return None;
+    }
+    // Gone meanwhile (unplugged): none yet.
+    let info = x11
+        .conn
+        .randr_get_output_info(primary, x11rb::CURRENT_TIME)
+        .unwrap()
+        .reply()
+        .ok()?;
+    Some(String::from_utf8(info.name).unwrap())
+}
+
+/// Wait for X's primary output to be `name`.
+fn wait_x11_primary(pila: &mut TestPila, x11: &X11, name: &str) {
+    let started = Instant::now();
+    loop {
+        let primary = x11_primary(x11);
+        if primary.as_deref() == Some(name) {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "X's primary output is {primary:?}, not {name}:\n{}",
+            pila.log_tail()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// X11 apps (Wine, games) learn from RandR which monitor is primary: the
+/// one an `[[output]]` section marks `primary`, else the one at the top left
+/// of the layout; one plugged in later becomes it once X knows it, and when
+/// it goes, the top left one is again.
+#[test]
+fn x11_apps_see_the_primary_output() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("B:1280x800,A:1280x800".into()),
+        config: "[[output]]\nname = \"B\"\nposition = [1280, 0]\n\n\
+                 [[output]]\nname = \"A\"\nposition = [0, 0]\n\n\
+                 [[output]]\nname = \"C\"\nprimary = true\n"
+            .into(),
+        ..Default::default()
+    });
+    let Some(x11) = X11::connect(&mut pila) else {
+        return;
+    };
+    wait_x11_primary(&mut pila, &x11, "A");
+    pila.request(serde_json::json!({ "cmd": "output_add", "spec": "C:800x600" }));
+    wait_x11_primary(&mut pila, &x11, "C");
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "C" }));
+    wait_x11_primary(&mut pila, &x11, "A");
+}
+
 #[test]
 fn xwayland_starts_with_no_signals_blocked() {
     let mut pila = TestPila::start();

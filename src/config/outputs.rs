@@ -26,6 +26,8 @@ pub struct OutputConfig {
     pub enabled: Option<bool>,
     /// Variable refresh rate, where the monitor supports it (TTY only).
     pub adaptive_sync: Option<bool>,
+    /// The monitor X11 apps take as primary (RandR; `x11_primary.rs`).
+    pub primary: Option<bool>,
 }
 
 impl OutputConfig {
@@ -39,6 +41,7 @@ impl OutputConfig {
             transform: None,
             enabled: None,
             adaptive_sync: None,
+            primary: None,
         }
     }
 
@@ -53,6 +56,7 @@ impl OutputConfig {
             transform: over.transform.or(self.transform),
             enabled: over.enabled.or(self.enabled),
             adaptive_sync: over.adaptive_sync.or(self.adaptive_sync),
+            primary: over.primary.or(self.primary),
         }
     }
 }
@@ -138,6 +142,7 @@ pub(super) struct OutputFile {
     pub(super) enabled: Option<bool>,
     #[serde(rename = "adaptive-sync")]
     pub(super) adaptive_sync: Option<bool>,
+    pub(super) primary: Option<bool>,
 }
 
 impl OutputFile {
@@ -184,6 +189,7 @@ impl OutputFile {
             transform,
             enabled: self.enabled,
             adaptive_sync: self.adaptive_sync,
+            primary: self.primary,
         })
     }
 }

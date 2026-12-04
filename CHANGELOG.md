@@ -42,6 +42,8 @@
   left on a monitor no longer tints Pila's colors.
 - **Changed:** dialogs open centered over the window they belong to, on its monitor, instead of
   in the middle of the monitor under the pointer.
+- **Added:** X11 apps see a primary monitor (RandR), where Wine and games go full screen:
+  `primary = true` in an `[[output]]` section, else the leftmost monitor.
 
 ## 0.11.2 (2026-12-03)
 

@@ -118,6 +118,7 @@ pub mod window_menu;
 pub mod winit;
 pub mod workspace_slide;
 pub mod workspaces;
+pub mod x11_primary;
 pub mod xauth;
 pub mod xwayland;
 

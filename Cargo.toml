@@ -59,10 +59,11 @@ profiling = "1.0.13"
 # thread of its own before), so its threads inherit that.
 tracy-client = { version = "0.18", optional = true, features = ["manual-lifetime"] }
 # An X client of Pila's own, asking Xwayland which clients are left before
-# stopping it (`xwayland.rs`, `[xwayland] idle-timeout`); the X11 test
+# stopping it (`xwayland.rs`, `[xwayland] idle-timeout`) and telling it the
+# primary output (`x11_primary.rs`); the X11 test
 # clients (`tests/x11.rs`) use it too. Smithay's version, with the same
 # features, so it adds nothing to the build.
-x11rb = { version = "0.14", features = ["res"] }
+x11rb = { version = "0.14", features = ["res", "randr"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Desktop notifications over D-Bus (`notifications.rs`), on a thread of
 # their own: pure Rust, so no notify-send and no new system library.
@@ -144,8 +145,9 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
-# XFixes: the tests' X11 client hides its cursor, as games do.
-x11rb = { version = "0.14", features = ["xfixes"] }
+# XFixes: the tests' X11 client hides its cursor, as games do; RandR: it reads
+# the primary output.
+x11rb = { version = "0.14", features = ["xfixes", "randr"] }
 # Random sequences of window management (tests/random_sequences.rs), shrunk
 # to the shortest that fails.
 proptest = { version = "1", default-features = false, features = ["std"] }

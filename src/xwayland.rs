@@ -241,6 +241,10 @@ pub struct XwaylandState {
     /// Xwayland was stopped for being idle: its window manager's connection
     /// closing isn't a crash (`xwayland_gone`).
     pub stopped_idle: bool,
+    /// The output X was last told is primary (`x11_primary.rs`), and the
+    /// latest ask, which supersedes a thread still waiting.
+    pub primary_output: Option<String>,
+    pub primary_ask: crate::x11_primary::Ask,
 }
 
 impl XwaylandState {
@@ -257,6 +261,8 @@ impl XwaylandState {
             primary: None,
             idle_check: None,
             stopped_idle: false,
+            primary_output: None,
+            primary_ask: Default::default(),
         }
     }
 
@@ -509,6 +515,7 @@ impl Pila {
                                 info!(display = number, "Xwayland ready");
                                 state.xwayland.wm = Some(wm);
                                 state.set_x11_default_cursor();
+                                state.update_x11_primary();
                                 state.offer_selections_to_x11();
                                 state.arm_xwayland_idle_check();
                             }
@@ -559,6 +566,8 @@ impl Pila {
     /// (`XwmHandler::disconnected` compares ids).
     fn kill_xwayland(&mut self) {
         self.xwayland.wm = None;
+        // The next Xwayland is told again.
+        self.xwayland.primary_output = None;
         self.xwayland.pid = None;
         self.xwayland.stopped_idle = false;
         if let Some(token) = self.xwayland.token.take() {

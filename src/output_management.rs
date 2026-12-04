@@ -391,8 +391,10 @@ impl Pila {
     /// Tell every client what changed about the monitors. Called whenever
     /// an output is connected, removed or reconfigured.
     pub fn refresh_output_heads(&mut self) {
-        // Workspace listeners are told about outputs too (ext_workspace.rs).
+        // Workspace listeners are told about outputs too (ext_workspace.rs),
+        // and X11 apps which is primary (x11_primary.rs).
         self.refresh_workspaces();
+        self.update_x11_primary();
         let new = self.output_heads();
         let dh = self.display_handle.clone();
         let om = &mut self.outputs.management;
@@ -547,6 +549,7 @@ impl Pila {
                 transform: config.transform.or(info.map(|h| h.transform)),
                 enabled: Some(config.enabled),
                 adaptive_sync: config.adaptive_sync.or(info.and_then(|h| h.adaptive_sync)),
+                primary: None,
             };
             info!(?over, "output configured by a client");
             self.outputs.overrides.insert(name, over);

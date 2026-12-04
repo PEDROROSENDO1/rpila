@@ -509,6 +509,7 @@ fn outputs_are_parsed_and_scales_rounded() {
     assert_eq!(dp.transform, None);
     assert_eq!(dp.enabled, None);
     assert_eq!(dp.adaptive_sync, None);
+    assert_eq!(dp.primary, None);
 }
 
 #[test]
@@ -529,7 +530,7 @@ fn an_output_placed_out_of_range_is_an_error() {
 #[test]
 fn outputs_can_be_disabled_and_overridden() {
     let config = Config::from_toml(
-        "[[output]]\nname = \"DP-1\"\nenabled = false\nadaptive-sync = true\nscale = 2",
+        "[[output]]\nname = \"DP-1\"\nenabled = false\nadaptive-sync = true\nscale = 2\nprimary = true",
         &no_env,
     )
     .unwrap();
@@ -546,6 +547,7 @@ fn outputs_can_be_disabled_and_overridden() {
     assert_eq!(effective.position, Some((10, 20)));
     assert_eq!(effective.scale, Some(2.0));
     assert_eq!(effective.adaptive_sync, Some(true));
+    assert_eq!(effective.primary, Some(true));
 }
 
 #[test]
