@@ -2424,8 +2424,26 @@ fn pila_msg_lists_the_captures_and_follows_them_for_waybar() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = std::io::BufReader::new(waybar.stdout.take().unwrap()).lines();
-    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    // Read on a thread, so a line that never comes fails the test rather
+    // than hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stdout = waybar.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || -> Value {
+        let line = rx
+            .recv_timeout(TIMEOUT)
+            .expect("`pila msg --waybar captures` printed no new line");
+        serde_json::from_str(&line).unwrap()
+    };
     assert_eq!(
         next(),
         serde_json::json!({ "text": "", "tooltip": "", "class": "idle" })
