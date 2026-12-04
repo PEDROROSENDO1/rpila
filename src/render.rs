@@ -1,6 +1,7 @@
 //! Building a frame's render elements, front to back: the client cursor
-//! surface, layer surfaces above the windows, each window (with its popups)
-//! followed by its title bar, then layer surfaces below the windows.
+//! surface, layer surfaces above the windows, the popups of those below the
+//! windows, each window (with its popups) followed by its title bar, then
+//! layer surfaces below the windows.
 //!
 //! Smithay's `render_output` draws the whole `Space` at once, which can't
 //! interleave title bars with windows in stacking order, so pila builds the
@@ -569,6 +570,7 @@ fn scene_elements_from(
                     scale,
                     None,
                     Some(&mut *backdrop),
+                    LayerPopups::With,
                 ));
                 // Right behind the surface (elements go front to back).
                 elements.extend(backdrop(
@@ -576,6 +578,16 @@ fn scene_elements_from(
                     output_location,
                     scale,
                     entry.alpha(),
+                ));
+            }
+            // The overview leaves them out: its windows are its own.
+            if scene.overview.is_none() {
+                elements.extend(lower_layer_popups(
+                    renderer,
+                    &scene.lower,
+                    output_location,
+                    scale,
+                    visible,
                 ));
             }
             if let Some((buffer, rect)) = &scene.snap_preview {
@@ -661,7 +673,52 @@ fn scene_elements_from(
         scale,
         visible,
         None,
+        if scene.overview.is_some() {
+            LayerPopups::With
+        } else {
+            LayerPopups::Apart
+        },
     ));
+    elements
+}
+
+/// Whether a layer surface's popups are drawn with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerPopups {
+    With,
+    /// Apart, above the windows (`lower_layer_popups`), unless it animates.
+    Apart,
+}
+
+/// The popups of the layer surfaces below the windows (Background, Bottom:
+/// `Scene::lower`), which are drawn above the windows, as `Pila::under`
+/// hits them: a bottom panel's menus open over a maximized window. Not
+/// those of a surface that animates or is blocked out (drawn with it).
+fn lower_layer_popups(
+    renderer: &mut GlesRenderer,
+    layers: &[SceneLayer],
+    output_location: Point<i32, Logical>,
+    scale: Scale<f64>,
+    visible: Option<Rectangle<i32, Logical>>,
+) -> Vec<PilaRenderElement> {
+    let mut elements = Vec::new();
+    for entry in layers.iter().filter(|entry| {
+        entry.effect.is_none() && entry.blocked_out.is_none() && layer_shows(entry, visible)
+    }) {
+        let location: Point<i32, Physical> =
+            (entry.location - output_location).to_physical_precise_round(scale);
+        elements.extend(popup_elements(
+            renderer,
+            entry.layer.wl_surface(),
+            location,
+            Point::default(),
+            0,
+            output_location,
+            scale,
+            1.0,
+            None,
+        ));
+    }
     elements
 }
 
@@ -687,9 +744,16 @@ fn layer_elements(
     scale: Scale<f64>,
     visible: Option<Rectangle<i32, Logical>>,
     mut backdrop: Option<Backdrop<'_>>,
+    popups: LayerPopups,
 ) -> Vec<PilaRenderElement> {
     let mut elements = Vec::new();
     for entry in layers.iter().filter(|entry| layer_shows(entry, visible)) {
+        // Popups drawn apart are left out, but for a surface that animates:
+        // its popups animate with it (`lower_layer_popups`).
+        let first_popup = match popups {
+            LayerPopups::Apart if entry.effect.is_none() => usize::MAX,
+            _ => 0,
+        };
         if let Some(boxes) = &entry.blocked_out {
             let boxes = effect_boxes(entry.effect.as_ref(), boxes);
             elements.extend(crate::block_out::elements(
@@ -711,7 +775,7 @@ fn layer_elements(
                 &entry.layer,
                 entry.location,
                 Surfaces::Tree,
-                0,
+                first_popup,
                 origin,
                 scale,
                 backdrop,
@@ -900,6 +964,7 @@ pub(crate) fn draw_thumbnail(
         scale,
         Some(output),
         None,
+        LayerPopups::With,
     ));
     elements.push(solid_element(
         renderer,

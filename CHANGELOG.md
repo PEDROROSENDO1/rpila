@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** the menus and tooltips of a panel on the bottom layer (waybar's own default) open
+  above the windows instead of behind them, and take the clicks on them.
 - **Fixed:** running out of file descriptors (a client holding thousands of them) no longer ends
   the session: apps that connect meanwhile are turned away, and `pila msg` no longer makes Pila
   spin and flood its log.

@@ -149,7 +149,8 @@ impl Pila {
     }
 
     /// What's under `pos`, in stacking order: layer surfaces above the
-    /// windows, the windows, then layer surfaces below them. While locked,
+    /// windows, the popups of those below them, the windows, then layer
+    /// surfaces below them. While locked,
     /// only the lock surface of the output under it: nothing else can be hit.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         if self.is_locked() {
@@ -173,7 +174,18 @@ impl Pila {
         if self.overview_open() {
             return layer(self.upper_layers());
         }
+        // The popups of the layers below the windows are above them, as
+        // they're drawn (`render::lower_layer_popups`): a bottom panel's menu
+        // over a maximized window.
+        let lower_popup = || {
+            self.lower_layers().into_iter().find_map(|(layer, loc)| {
+                let (surface, origin) =
+                    layer.surface_under(pos - loc.to_f64(), WindowSurfaceType::POPUP)?;
+                Some(Under::Layer(layer, surface, (origin + loc).to_f64()))
+            })
+        };
         layer(self.upper_layers())
+            .or_else(lower_popup)
             .or_else(|| {
                 self.window_under(pos)
                     .map(|(window, hit)| Under::Window(window, hit))

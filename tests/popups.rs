@@ -373,6 +373,63 @@ fn a_layer_surface_can_have_popups() {
     );
 }
 
+/// A panel on the Bottom layer (waybar's own default) opens its menus above
+/// the windows: drawn on top of a window that covers the panel, and the
+/// click on them reaches the panel's client, not the window's.
+#[test]
+fn a_bottom_layer_popup_is_above_the_windows() {
+    let mut pila = TestPila::start();
+    let apps = pila.client();
+    apps.window("a").size(1200, 780).create();
+    pila.wait_focus("a");
+    let geometry = rect(&pila.window("a")["geometry"]);
+    let panels = pila.client();
+    let (panel, _) = panels.layer_surface(
+        "panel",
+        &LayerSpec {
+            layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Bottom,
+            anchor:
+                wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Bottom,
+            size: (300, 40),
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    panels.wait_surface_configured(panel);
+    // Up from the panel's top-left corner: (490, 560) to (590, 760).
+    let placement = Placement {
+        size: (100, 200),
+        anchor_rect: (0, 0, 1, 1),
+        gravity: Gravity::TopRight,
+        ..Placement::default()
+    };
+    let (menu, _) = panels.popup("menu", Err(panel), &placement, false, BLUE);
+    panels.wait_surface_configured(menu);
+    pila.wait("the popup", |s| mapped_popup(s, "panel"));
+    let (x, y, w, h) = geometry;
+    assert!(
+        x < 490 && y < 560 && x + w > 590 && y + h > 760,
+        "{geometry:?}"
+    );
+    pila.settle();
+    assert_eq!(pila.pixel(540.0, 650.0), [0, 0, 255, 255]);
+    pila.move_to(540.0, 650.0);
+    pila.click("left");
+    panels.wait("the click on the menu", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    assert!(
+        !apps
+            .lock()
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { .. })),
+        "the window got the click"
+    );
+}
+
 #[test]
 fn a_popup_closes_with_its_window() {
     let (mut pila, client, window, _) = window_at_its_place();

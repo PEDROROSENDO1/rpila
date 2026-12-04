@@ -506,9 +506,11 @@ Key flows and invariants:
 - **Scene and hit testing** (`scene.rs`): `Pila::scene` collects the layer surfaces and mapped
   windows front to back, with what drawing their title bars needs, up front so that a backend
   renders without borrowing `Pila` (`frame_input` adds the cursor). `Pila::under` is the hit
-  testing that must agree with it: layer surfaces above the windows, the windows
-  (`window_under`, giving a `Hit`: a client surface or a part Pila draws or handles, such as
-  its title bar), then the layer surfaces below; while locked, only the lock surface of the
+  testing that must agree with it: layer surfaces above the windows, the popups of the layer
+  surfaces below them (drawn above the windows too, `render::lower_layer_popups`, so a bottom
+  panel's menu opens over a maximized window; with the surface while it animates, and with it
+  under the overview), the windows (`window_under`, giving a `Hit`: a client surface or a part
+  Pila draws or handles, such as its title bar), then the layer surfaces below; while locked, only the lock surface of the
   output under the point (`Under::Lock`). `surface_under` is the client surface for pointer
   focus, `None` over Pila's decorations. The modal panels sit above both: `modal_panel` names
   the one shown (share picker, color picker, apps' shortcuts, capture permission, quit dialog),
