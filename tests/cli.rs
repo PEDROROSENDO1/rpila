@@ -1224,7 +1224,9 @@ fn the_system_log_gets_each_lines_level() {
             &format!("#!/bin/sh\nexec cat >'{}'\n", journal.display()),
         );
         if service {
-            command.arg("--service").stderr(std::process::Stdio::piped());
+            command
+                .arg("--service")
+                .stderr(std::process::Stdio::piped());
         } else {
             command.env("PILA_NO_SYSTEMD", "1");
         }
@@ -1250,7 +1252,11 @@ fn the_system_log_gets_each_lines_level() {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(logged, "{name}: {file:?}");
         assert_eq!(file.lines().collect::<Vec<_>>(), lines, "{name}: pila.log");
-        assert_eq!(system.lines().collect::<Vec<_>>(), expected, "{name}: system log");
+        assert_eq!(
+            system.lines().collect::<Vec<_>>(),
+            expected,
+            "{name}: system log"
+        );
     }
 }
 
