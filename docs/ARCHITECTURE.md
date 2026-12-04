@@ -321,7 +321,8 @@ Key flows and invariants:
   damage), so no frame reads a file; when it's done it pings `Pila::cursor_loaded`, which redraws
   the pointer's outputs (a reload's own redraw comes before the theme is read) and gives X the
   theme's arrow for windows that set no cursor (`set_x11_default_cursor`, also when the window
-  manager starts). `get` picks the image for a buffer scale, `get_magnified`
+  manager starts), with XSETTINGS (`set_xsettings`: `Gtk/CursorThemeName`,
+  `Gtk/CursorThemeSize`, and `Xft/DPI` at 96, Xwayland's scale being 1). `get` picks the image for a buffer scale, `get_magnified`
   the smallest at least as large as a magnified cursor shows.
 - **Shake to find** (`shake_cursor.rs`, `[cursor]`): every pointer motion that moves Pila's
   pointer (`Pila::pointer_motion`, not a locked pointer nor a warp) goes to `ShakeDetector`,

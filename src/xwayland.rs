@@ -1367,8 +1367,9 @@ impl Pila {
     /// The cursor X shows over a window that sets none (most X11 apps set
     /// none for their main area): the theme's arrow, at its size, rather
     /// than X's own. Set when the window manager starts and whenever the
-    /// theme has loaded (`cursor_loaded`), a reload's too.
+    /// theme has loaded (`cursor_loaded`), a reload's too, with XSETTINGS.
     pub(crate) fn set_x11_default_cursor(&mut self) {
+        self.set_xsettings();
         let Some(wm) = self.xwayland.wm.as_mut() else {
             return;
         };
@@ -1397,6 +1398,31 @@ impl Pila {
         }
         if let Err(err) = wm.set_cursor(&rgba, (width, height).into(), (x, y).into()) {
             warn!(?err, "couldn't set X's default cursor");
+        }
+    }
+
+    /// What X11 apps that read XSETTINGS (GTK on X) take from the desktop:
+    /// the cursor theme and its size, Pila's, and the DPI they're drawn at
+    /// (96: Xwayland runs at scale 1, and Pila scales its windows). With
+    /// the default cursor (`set_x11_default_cursor`), so a reload's theme
+    /// too.
+    fn set_xsettings(&mut self) {
+        use smithay::xwayland::xwm::settings::Value;
+        let Some(wm) = self.xwayland.wm.as_mut() else {
+            return;
+        };
+        let size = i32::try_from(self.cursor_theme.size()).unwrap_or(24);
+        let settings = [
+            (
+                "Gtk/CursorThemeName".to_string(),
+                Value::String(self.cursor_theme.name().to_string()),
+            ),
+            ("Gtk/CursorThemeSize".to_string(), Value::Integer(size)),
+            // In 1/1024ths of a dot per inch.
+            ("Xft/DPI".to_string(), Value::Integer(96 * 1024)),
+        ];
+        if let Err(err) = wm.set_xsettings(settings.into_iter()) {
+            warn!(?err, "couldn't set XSETTINGS");
         }
     }
 

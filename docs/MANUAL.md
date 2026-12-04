@@ -492,8 +492,9 @@ Set `theme` and `size` under `[cursor]` to override `XCURSOR_THEME` and `XCURSOR
 `"default"` and `24`). Changes apply immediately on save and are exported as `XCURSOR_THEME` and
 `XCURSOR_SIZE` to newly launched apps (already-running X11 and legacy Wayland apps keep their old
 cursor until restarted, except over X11 windows that set no cursor of their own, which show the new
-one at once, while `cursor-shape` clients like GTK 4, Qt, `foot`, and `kitty` update
-automatically). Pila picks larger bitmap sizes from the cursor theme while magnifying so the
+one at once, and X11 apps that read XSETTINGS (GTK on X), which get the new theme and size there,
+while `cursor-shape` clients like GTK 4, Qt, `foot`, and `kitty` update automatically). XSETTINGS
+also tells X11 apps to draw at 96 DPI (`Xft/DPI`), the scale Xwayland runs at. Pila picks larger bitmap sizes from the cursor theme while magnifying so the
 pointer stays sharp. `[animations] speed` scales the grow/shrink animation (instant when animations
 are off).
 

@@ -588,6 +588,117 @@ fn x11_apps_see_the_primary_output() {
     wait_x11_primary(&mut pila, &x11, "A");
 }
 
+/// The XSETTINGS X serves (its manager's `_XSETTINGS_SETTINGS`), each
+/// setting's name and its value as text; empty while none.
+fn xsettings(x11: &X11) -> std::collections::HashMap<String, String> {
+    let mut settings = std::collections::HashMap::new();
+    let owner = x11
+        .conn
+        .get_selection_owner(x11.atom("_XSETTINGS_S0"))
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    if owner == x11rb::NONE {
+        return settings;
+    }
+    let atom = x11.atom("_XSETTINGS_SETTINGS");
+    let data = x11
+        .conn
+        .get_property(false, owner, atom, atom, 0, 16384)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .value;
+    if data.len() < 12 {
+        return settings;
+    }
+    let little = data[0] == 0;
+    let u16_at = |i: usize| {
+        let b = [data[i], data[i + 1]];
+        if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    let u32_at = |i: usize| {
+        let b = [data[i], data[i + 1], data[i + 2], data[i + 3]];
+        if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
+    };
+    let pad = |n: usize| n.div_ceil(4) * 4;
+    let count = u32_at(8);
+    let mut at = 12;
+    for _ in 0..count {
+        let kind = data[at];
+        let name_len = usize::from(u16_at(at + 2));
+        let name = String::from_utf8_lossy(&data[at + 4..at + 4 + name_len]).into_owned();
+        at += 4 + pad(name_len) + 4;
+        let value = match kind {
+            0 => {
+                at += 4;
+                (u32_at(at - 4) as i32).to_string()
+            }
+            1 => {
+                let len = u32_at(at) as usize;
+                let text = String::from_utf8_lossy(&data[at + 4..at + 4 + len]).into_owned();
+                at += 4 + pad(len);
+                text
+            }
+            _ => {
+                at += 8;
+                "color".into()
+            }
+        };
+        settings.insert(name, value);
+    }
+    settings
+}
+
+/// X11 apps (GTK on X) get the cursor theme, its size and the DPI they're
+/// drawn at through XSETTINGS, a new cursor theme or size once it's
+/// reloaded.
+#[test]
+fn x11_apps_get_the_cursor_and_dpi_through_xsettings() {
+    let mut pila = TestPila::start_with(Options {
+        config: "[cursor]\ntheme = \"Adwaita\"\nsize = 32\n".into(),
+        ..Default::default()
+    });
+    let Some(x11) = X11::connect(&mut pila) else {
+        return;
+    };
+    let wanted = |theme: &str, size: &str| {
+        std::collections::HashMap::from([
+            ("Gtk/CursorThemeName".to_string(), theme.to_string()),
+            ("Gtk/CursorThemeSize".to_string(), size.to_string()),
+            ("Xft/DPI".to_string(), (96 * 1024).to_string()),
+        ])
+    };
+    let started = Instant::now();
+    while xsettings(&x11) != wanted("Adwaita", "32") {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "XSETTINGS: {:?}",
+            xsettings(&x11)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    pila.write_config("[cursor]\ntheme = \"Breeze\"\nsize = 48\n");
+    let started = Instant::now();
+    while xsettings(&x11) != wanted("Breeze", "48") {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "XSETTINGS after a reload: {:?}",
+            xsettings(&x11)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn xwayland_starts_with_no_signals_blocked() {
     let mut pila = TestPila::start();
