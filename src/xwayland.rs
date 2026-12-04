@@ -508,6 +508,7 @@ impl Pila {
                             Ok(wm) => {
                                 info!(display = number, "Xwayland ready");
                                 state.xwayland.wm = Some(wm);
+                                state.set_x11_default_cursor();
                                 state.offer_selections_to_x11();
                                 state.arm_xwayland_idle_check();
                             }
@@ -1354,6 +1355,42 @@ impl Pila {
 }
 
 impl Pila {
+    /// The cursor X shows over a window that sets none (most X11 apps set
+    /// none for their main area): the theme's arrow, at its size, rather
+    /// than X's own. Set when the window manager starts and whenever the
+    /// theme has loaded (`cursor_loaded`), a reload's too.
+    pub(crate) fn set_x11_default_cursor(&mut self) {
+        let Some(wm) = self.xwayland.wm.as_mut() else {
+            return;
+        };
+        let cursor = self
+            .cursor_theme
+            .get(smithay::input::pointer::CursorIcon::Default, 1);
+        let image = &cursor.image;
+        let (Ok(width), Ok(height), Ok(x), Ok(y)) = (
+            u16::try_from(image.width),
+            u16::try_from(image.height),
+            u16::try_from(image.hotspot.0),
+            u16::try_from(image.hotspot.1),
+        ) else {
+            return;
+        };
+        // Argb8888 (B, G, R, A in memory) to the R, G, B, A X is given.
+        let rgba: Vec<u8> = image
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, a]| [r, g, b, a])
+            .collect();
+        if rgba.len() < usize::from(width) * usize::from(height) * 4 {
+            return;
+        }
+        if let Err(err) = wm.set_cursor(&rgba, (width, height).into(), (x, y).into()) {
+            warn!(?err, "couldn't set X's default cursor");
+        }
+    }
+
     /// An X11 app asking for its window to be always on top, or not.
     fn x11_on_top(&mut self, surface: &X11Surface, on: bool) {
         if let Some(window) = self.window_for_x11(surface) {

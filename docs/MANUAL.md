@@ -490,7 +490,8 @@ shows it again, as the app under it last set it. A hidden cursor isn't in screen
 Set `theme` and `size` under `[cursor]` to override `XCURSOR_THEME` and `XCURSOR_SIZE` (defaults:
 `"default"` and `24`). Changes apply immediately on save and are exported as `XCURSOR_THEME` and
 `XCURSOR_SIZE` to newly launched apps (already-running X11 and legacy Wayland apps keep their old
-cursor until restarted, while `cursor-shape` clients like GTK 4, Qt, `foot`, and `kitty` update
+cursor until restarted, except over X11 windows that set no cursor of their own, which show the new
+one at once, while `cursor-shape` clients like GTK 4, Qt, `foot`, and `kitty` update
 automatically). Pila picks larger bitmap sizes from the cursor theme while magnifying so the
 pointer stays sharp. `[animations] speed` scales the grow/shrink animation (instant when animations
 are off).

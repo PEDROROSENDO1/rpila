@@ -452,7 +452,9 @@ fn x11_state_requests_set_on_top_all_workspaces_and_urgency() {
     client.window("w").create();
     pila.wait_focus("w");
     x.net_wm_state(id, true, &["_NET_WM_STATE_DEMANDS_ATTENTION"]);
-    pila.wait("urgent", |s| window_in(s, "XApp").unwrap()["urgent"] == true);
+    pila.wait("urgent", |s| {
+        window_in(s, "XApp").unwrap()["urgent"] == true
+    });
     x.net_wm_state(id, false, &["_NET_WM_STATE_DEMANDS_ATTENTION"]);
     pila.wait("not urgent", |s| {
         window_in(s, "XApp").unwrap()["urgent"] == false
@@ -483,8 +485,43 @@ fn an_x11_app_activates_its_own_window_and_only_marks_another_urgent() {
     x.conn.flush().unwrap();
     pila.wait_focus("Other");
     x.root_message(second, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
-    pila.wait("urgent", |s| window_in(s, "Second").unwrap()["urgent"] == true);
+    pila.wait("urgent", |s| {
+        window_in(s, "Second").unwrap()["urgent"] == true
+    });
     assert_eq!(pila.state()["focused"], "Other");
+}
+
+/// Over an X11 window that sets no cursor, X shows Pila's arrow (the theme's;
+/// in the tests, which have none, the built-in one of 11x17), not its own.
+#[test]
+fn an_x11_window_without_a_cursor_shows_pilas_arrow() {
+    use x11rb::protocol::xfixes::ConnectionExt as _;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    let (wx, wy, ..) = rect(&pila.window("XApp")["geometry"]);
+    pila.move_to((wx + 100) as f64, (wy + 100) as f64);
+    pila.settle();
+    x.conn.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+    let started = Instant::now();
+    loop {
+        let image = x.conn.xfixes_get_cursor_image().unwrap().reply().unwrap();
+        if (image.width, image.height, image.xhot, image.yhot) == (11, 17, 0, 0) {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "X shows a cursor of {}x{} (hotspot {},{})",
+            image.width,
+            image.height,
+            image.xhot,
+            image.yhot
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

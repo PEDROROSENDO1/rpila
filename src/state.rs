@@ -448,9 +448,11 @@ impl Pila {
         )]
         loop_handle
             .insert_source(cursor_loaded_source, |_, _, state: &mut Pila| {
-                // The arrow drawn meanwhile becomes the theme's cursor.
+                // The arrow drawn meanwhile becomes the theme's cursor, X's
+                // default one too.
                 let at = state.pointer_location();
                 state.queue_redraw_pointer(at, at, crate::redraw::Content::Sure);
+                state.set_x11_default_cursor();
             })
             .expect("failed to insert the cursor theme's source");
         let globals = protocols::init_globals(&dh, &loop_handle, &primary_selection_state);
