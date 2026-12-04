@@ -1148,6 +1148,16 @@ impl XwmHandler for Pila {
         self.x11_on_all_workspaces(&surface, false);
     }
 
+    /// The app drew the size an interactive resize gave it (or took longer
+    /// than Smithay waits): see `configure_shown_synced`.
+    fn sync_request_acked(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_resize_drawn(&surface);
+    }
+
+    fn sync_request_timeout(&mut self, _xwm: XwmId, surface: X11Surface) {
+        self.x11_resize_drawn(&surface);
+    }
+
     fn demands_attention_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.window_for_x11(&surface) {
             self.set_urgent(&window, true);
@@ -1450,6 +1460,41 @@ impl Pila {
 /// rectangle with the shadow.
 pub fn configure_shown(x11: &X11Surface, shown: Rectangle<i32, Logical>) {
     let _ = x11.configure(shown + x11.frame_extents());
+}
+
+/// `configure_shown` for an interactive resize, in step with the app's
+/// drawing where it takes `_NET_WM_SYNC_REQUEST` (Steam, Electron, Java,
+/// Wine): one size in flight, a newer one held by Smithay until the app has
+/// drawn it, and X's commits held meanwhile, so no edge shows a size the app
+/// hasn't drawn. Whether X has it now (an app without sync, or the same
+/// size); else the window moves to it when the app has drawn it
+/// (`Pila::x11_resize_drawn`). Moving it meanwhile would tell X its place,
+/// a configure, which drops the sync.
+pub fn configure_shown_synced(x11: &X11Surface, shown: Rectangle<i32, Logical>) -> bool {
+    let rect = shown + x11.frame_extents();
+    let _ = x11.configure_with_sync(rect, None);
+    x11.last_configure() == rect
+}
+
+impl Pila {
+    /// An X11 app drew the size an interactive resize gave it, or took too
+    /// long: its window goes where that size was asked for, as X has it
+    /// (`configure_shown_synced`), so the edge opposite the one dragged
+    /// stays put.
+    fn x11_resize_drawn(&mut self, x11: &X11Surface) {
+        let Some(window) = self.window_for_x11(x11) else {
+            return;
+        };
+        let extents = x11.frame_extents();
+        let loc = x11.last_configure().loc + Point::from((extents.left, extents.top));
+        if self
+            .space
+            .element_location(&window)
+            .is_some_and(|at| at != loc)
+        {
+            self.move_window(&window, loc);
+        }
+    }
 }
 
 /// The pointer grab a client-initiated X11 move/resize starts from: the

@@ -46,6 +46,8 @@
   `primary = true` in an `[[output]]` section, else the leftmost monitor.
 - **Added:** XSETTINGS for X11 apps (GTK on X): the cursor theme and size, a new one as soon as
   it's saved, and 96 DPI.
+- **Changed:** resizing an X11 window that supports it (Steam, Electron, Java and Wine apps) goes
+  at the pace it draws, one size at a time, without edges showing a size it hasn't drawn yet.
 
 ## 0.11.2 (2026-12-03)
 

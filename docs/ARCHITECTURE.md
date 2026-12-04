@@ -681,7 +681,12 @@ Key flows and invariants:
   cursor), and reset it in `PointerGrab::unset`. A resize keeps one configure in flight for an
   xdg window: a motion while the app hasn't acked the last one only sets the pending size, and
   its ack sends it (`XdgShellHandler::ack_configure` → `Pila::resize_acked`); the configure that
-  ends the resize goes regardless. Client-requested move/resize goes through
+  ends the resize goes regardless. An X11 window that takes `_NET_WM_SYNC_REQUEST` gets the same
+  (`xwayland::configure_shown_synced`, Smithay's `configure_with_sync`: the newer size buffered,
+  X's commits held until the app has drawn), and moves only once it has drawn
+  (`sync_request_acked` or its timeout → `x11_resize_drawn`, from X's last configure): moving it
+  before would tell X its place, a plain configure, which drops the sync. One without it is
+  configured and moved at each motion. Client-requested move/resize goes through
   `check_grab` (`handlers/xdg_shell.rs`), which requires a live implicit grab on that
   client's surface, and not a drag's (`Pila::dnd_serial`: GTK asks to move with the press its
   drag started from, GTK issue 7113). A move an xdg client asks for keeps its pointer focus until

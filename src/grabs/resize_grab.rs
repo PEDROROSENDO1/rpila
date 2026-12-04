@@ -154,9 +154,13 @@ impl ResizeSurfaceGrab {
             if self.edges.intersects(ResizeEdge::TOP) {
                 loc.y += self.initial_rect.size.h - self.last_window_size.h;
             }
-            crate::xwayland::configure_shown(x11, Rectangle::new(loc, self.last_window_size));
-            data.map_window(self.window.clone(), loc, true);
-            data.keep_transients_above(&self.window);
+            // Placed now if X has the size already, else once the app has
+            // drawn it (`configure_shown_synced`).
+            let rect = Rectangle::new(loc, self.last_window_size);
+            if crate::xwayland::configure_shown_synced(x11, rect) {
+                data.map_window(self.window.clone(), loc, true);
+                data.keep_transients_above(&self.window);
+            }
         }
     }
 }

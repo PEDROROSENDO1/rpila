@@ -2064,6 +2064,152 @@ fn mod_right_drag_resizes_an_x11_window_from_its_corner() {
     pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
 }
 
+/// The sizes of the ConfigureNotify events `window` got.
+fn configured_sizes(x: &X11, window: u32) -> Vec<(u16, u16)> {
+    x.pump();
+    let mut sizes = Vec::new();
+    for event in x.events.borrow().iter() {
+        if let Event::ConfigureNotify(c) = event {
+            if c.window == window && sizes.last() != Some(&(c.width, c.height)) {
+                sizes.push((c.width, c.height));
+            }
+        }
+    }
+    sizes
+}
+
+/// The value of the last `_NET_WM_SYNC_REQUEST` `window` got, once it has.
+fn wait_sync_request(x: &X11, window: u32, after: i64) -> i64 {
+    let kind = x.atom("_NET_WM_SYNC_REQUEST");
+    let last = || {
+        x.pump();
+        x.events
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::ClientMessage(m) if m.window == window => {
+                    let data = m.data.as_data32();
+                    (data[0] == kind)
+                        .then(|| (i64::from(data[3] as i32) << 32) | i64::from(data[2]))
+                }
+                _ => None,
+            })
+    };
+    let started = Instant::now();
+    loop {
+        if let Some(value) = last().filter(|v| *v > after) {
+            return value;
+        }
+        assert!(started.elapsed() < TIMEOUT, "no _NET_WM_SYNC_REQUEST");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An X11 app that takes `_NET_WM_SYNC_REQUEST` (Steam, Electron, Java,
+/// Wine) is resized one size at a time: however fast the pointer moves, the
+/// next size waits until the app has drawn the last; and the window moves
+/// with the size it has drawn, its bottom right corner staying put.
+#[test]
+fn an_x11_window_is_resized_in_step_with_its_drawing() {
+    use x11rb::protocol::sync::{ConnectionExt as _, Int64};
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.unmapped_window("Synced", (300, 200), 0xff0000, false);
+    x.conn.sync_initialize(3, 1).unwrap().reply().unwrap();
+    let counter = x.conn.generate_id().unwrap();
+    x.conn
+        .sync_create_counter(counter, Int64 { hi: 0, lo: 0 })
+        .unwrap();
+    let property = x.atom("_NET_WM_SYNC_REQUEST_COUNTER");
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            id,
+            property,
+            AtomEnum::CARDINAL,
+            &[counter],
+        )
+        .unwrap();
+    let protocols = [x.atom("WM_DELETE_WINDOW"), x.atom("_NET_WM_SYNC_REQUEST")];
+    let wm_protocols = x.atom("WM_PROTOCOLS");
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            id,
+            wm_protocols,
+            AtomEnum::ATOM,
+            &protocols,
+        )
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Synced");
+    let (gx, gy, gw, gh) = rect(&pila.window("Synced")["geometry"]);
+    x.pump();
+    x.events.borrow_mut().clear();
+
+    // From the top-left quarter: the top left corner follows the pointer.
+    pila.move_to((gx + 30) as f64, (gy + 30) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    for _ in 0..3 {
+        pila.move_by(-10.0, -10.0);
+        pila.settle();
+    }
+    let first = wait_sync_request(&x, id, 0);
+    // A round trip: what X sent before it is in.
+    x.conn.sync_query_counter(counter).unwrap().reply().unwrap();
+    // One size sent, the window where it was until the app has drawn it.
+    pila.stays(
+        "nothing more until the app draws",
+        Duration::from_millis(300),
+        |s| x11_window(s, "Synced").is_some_and(|w| rect(&w["geometry"]) == (gx, gy, gw, gh)),
+    );
+    assert_eq!(
+        configured_sizes(&x, id).len(),
+        1,
+        "{:?}",
+        configured_sizes(&x, id)
+    );
+    // Drawn: the next size the pointer asked for, the last, goes then.
+    let mut value = first;
+    let started = Instant::now();
+    loop {
+        x.conn
+            .sync_set_counter(
+                counter,
+                Int64 {
+                    hi: (value >> 32) as i32,
+                    lo: value as u32,
+                },
+            )
+            .unwrap();
+        x.conn.flush().unwrap();
+        let state = pila.state();
+        if x11_window(&state, "Synced")
+            .is_some_and(|w| rect(&w["geometry"]) == (gx - 30, gy - 30, gw + 30, gh + 30))
+        {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "{state}");
+        value = wait_sync_request(&x, id, value - 1);
+    }
+    let sizes = configured_sizes(&x, id);
+    assert_eq!(
+        sizes.last(),
+        Some(&((gw + 30) as u16, (gh + 30) as u16)),
+        "{sizes:?}"
+    );
+    assert!(sizes.len() <= 3, "a size at a time: {sizes:?}");
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
+}
+
 /// An X11 window's own opacity (`_NET_WM_WINDOW_OPACITY`, as compositing
 /// apps and `xprop`/`picom-trans` set it) over the background, with the
 /// window rule `config` (none, or rounded corners).
