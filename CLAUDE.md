@@ -80,8 +80,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
 - Fixing a bug: first write a test that reproduces it and see it fail, then fix it; the test
   stays in the suite to verify the fix and keep the bug from coming back. If a bug can't be
   tested automatically (bare metal, looks), say so and why.
-- Run nested: `cargo run` opens a window on the host desktop and blocks. Don't leave it
-  running in the foreground; use `timeout 10 cargo run` for smoke tests or ask the user.
+- Run nested: `cargo run` opens a window on the host desktop and blocks (see above).
   `cargo run -- -c '<cmd>'` runs `<cmd>` at startup instead of `autostart` (default: the
   `autostart` list in `config.example.toml`; no terminal starts by itself).
 - Config: `config.example.toml` (written to `~/.config/pila/config.toml` if missing, or
@@ -188,7 +187,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     - the once-a-second wakes for hidden surfaces (`schedule_hidden_frames`,
       `commit_pacing.rs`);
     - the wake for a timestamp a client asked for;
-    - the frame callbacks a captured hidden window gets at its capture client's rate;
+    - the frame callbacks a captured hidden window gets at its capture client's rate, and a
+      portal share's frame held back, sent when due (`Pila::retry_cast`);
     - on bare metal, the wait of an output that just redrew with nothing new, until half a
       period before its next vblank (`udev/draw.rs::idle_wait`). A client committing no new
       picture (no buffer, or one without damage) in a loop of frame callbacks or fifo

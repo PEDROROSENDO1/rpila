@@ -6,7 +6,7 @@
 //! (`link-factory`), as WirePlumber would.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -69,19 +69,26 @@ impl Daemon {
     /// Link a consumer to `node` and hand its frames to the returned
     /// receiver, until it's dropped.
     pub fn consume(&self, node: u32) -> Consumer {
-        self.consume_as(node, false)
+        self.consume_as(node, false, None)
     }
 
     /// `consume`, taking dma-bufs: linear ones, which it can map to read.
     pub fn consume_dmabufs(&self, node: u32) -> Consumer {
-        self.consume_as(node, true)
+        self.consume_as(node, true, None)
     }
 
-    fn consume_as(&self, node: u32, dmabufs: bool) -> Consumer {
+    /// `consume`, at most `fps` frames a second (`VideoMaxFramerate`), as
+    /// OBS or a browser at 30 fps asks.
+    pub fn consume_at_most(&self, node: u32, fps: u32) -> Consumer {
+        self.consume_as(node, false, Some(fps))
+    }
+
+    fn consume_as(&self, node: u32, dmabufs: bool, max_fps: Option<u32>) -> Consumer {
         let socket = self.socket();
         let (frames, receiver) = mpsc::channel();
-        let (stop_sender, stop) = pw::channel::channel::<()>();
-        let thread = std::thread::spawn(move || consume(&socket, node, frames, stop, dmabufs));
+        let (stop_sender, stop) = pw::channel::channel::<Control>();
+        let thread =
+            std::thread::spawn(move || consume(&socket, node, frames, stop, dmabufs, max_fps));
         Consumer {
             frames: receiver,
             stop: Some(stop_sender),
@@ -144,7 +151,7 @@ impl Frame {
 
 pub struct Consumer {
     frames: mpsc::Receiver<Frame>,
-    stop: Option<pw::channel::Sender<()>>,
+    stop: Option<pw::channel::Sender<Control>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -170,6 +177,21 @@ impl Consumer {
         }
     }
 
+    /// Keep the buffers Pila sends from now on, giving none back (an app
+    /// that fell behind), until `release`.
+    pub fn hold(&self) {
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(Control::Hold);
+        }
+    }
+
+    /// Take the buffers held (`hold`) and give them back.
+    pub fn release(&self) {
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(Control::Release);
+        }
+    }
+
     /// Frames that came and weren't taken yet.
     pub fn pending(&self) -> Vec<Frame> {
         self.frames.try_iter().collect()
@@ -179,7 +201,7 @@ impl Consumer {
 impl Drop for Consumer {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+            let _ = stop.send(Control::Stop);
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -187,12 +209,20 @@ impl Drop for Consumer {
     }
 }
 
+/// What the test tells a consumer's thread.
+enum Control {
+    Hold,
+    Release,
+    Stop,
+}
+
 fn consume(
     socket: &str,
     node: u32,
     frames: mpsc::Sender<Frame>,
-    stop: pw::channel::Receiver<()>,
+    stop: pw::channel::Receiver<Control>,
     dmabufs: bool,
+    max_fps: Option<u32>,
 ) {
     pw::init();
     let main_loop = pw::main_loop::MainLoopRc::new(None).unwrap();
@@ -200,8 +230,6 @@ fn consume(
     let core = context
         .connect_rc(Some(properties! { *pw::keys::REMOTE_NAME => socket }))
         .expect("connect to the test's pipewire");
-    let quit = main_loop.clone();
-    let _stop = stop.attach(main_loop.loop_(), move |()| quit.quit());
 
     let stream = pw::stream::StreamRc::new(
         core.clone(),
@@ -246,6 +274,10 @@ fn consume(
         })
         .register();
     let parsed = format.clone();
+    let held = Rc::new(Cell::new(false));
+    let process_held = held.clone();
+    let process_format = format.clone();
+    let process_frames = frames.clone();
     let _listener = stream
         .add_local_listener_with_user_data(())
         .state_changed(move |stream, _, _, new| {
@@ -280,22 +312,22 @@ fn consume(
             let _ = stream.update_params(&mut pods);
         })
         .process(move |stream, _| {
-            // SAFETY: the stream is alive; the buffer is ours until queued.
-            let buffer = unsafe { stream.dequeue_raw_buffer() };
-            if buffer.is_null() {
-                return;
-            }
-            let info = *format.borrow();
-            // SAFETY: a dequeued buffer of a stream mapped with MAP_BUFFERS.
-            let frame = unsafe { read_buffer(buffer, info.size().width, info.size().height) };
-            // SAFETY: dequeued from this stream.
-            unsafe { stream.queue_raw_buffer(buffer) };
-            if let Some(frame) = frame {
-                let _ = frames.send(frame);
+            if !process_held.get() {
+                take_buffers(stream, &process_format, &process_frames);
             }
         })
         .register()
         .unwrap();
+    let quit = main_loop.clone();
+    let control_stream = stream.clone();
+    let _stop = stop.attach(main_loop.loop_(), move |control| match control {
+        Control::Hold => held.set(true),
+        Control::Release => {
+            held.set(false);
+            take_buffers(&control_stream, &format, &frames);
+        }
+        Control::Stop => quit.quit(),
+    });
 
     // Any raw video: what the node offers is fixed. Taking dma-bufs: linear
     // ones, for the app to pick from (as libwebrtc offers its modifiers).
@@ -313,6 +345,20 @@ fn consume(
             spa::param::format::MediaSubtype::Raw
         ),
     );
+    if let Some(fps) = max_fps {
+        object.properties.push(spa::pod::Property {
+            key: spa::param::format::FormatProperties::VideoMaxFramerate.as_raw(),
+            flags: spa::pod::PropertyFlags::empty(),
+            value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Fraction(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: spa::utils::Fraction { num: fps, denom: 1 },
+                    min: spa::utils::Fraction { num: 1, denom: 1 },
+                    max: spa::utils::Fraction { num: fps, denom: 1 },
+                },
+            ))),
+        });
+    }
     if dmabufs {
         const LINEAR: i64 = 0;
         object.properties.push(spa::pod::Property {
@@ -351,6 +397,30 @@ fn consume(
         )
         .unwrap();
     main_loop.run();
+}
+
+/// Read every buffer `stream` has for the consumer, sent on as `frames`,
+/// and give it back.
+fn take_buffers(
+    stream: &pw::stream::Stream,
+    format: &RefCell<spa::param::video::VideoInfoRaw>,
+    frames: &mpsc::Sender<Frame>,
+) {
+    loop {
+        // SAFETY: the stream is alive; the buffer is ours until queued.
+        let buffer = unsafe { stream.dequeue_raw_buffer() };
+        if buffer.is_null() {
+            return;
+        }
+        let info = *format.borrow();
+        // SAFETY: a dequeued buffer of a stream mapped with MAP_BUFFERS.
+        let frame = unsafe { read_buffer(buffer, info.size().width, info.size().height) };
+        // SAFETY: dequeued from this stream.
+        unsafe { stream.queue_raw_buffer(buffer) };
+        if let Some(frame) = frame {
+            let _ = frames.send(frame);
+        }
+    }
 }
 
 /// Links the shared node's output port to the consumer's input port, as a

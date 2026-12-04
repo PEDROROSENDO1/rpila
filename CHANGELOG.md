@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed:** a screen share sends no more frames than the app asks for (OBS or a browser at 30 fps
+  on a 144 Hz monitor got one per refresh, each read back for nothing), and a shared window that's
+  minimized draws at the refresh rate instead of as fast as it can. A change made while the app
+  was behind (holding every frame) is sent once it catches up, instead of only with the next
+  change.
 - **Fixed:** a window whose minimum size grew while it was maximized comes back at least that
   big, inside the screen, instead of at its old size spilling past the edge.
 - **Fixed:** a window mostly on a monitor that's unplugged, with a sliver of it on another, is

@@ -42,7 +42,10 @@ use pipewire::{
 use smithay::{
     backend::{allocator::Fourcc, renderer::damage::OutputDamageTracker},
     reexports::calloop::{
-        channel::Event, generic::Generic, Interest, Mode, PostAction, RegistrationToken,
+        channel::Event,
+        generic::Generic,
+        timer::{TimeoutAction, Timer},
+        Interest, Mode, PostAction, RegistrationToken,
     },
     utils::{Physical, Rectangle, Scale, Size, Transform},
 };
@@ -231,6 +234,14 @@ struct Cast {
     ended: bool,
     /// The sequence number of the next buffer sent (`write_header`).
     seq: u64,
+    /// When the last buffer went out, which the consumer's max framerate
+    /// counts from (`Buffers::min_interval`).
+    sent_at: Option<Instant>,
+    /// A frame held back (too soon for the consumer's rate, or no buffer
+    /// free) is tried again by a timer: armed (`Pila::retry_cast`).
+    retry_armed: Rc<Cell<bool>>,
+    /// Tries in a row that found no buffer free.
+    busy_tries: u32,
 }
 
 /// A cast's `Start`, waiting for its stream to have a node.
@@ -480,6 +491,9 @@ impl Pila {
             buffers: Rc::new(Cell::new(0)),
             ended: false,
             seq: 0,
+            sent_at: None,
+            retry_armed: Rc::new(Cell::new(false)),
+            busy_tries: 0,
         });
         self.capture_indicator_changed();
         // Callbacks may have run while connecting.
@@ -728,6 +742,26 @@ impl Pila {
         self.end_casts();
     }
 
+    /// A frame of `cast` held back: tried again at `at` (`capture_due`),
+    /// by one timer at a time. It wakes the captures alone, not an output.
+    fn retry_cast(&mut self, cast: &Cast, at: Instant) {
+        if cast.retry_armed.replace(true) {
+            return;
+        }
+        let armed = cast.retry_armed.clone();
+        let inserted =
+            self.loop_handle
+                .insert_source(Timer::from_deadline(at), move |_, _, state| {
+                    armed.set(false);
+                    state.capture_due = true;
+                    TimeoutAction::Drop
+                });
+        if let Err(err) = inserted {
+            cast.retry_armed.set(false);
+            warn!(%err, "portal: can't time the next frame");
+        }
+    }
+
     /// What `cast` shares changed size (a mode, a turn, a window resized):
     /// the stream's format is offered again at it, and frames wait for
     /// buffers of that size.
@@ -777,6 +811,22 @@ impl Pila {
         {
             // Still negotiating the new size.
             return;
+        }
+        // Sooner than the consumer takes frames, or than the refresh (a
+        // hidden window's commits come at any time, and each frame sent
+        // brings it frame callbacks): what changes until then goes in the
+        // next one, sent when it's due even if nothing else changes. The
+        // damage since the last frame sent stays to be found.
+        let min_interval = {
+            let memory = cast.memory.borrow();
+            let period = Duration::from_secs(1) / memory.offered.1.max(1);
+            memory.min_interval.unwrap_or(period)
+        };
+        if let Some(sent_at) = cast.sent_at {
+            let due = sent_at + min_interval;
+            if Instant::now() + RATE_SLACK < due {
+                return self.retry_cast(cast, due);
+            }
         }
         // What's shared: the output at its place, or the window, its
         // geometry's top-left the buffer's (`capture::Target`, as screen
@@ -901,8 +951,17 @@ impl Pila {
             if changed {
                 cast.tracker = None;
             }
-            return;
+            // Tried again a refresh later, then two, four, ... up to 16 (a
+            // consumer stuck for good costs a few tries a second): it may
+            // have given one back by then, and nothing else may change to
+            // send it.
+            let period = Duration::from_secs(1) / cast.memory.borrow().offered.1.max(1);
+            let wait = period * (1 << cast.busy_tries.min(4));
+            cast.busy_tries += 1;
+            return self.retry_cast(cast, Instant::now() + wait);
         }
+        cast.busy_tries = 0;
+        cast.sent_at = Some(Instant::now());
         let pts = Duration::from(self.clock.now()).as_nanos() as i64;
         // SAFETY: dequeued, so ours to write until queued.
         unsafe { write_header(buffer, pts, cast.seq) };
@@ -1406,6 +1465,7 @@ fn new_stream(
                 let mut memory = format_memory.borrow_mut();
                 memory.kind = Some(kind);
                 memory.size = (width, height);
+                memory.min_interval = min_interval(info.max_framerate(), memory.offered.1);
             }
             debug!(?kind, "portal: stream buffers negotiated");
             format_events
@@ -1480,6 +1540,27 @@ fn modifiers_offered(pipewire: &PipeWire) -> Vec<u64> {
 }
 
 /// A stream's refresh, as its max framerate: the output mode's, rounded.
+/// How much sooner than its consumer's max framerate allows a frame still
+/// goes: frames come at the output's refresh, give or take, and one a bit
+/// early held back would wait a whole refresh more.
+const RATE_SLACK: Duration = Duration::from_millis(2);
+
+/// The least time between frames for a consumer whose max framerate is
+/// `max`, of a stream offered at `offered` fps: `None` if it takes them all
+/// (or said nothing: 0/1).
+fn min_interval(max: Fraction, offered: u32) -> Option<Duration> {
+    if max.num == 0 || max.denom == 0 {
+        return None;
+    }
+    // max.num / max.denom < offered
+    if u64::from(max.num) >= u64::from(offered) * u64::from(max.denom) {
+        return None;
+    }
+    Some(Duration::from_secs_f64(
+        f64::from(max.denom) / f64::from(max.num),
+    ))
+}
+
 fn fps_of(mode: smithay::output::Mode) -> u32 {
     ((mode.refresh + 500) / 1000).max(1) as u32
 }
@@ -1647,6 +1728,24 @@ fn buffers_param(width: u32, height: u32, kind: Kind) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::screencast_buffers::{format_modifiers, Negotiated};
+
+    /// A consumer asking for fewer frames than offered gets them that far
+    /// apart; one asking for as many or more, or saying nothing, all.
+    #[test]
+    fn a_slower_consumer_sets_the_time_between_frames() {
+        let fps = |num, denom| Fraction { num, denom };
+        assert_eq!(
+            min_interval(fps(30, 1), 144),
+            Some(Duration::from_secs(1) / 30)
+        );
+        assert_eq!(
+            min_interval(fps(30000, 1001), 60),
+            Some(Duration::from_secs_f64(1001.0 / 30000.0))
+        );
+        assert_eq!(min_interval(fps(60, 1), 60), None);
+        assert_eq!(min_interval(fps(144, 1), 60), None);
+        assert_eq!(min_interval(fps(0, 1), 60), None);
+    }
 
     #[test]
     fn the_params_serialize() {

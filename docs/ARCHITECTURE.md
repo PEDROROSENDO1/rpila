@@ -1375,7 +1375,14 @@ Key flows and invariants:
     `process_screencasts` in `after_frames` renders damaged frames directly into dmabufs
     (`capture::render_into_dmabuf`) or offscreen read-backs (`Captures::read_back`, finished in
     `Pila::when_copied`), waking hidden window surfaces via `Pila::send_capture_frames` and pausing
-    window shares while locked. Cursor modes (`AvailableCursorModes`) support hidden, embedded, or
+    window shares while locked. A cast sends at most one frame per refresh period of what it was
+    offered at, or per the consumer's `VideoMaxFramerate` when that's lower
+    (`Buffers::min_interval`, read in `param_changed`; `RATE_SLACK` early still goes): a hidden
+    window's commits would otherwise bring it frame callbacks as fast as it draws. A frame held
+    back, too soon or with no buffer free (the consumer holds them all), is tried again by a
+    one-shot timer that sets `capture_due` (`Pila::retry_cast`, one armed per cast; with no
+    buffer free a refresh later, doubling to 16), so the last change goes even if nothing else
+    changes; the damage tracker keeps the changes since the frame sent. Cursor modes (`AvailableCursorModes`) support hidden, embedded, or
     `SPA_META_Cursor` metadata (`cursor::NamedCursor::image`; pointer-only updates send empty
     `chunk.size = 0` corrupted buffers so consumers keep the last frame). Every buffer writes
     `SPA_META_Header` (`write_header`, `pts` on `CLOCK_MONOTONIC`) so GStreamer (`pipewiresrc` /

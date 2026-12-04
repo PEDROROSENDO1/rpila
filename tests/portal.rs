@@ -9,9 +9,11 @@ use common::client::Ev;
 use common::pipewire::{Daemon, Portal, Started};
 use common::*;
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 const BLUE: [u8; 4] = [255, 30, 60, 200];
 const GREEN: [u8; 4] = [255, 40, 200, 60];
+const RED: [u8; 4] = [255, 220, 40, 40];
 
 /// Pila on a bus and a PipeWire daemon of the test's own, with `outputs`;
 /// apps find their desktop entries in the test's own data directory (one,
@@ -150,6 +152,70 @@ fn a_shared_output_streams_what_it_shows_and_its_changes() {
     let expected = pila.pixel(x as f64, y as f64);
     assert_ne!(frame.rgba(x, y), expected, "the window changed color");
     consumer.wait_frame("with the window's new color", |f| f.rgba(x, y) == expected);
+}
+
+/// A consumer asking for at most 10 frames a second gets about that many
+/// from a screen changing at every refresh (not one per refresh, each read
+/// back for nothing), and the last change still comes once the screen
+/// stops changing.
+#[test]
+fn a_share_sends_at_most_the_framerate_its_consumer_asks_for() {
+    let (mut pila, bus, pipewire) = start();
+    let client = pila.client();
+    let window = client.window("shared").size(200, 150).color(BLUE).create();
+    let (x, y) = window_center(&mut pila, "shared");
+    let mut portal = Portal::connect(&bus.address);
+    let node = share(&mut pila, &mut portal, "s1");
+    let consumer = pipewire.consume_at_most(node, 10);
+    consumer.wait_frame("the first one", |f| f.width == 640);
+    consumer.pending();
+    let started = Instant::now();
+    let mut green = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        green = !green;
+        client.with_window(window, |w| w.color = if green { GREEN } else { BLUE });
+        client.draw(window, None);
+        client.roundtrip();
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let sent = consumer.pending().len();
+    assert!(
+        (5..=13).contains(&sent),
+        "{sent} frames in a second, 10 asked for"
+    );
+    // The last change, after the screen stopped changing.
+    client.with_window(window, |w| w.color = RED);
+    client.draw(window, None);
+    pila.settle();
+    let expected = pila.pixel(x as f64, y as f64);
+    consumer.wait_frame("with the last change", |f| f.rgba(x, y) == expected);
+}
+
+/// A consumer that fell behind holds every buffer: the changes meanwhile
+/// can't go, and the last one goes once it gives them back, though the
+/// screen changes no more.
+#[test]
+fn a_change_made_while_the_consumer_held_every_buffer_goes_when_it_gives_one_back() {
+    let (mut pila, bus, pipewire) = start();
+    let client = pila.client();
+    let window = client.window("shared").size(200, 150).color(BLUE).create();
+    let (x, y) = window_center(&mut pila, "shared");
+    let mut portal = Portal::connect(&bus.address);
+    let node = share(&mut pila, &mut portal, "s1");
+    let consumer = pipewire.consume(node);
+    consumer.wait_frame("the first one", |f| f.width == 640);
+    consumer.hold();
+    // More changes than the stream has buffers.
+    for color in [GREEN, BLUE, GREEN, BLUE, GREEN, RED] {
+        client.with_window(window, |w| w.color = color);
+        client.draw(window, None);
+        client.roundtrip();
+        pila.settle();
+    }
+    let expected = pila.pixel(x as f64, y as f64);
+    consumer.pending();
+    consumer.release();
+    consumer.wait_frame("with the last change", |f| f.rgba(x, y) == expected);
 }
 
 /// Now on `CLOCK_MONOTONIC`, in nanoseconds.
@@ -1177,6 +1243,48 @@ fn a_shared_window_follows_it_until_it_closes() {
     // Closed: the share is over.
     client.destroy(window);
     pila.wait("the share over", |s| s["screencast"]["casts"] == 0);
+}
+
+/// A shared window minimized, drawing on frame callbacks as a game does,
+/// gets them at the refresh's rate: not as fast as it can draw (each of its
+/// frames read back for the share).
+#[test]
+fn a_shared_hidden_window_draws_at_the_refresh_rate() {
+    let (mut pila, bus, pipewire) = start_with("HEADLESS-1:1280x720");
+    let client = pila.client();
+    let window = client.window("shared").size(300, 200).color(GREEN).create();
+    pila.wait_focus("shared");
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let started = portal.request_sources("w5", "org.example.Browser", 1, 2);
+    wait_picker(&mut pila);
+    pila.key("Return");
+    let (response, nodes) = started.answer();
+    assert_eq!(response, 0, "Start");
+    let consumer = pipewire.consume(nodes[0]);
+    consumer.wait_frame("of the window", |f| f.rgba(150, 100) == rgba(GREEN));
+    client.request(window, |t| t.set_minimized());
+    pila.wait("minimized", |s| {
+        window_in(s, "shared").unwrap()["minimized"] == true
+    });
+
+    let surface = client.surface(window);
+    let started = Instant::now();
+    let mut drawn = 0;
+    while started.elapsed() < Duration::from_secs(1) {
+        let callback = format!("callback{drawn}");
+        let _callback = surface.frame(&client.qh, callback.clone());
+        client.with_window(window, |w| {
+            w.color = if drawn % 2 == 0 { BLUE } else { GREEN }
+        });
+        client.draw(window, None);
+        client.wait_logged(&callback, "Done");
+        drawn += 1;
+    }
+    assert!(
+        (20..=66).contains(&drawn),
+        "{drawn} frames drawn in a second, at 60 Hz"
+    );
 }
 
 /// In a window's stream the pointer's place is in the window's pixels, and

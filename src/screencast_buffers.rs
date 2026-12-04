@@ -187,6 +187,10 @@ pub struct Buffers {
     /// What the stream offers now: its frames' size and rate (the output's
     /// mode), which a modifier is fixed for.
     pub offered: ((i32, i32), u32),
+    /// The least time between two frames: the consumer's
+    /// `VideoMaxFramerate`, if below the rate offered; `None`: the refresh
+    /// period (`offered`'s rate).
+    pub min_interval: Option<std::time::Duration>,
     memory: HashMap<usize, Memory>,
 }
 
