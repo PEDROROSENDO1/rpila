@@ -314,6 +314,10 @@ pub struct InputState {
     /// Pointer buttons whose press only woke the monitors: their release
     /// isn't forwarded either.
     pub suppressed_buttons: HashSet<u32>,
+    /// A right press that closed the window menu, waiting to be replayed
+    /// (`window_menu.rs`): whether its release came meanwhile (a quick
+    /// click, both in one batch of events), to follow it then.
+    pub menu_press_replay: Option<bool>,
     /// The title bar button held down (`grabs::TitleButtonGrab`): it's lit
     /// only while the pointer is on it, and no other one is meanwhile.
     pub held_title_button: Option<(Window, crate::decoration::TitleBarPart)>,

@@ -67,6 +67,8 @@
 - **Fixed:** Pila starts when the login environment sets an `XKB_DEFAULT_*` variable to a layout,
   variant or rules file that doesn't exist (it fell back to a keymap built from the same values and
   crashed); it uses the US layout and says so.
+- **Fixed:** a quick right click away from the window menu, which closes it and reaches the app
+  under the pointer, no longer leaves the button held for that app (and the pointer stuck on it).
 - **Added:** `close-button-position` in `[overview]` puts the overview's close button on a
   window's `top-left` corner, or above the middle of its top edge (`top-center`, clear of the
   title), instead of its `top-right` corner.

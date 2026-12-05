@@ -1044,6 +1044,14 @@ impl Pila {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // The release of the press that closed the window menu, before that
+        // press is replayed: it follows it.
+        if button_state == ButtonState::Released && button == BTN_RIGHT {
+            if let Some(released) = &mut self.input.menu_press_replay {
+                *released = true;
+                return;
+            }
+        }
         // The release of a press the overview took on a window picks or
         // drops it, and goes nowhere else.
         if button_state == ButtonState::Released

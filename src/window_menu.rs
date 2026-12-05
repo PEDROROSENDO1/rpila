@@ -482,14 +482,25 @@ impl PointerGrab<Pila> for WindowMenuGrab {
             }
             // Elsewhere: closed. A right press still counts (another title
             // bar's menu, an app's own): replayed once the grab is gone and
-            // the pointer's focus is what's under it.
+            // the pointer's focus is what's under it, with its release if
+            // that came meanwhile (`InputState::menu_press_replay`), or the
+            // press would stay held, the pointer in its grab.
             ButtonState::Pressed if !inside => {
                 handle.unset_grab(self, data, event.serial, event.time, true);
                 if event.button == crate::input::BTN_RIGHT {
+                    data.input.menu_press_replay = Some(false);
                     data.loop_handle.insert_idle(|state| {
+                        let released = state.input.menu_press_replay.take() == Some(true);
                         state.refresh_pointer_focus();
                         let time = smithay::backend::input::InputTime::now();
                         state.pointer_button(crate::input::BTN_RIGHT, ButtonState::Pressed, time);
+                        if released {
+                            state.pointer_button(
+                                crate::input::BTN_RIGHT,
+                                ButtonState::Released,
+                                time,
+                            );
+                        }
                     });
                     data.wake.ping();
                 }

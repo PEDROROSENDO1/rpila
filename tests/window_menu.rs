@@ -251,23 +251,29 @@ fn a_right_click_elsewhere_closes_the_window_menu_and_counts() {
     pila.move_to(ax as f64 + 10.0, ay as f64 - 14.0);
     pila.click("right");
     pila.wait("a's menu", |s| menu(s)["window"] == "a");
-    // Inside a, away from the menu: the app gets the press.
+    // Inside a, away from the menu: the app gets the press, and its
+    // release, which came with it (a quick click): the press isn't left
+    // held, the pointer in its grab.
     client.clear_events();
     pila.move_to(ax as f64 + 350.0, ay as f64 + 250.0);
     pila.click("right");
     pila.wait("closed", |s| menu(s).is_null());
-    client.wait("the app's right press", |s| {
-        s.events.iter().any(|e| {
-            matches!(
-                e,
+    client.wait("the app's right press, then its release", |s| {
+        let buttons: Vec<bool> = s
+            .events
+            .iter()
+            .filter_map(|e| match e {
                 Ev::Button {
                     button: 0x111,
-                    pressed: true,
+                    pressed,
                     ..
-                }
-            )
-        })
+                } => Some(*pressed),
+                _ => None,
+            })
+            .collect();
+        buttons == [true, false]
     });
+    pila.wait("no grab left", |s| s["pointer"]["grabbed"] == false);
 }
 
 /// GTK asks for the menu when it handles the press, often after the release
