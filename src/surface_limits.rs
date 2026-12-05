@@ -15,8 +15,8 @@ use smithay::{
     utils::{Logical, Point, Size},
     wayland::{
         compositor::{
-            with_surface_tree_downward, BufferAssignment, SubsurfaceCachedState, SurfaceAttributes,
-            SurfaceData, TraversalAction, SUBSURFACE_ROLE,
+            get_parent, with_surface_tree_downward, BufferAssignment, SubsurfaceCachedState,
+            SurfaceAttributes, SurfaceData, TraversalAction, SUBSURFACE_ROLE,
         },
         shell::{
             wlr_layer::{ExclusiveZone, LayerSurfaceCachedState, LAYER_SURFACE_ROLE},
@@ -30,6 +30,46 @@ use tracing::warn;
 /// The largest size, and the farthest position from the root of its surface
 /// tree, a client may give a surface, in logical px (buffers: in pixels).
 pub const MAX_EXTENT: i32 = 32768;
+
+/// The most levels of subsurfaces under a root surface, and the most
+/// subsurfaces in its tree: far more than any app uses (a few, a few dozen
+/// in a browser). Applying a commit down a chain takes time that grows with
+/// its depth's cube, and a commit of a tree with its count's square: a
+/// thousand levels froze the desktop for seconds.
+pub const MAX_SUBSURFACE_DEPTH: usize = 32;
+pub const MAX_SUBSURFACES: usize = 256;
+
+/// A new subsurface of `parent`: past `MAX_SUBSURFACE_DEPTH` or
+/// `MAX_SUBSURFACES` in its tree, the client gets a protocol error.
+pub fn check_new_subsurface(surface: &wl_surface::WlSurface, parent: &wl_surface::WlSurface) {
+    let mut depth = 1;
+    let mut root = parent.clone();
+    while let Some(up) = get_parent(&root) {
+        depth += 1;
+        if depth > MAX_SUBSURFACE_DEPTH {
+            return refuse(
+                surface,
+                format!("a surface tree deeper than {MAX_SUBSURFACE_DEPTH} levels"),
+            );
+        }
+        root = up;
+    }
+    let count = std::cell::Cell::new(0usize);
+    with_surface_tree_downward(
+        &root,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |_, _, _| count.set(count.get() + 1),
+        |_, _, _| count.get() <= MAX_SUBSURFACES + 1,
+    );
+    // The root counts as one of its own tree.
+    if count.get() > MAX_SUBSURFACES + 1 {
+        refuse(
+            surface,
+            format!("a surface tree of more than {MAX_SUBSURFACES} subsurfaces"),
+        );
+    }
+}
 
 pub fn position_ok(x: i64, y: i64) -> bool {
     let range = -(MAX_EXTENT as i64)..=MAX_EXTENT as i64;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an app can no longer freeze the desktop with a surface tree no app needs: more than
+  32 levels of subsurfaces, or more than 256 in a window, is now a protocol error (a thousand
+  levels used to stop Pila for seconds).
 - **Fixed:** a window with Pila's title bar that opens as large as the screen allows (Qt apps,
   kitty) no longer ends with its bottom edge under the screen's: the room it's told it has leaves
   space for the title bar.

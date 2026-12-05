@@ -385,3 +385,83 @@ fn running_out_of_file_descriptors_turns_clients_away_and_goes_on() {
     client.window("a").create();
     pila.wait_window("a");
 }
+
+/// A chain of subsurfaces each the child of the last, deeper than any app
+/// nests them, is a protocol error: applying a commit down such a chain
+/// takes time that grows with its depth's cube (a thousand levels froze the
+/// desktop for seconds).
+#[test]
+fn a_deep_chain_of_subsurfaces_is_an_error() {
+    many_subsurfaces(true, 33, "deeper than 32 levels");
+}
+
+/// So is a tree of more subsurfaces than any app uses: each commit of it
+/// takes time that grows with its count's square.
+#[test]
+fn a_tree_of_too_many_subsurfaces_is_an_error() {
+    many_subsurfaces(false, 257, "more than 256 subsurfaces");
+}
+
+/// Up to the limits all is fine: 32 levels deep, 256 in a tree.
+#[test]
+fn subsurfaces_up_to_the_limits_are_fine() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").color(RED).create();
+    pila.wait_focus("a");
+    let (compositor, sub) = subcompositor(&client);
+    let mut parent = client.surface(window);
+    for i in 0..256 {
+        let surface = compositor.create_surface(&client.qh, ());
+        let parent_now = if i < 32 {
+            parent.clone()
+        } else {
+            client.surface(window)
+        };
+        sub.get_subsurface(&surface, &parent_now, &client.qh, "wl_subsurface".into());
+        if i < 32 {
+            parent = surface;
+        }
+    }
+    client.surface(window).commit();
+    client.roundtrip();
+    assert!(pila.alive());
+    pila.wait_window("a");
+}
+
+fn subcompositor(
+    client: &Client,
+) -> (
+    wayland_client::protocol::wl_compositor::WlCompositor,
+    wayland_client::protocol::wl_subcompositor::WlSubcompositor,
+) {
+    let compositor = client.lock().compositor.clone().unwrap();
+    (compositor, client.bind("wl_subcompositor", 1))
+}
+
+/// `count` subsurfaces on a window, each the child of the last (`chain`) or
+/// all of the window: the last is past a limit, which the error names.
+fn many_subsurfaces(chain: bool, count: usize, what: &str) {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").color(RED).create();
+    pila.wait_focus("a");
+    let (compositor, sub) = subcompositor(&client);
+    client.expect_error();
+    let mut parent = client.surface(window);
+    for _ in 0..count {
+        let surface = compositor.create_surface(&client.qh, ());
+        sub.get_subsurface(&surface, &parent, &client.qh, "wl_subsurface".into());
+        if chain {
+            parent = surface;
+        }
+    }
+    client.flush();
+    let err = client.wait_error();
+    assert!(err.contains("on object wl_surface"), "{err}");
+    pila.wait_log(what);
+    assert!(pila.alive());
+    let other = pila.client();
+    other.window("b").create();
+    pila.wait_window("b");
+}

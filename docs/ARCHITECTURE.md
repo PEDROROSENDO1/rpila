@@ -896,7 +896,13 @@ Key flows and invariants:
   here. Outside surfaces: a screencopy region past the limit fails its frame (`position_ok`,
   `size_ok`); points that only get added to others (a cursor's hotspot, where an app asks for
   its window menu, a drag icon's accumulated offset) go through Smithay's `Point` arithmetic,
-  which saturates, and are tested far off (`tests/surface_limits.rs`).
+  which saturates, and are tested far off (`tests/surface_limits.rs`). Surface trees are
+  limited too, when a subsurface is made (`check_new_subsurface`, from
+  `CompositorHandler::new_subsurface`): `MAX_SUBSURFACE_DEPTH` levels and `MAX_SUBSURFACES` in a
+  tree, past which the client gets the same protocol error. Applying a commit down a chain of
+  synchronized subsurfaces takes Smithay time that grows with its depth's cube, and each commit
+  of a tree takes Pila's commit handling time that grows with its count's square: a thousand
+  levels froze the desktop for seconds.
 - **Content update pacing** (`commit_pacing.rs`, wp-fifo): Smithay blocks a commit waiting
   on a barrier; Pila signals barriers. A commit that sets one registers its surface
   (`commit_paced`), `post_render` signals those shown on the output just drawn, and

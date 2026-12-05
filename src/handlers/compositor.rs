@@ -57,6 +57,10 @@ impl CompositorHandler for Pila {
         });
     }
 
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        crate::surface_limits::check_new_subsurface(surface, parent);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         // Where it showed before: a window that unmaps shows nowhere after.
         let before = self.surface_outputs(surface);
