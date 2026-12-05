@@ -1252,6 +1252,63 @@ fn a_drag_whose_target_app_dies_under_it_is_cancelled() {
     source_client.wait("the click", |s| releases(s) > before);
 }
 
+/// An offer the drag left is void: the source hears no action chosen any
+/// more, and the target reading the old offer gets nothing. An offer
+/// dropped on and destroyed unfinished cancels the drag for the source.
+#[test]
+fn an_offer_the_drag_left_is_void_and_one_dropped_unfinished_cancels() {
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
+    let Dragging {
+        mut pila,
+        source_client,
+        target_client,
+        target,
+        start,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    // The source's last `action` event.
+    let last_action = |s: &common::client::Shared| {
+        s.log
+            .iter()
+            .rev()
+            .find(|l| l.tag == "drag" && l.event.starts_with("Action"))
+            .map(|l| l.event.clone())
+    };
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    source_client.wait("copy chosen", |s| {
+        last_action(s).is_some_and(|a| a.contains("Copy"))
+    });
+    // Off the target: the source is told nothing would be done.
+    pila.move_to(start.0, start.1);
+    target_client.wait_logged("dnd", "Leave");
+    source_client.wait("no action now", |s| {
+        last_action(s).is_some_and(|a| !a.contains("Copy"))
+    });
+    let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "", "the offer the drag left still gave its data");
+
+    target_client.lock().dnd_offer = None;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering again", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    pila.release("left");
+    target_client.wait_logged("dnd", "Drop");
+    offer.destroy();
+    target_client.flush();
+    source_client.wait_logged("drag", "Cancelled");
+}
+
 /// Dropped on a subsurface of the target (a video over a page, a canvas):
 /// the target gets the drop and the data.
 #[test]

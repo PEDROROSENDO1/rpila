@@ -19,6 +19,8 @@ additional_cargo_test_args = [
     "--test", "input_protocols",
     "--test", "surface_protocols",
     "--test", "toplevel_drag",
+    # A drag onto an X11 window goes through the focus types (`DndOffer`).
+    "--test", "x11",
 ]
 # A change that breaks locking hangs a test's waits (10 s each) rather than
 # failing at once: room for them to fail.
@@ -28,4 +30,9 @@ exclude_re = [
     # Only logs: in debug builds, as tests run, the refusal's panic right
     # after it puts the message in the log anyway.
     "Pila::log_refusal",
+    # Smithay reads it only to drop a keyboard grab whose surface died (a
+    # menu's, rooted at its window); Pila ends that grab itself when the
+    # window goes (popups::a_window_destroyed_under_its_grabbing_popup_ends_the_grab
+    # passes with it always true).
+    "<impl IsAlive for KeyboardFocus>::alive",
 ]
