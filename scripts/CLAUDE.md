@@ -118,7 +118,8 @@ stdlib Python.
   bar, whose maximize button maximizes it; `notify-send` shows its notification; its
   `clipboard-copy` reads back with `wl-paste`; its `workspace-switch` moves Pila's workspace;
   `Super+Ctrl+s` saves a PNG and `Super+l` locks (last: PAM can't unlock), neither with a capture
-  prompt; and the judge finds Pila's layer animation off by rule for every `noctalia-*` surface.
+  prompt; Noctalia killed while locked leaves the session locked, and `Super+l` starts it again,
+  its lock screen taking the lock over; and the judge finds Pila's layer animation off by rule for every `noctalia-*` surface.
   Run after changing the preset, layer rules, decorations, capture permissions, `include` or the
   config reload.
 

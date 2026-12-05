@@ -790,7 +790,8 @@ comes from Pila's defaults, and your own settings go below it. It:
 - starts `noctalia` alone in `autostart` (no `waybar`, `mako`, `swaybg` or `swayidle`: a second
   notification daemon couldn't serve notifications) and makes `Mod+D` and a tap of `Mod` open
   Noctalia's launcher;
-- binds `Mod+L` to Noctalia's lock screen, `Mod+Shift+S` and `Mod+Ctrl+S` to its region and
+- binds `Mod+L` to Noctalia's lock screen (starting Noctalia again first if it crashed: after a
+  crash while locked, `Mod+L` brings its lock screen back), `Mod+Shift+S` and `Mod+Ctrl+S` to its region and
   full-screen screenshots, `Mod+S` to its control center, `Mod+V` to its clipboard history,
   `Mod+,` to its settings, and the volume, microphone, brightness and media keys to `noctalia msg`,
   for its on-screen display;

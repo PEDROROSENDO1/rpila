@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Improved:** the Noctalia preset's `Mod+L` starts Noctalia again first if it isn't running, so
+  after a crash while locked (the session left black) `Mod+L` brings its lock screen back. A
+  config copied from the preset keeps the old binding: copy the new `"Mod+L"` line from
+  `resources/noctalia.toml` (`/usr/share/doc/pila/noctalia.toml`).
 - **Improved:** the frame statistics (`RUST_LOG=pila::frames=debug`) and `scripts/check` on bare
   metal give the KMS commit's part of each frame's CPU time (`queue_avg_ms`, `queue_max_ms`), to
   tell a slow frame's time in the driver from Pila's own.

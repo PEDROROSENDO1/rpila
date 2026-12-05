@@ -40,7 +40,10 @@ autostart = [
 ]
 
 [bindings]
-"Mod+L" = "spawn noctalia msg session lock"                 # lock the screen
+# Mod+L starts Noctalia again first if it isn't running (it crashed): a
+# crash while locked leaves the session black and locked, and Pila runs only
+# this binding then (its program held the lock), whose lock screen takes over.
+"Mod+L" = "spawn noctalia msg status >/dev/null 2>&1 || noctalia -d; i=0; until noctalia msg session lock || [ $i -ge 50 ]; do sleep 0.2; i=$((i + 1)); done"  # lock the screen
 "Mod+Shift+S" = "spawn noctalia msg screenshot-region"
 "Mod+Ctrl+S" = "spawn noctalia msg screenshot-fullscreen"
 "Mod+S" = "spawn noctalia msg panel-toggle control-center"

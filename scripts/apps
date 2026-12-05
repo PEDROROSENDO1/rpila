@@ -67,7 +67,9 @@ installed), on two outputs, with resources/noctalia.toml and
   - a notification shows (notify-send, if installed); its clipboard-copy
     reaches the clipboard; its workspace-switch moves Pila's workspace;
   - Super+Ctrl+s saves a screenshot, and Super+l locks the session, neither
-    with a capture prompt (the preset's allow rule).
+    with a capture prompt (the preset's allow rule); Noctalia killed while
+    locked leaves it locked, and Super+l starts it again, whose lock screen
+    takes the lock over.
 
 Then it judges Pila's log (no panic, no client disconnected for a protocol
 error) and prints PASS/FAIL per check; exits 1 if any failed.
@@ -89,6 +91,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -735,7 +738,44 @@ class Workload:
             self.no_prompt("its lock screen locks")
             time.sleep(1.0)
             self.shot("locked")
+            # Noctalia dying while locked leaves the session locked and
+            # black; the preset's Super+l, which Pila runs then (its program
+            # held the lock), starts it again and its lock screen takes over.
+            shell.kill()
+            shell.wait(timeout=10)
+            unlocked = self.wait(lambda s: not s["locked"], 1)
+            self.check("Noctalia killed while locked, the session stays locked", unlocked is None)
+            self.ctl(cmd="combo", keys="Super+l")
+            self.check("Super+l starts Noctalia again, whose lock screen takes the lock over",
+                       self.log_has("session lock taken over by a new client", 20),
+                       "no takeover in pila.log within 20 s")
+            self.stop_noctalia()
         return self.finish()
+
+    def log_has(self, text, seconds):
+        """Whether Pila's log (pila.log, being written) has `text` within `seconds`."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with open(os.path.join(self.out, "pila.log"), errors="replace") as f:
+                if text in f.read():
+                    return True
+            time.sleep(0.3)
+        return False
+
+    def stop_noctalia(self):
+        """Stop the Noctalia Pila started (daemonized, it isn't a child of
+        anything here): the one with this session's runtime directory."""
+        runtime = f"XDG_RUNTIME_DIR={os.environ['XDG_RUNTIME_DIR']}".encode()
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() != "noctalia":
+                        continue
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    if runtime in f.read().split(b"\0"):
+                        os.kill(int(pid), signal.SIGTERM)
+            except OSError:
+                pass
 
     def shot(self, name):
         if shutil.which("grim"):

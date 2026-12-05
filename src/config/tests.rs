@@ -1401,8 +1401,12 @@ fn the_noctalia_preset_puts_noctalia_in_the_default_tools_place() {
             _ => None,
         })
         .collect();
+    // Locking starts with `noctalia`, the program that holds the lock: once
+    // it died, that binding still runs (`Pila::restarts_dead_locker`).
     assert!(
-        spawned.contains(&"noctalia msg session lock"),
+        spawned
+            .iter()
+            .any(|c| c.starts_with("noctalia ") && c.contains("noctalia msg session lock")),
         "{spawned:?}"
     );
     let replaced = [
