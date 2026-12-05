@@ -733,7 +733,8 @@ Key flows and invariants:
   cursor), and reset it in `PointerGrab::unset`. A resize keeps one configure in flight for an
   xdg window: a motion while the app hasn't acked the last one only sets the pending size, and
   its ack sends it (`XdgShellHandler::ack_configure` → `Pila::resize_acked`); the configure that
-  ends the resize goes regardless. An X11 window that takes `_NET_WM_SYNC_REQUEST` gets the same
+  ends the resize goes regardless, but to a toplevel its app unmapped meanwhile (it must commit
+  again first, as a new window, and an app answering would map itself again). An X11 window that takes `_NET_WM_SYNC_REQUEST` gets the same
   (`xwayland::configure_shown_synced`, Smithay's `configure_with_sync`: the newer size buffered,
   X's commits held until the app has drawn), and moves only once it has drawn
   (`sync_request_acked` or its timeout → `x11_resize_drawn`, from X's last configure): moving it
@@ -777,7 +778,9 @@ Key flows and invariants:
   `Pila::pointer_popup_grab`), and Pila only ends a menu's. A menu opened while an input
   method holds the keyboard takes the pointer only (a device has one grab, and Smithay can't
   give the input method's back): the keyboard stays on the window, and the input method
-  passes on the keys it doesn't use; such a menu's grab is kept
+  passes on the keys it doesn't use. Another app asking for a menu grab while a menu's holds
+  the input has its menu dismissed (it can't answer a fresh press: the open menu has every
+  input; Smithay's topmost-popup error is for an app's own menus). Such a pointer-only menu's grab is kept
   (`InputState::pointer_only_menu`), as it may be another surface's than the keyboard's (a
   panel's). A popup grab ignores focus changes, so `focus_window` dismisses it first
   (`dismiss_popup_grab`, which closes a pointer-only menu through its grab and leaves the

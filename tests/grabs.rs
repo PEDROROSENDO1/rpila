@@ -115,6 +115,34 @@ fn mod_right_drag_resizes_from_the_nearest_corner() {
     assert!(client.buttons().is_empty());
 }
 
+/// A window its app unmaps while it's being resized gets no configure when
+/// the resize ends: an unmapped toplevel must commit again first, and an
+/// app answering it would map itself again (a window Pila lost track of).
+#[test]
+fn a_window_unmapped_mid_resize_gets_no_configure_and_stays_unmapped() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x + w - 50) as f64, (y + h - 50) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    client.unmap(window);
+    pila.wait("a unmapped", |s| window_in(s, "a").is_none());
+    let configures = client.configures(window).len();
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("the grab over", |s| s["pointer"]["grab"].is_null());
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(
+        client.configures(window).len(),
+        configures,
+        "configured unmapped"
+    );
+    pila.stays("a unmapped", std::time::Duration::from_millis(200), |s| {
+        window_in(s, "a").is_none()
+    });
+}
+
 #[test]
 fn a_resize_waits_for_the_client_to_ack_before_its_next_configure() {
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);

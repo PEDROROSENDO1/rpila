@@ -259,6 +259,24 @@ impl XdgShellHandler for Pila {
             surface.send_popup_done();
             return;
         }
+        // Another app's menu holds the input: this app has had none since,
+        // so its grab answers no fresh press. Its menu is dismissed (the
+        // topmost-popup rule, a protocol error, is about an app's own menus).
+        let other_app_menu = self
+            .input
+            .menu_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())
+            .and_then(|grab| grab.current_grab())
+            .and_then(|focus| {
+                smithay::wayland::seat::WaylandFocus::wl_surface(&focus).and_then(|s| s.client())
+            })
+            .is_some_and(|client| surface.wl_surface().client().as_ref() != Some(&client));
+        if other_app_menu {
+            debug!("popup grab while another app's menu has one: dismissed");
+            surface.send_popup_done();
+            return;
+        }
         let mut grab = match self.popups.grab_popup(root.into(), kind, &seat, serial) {
             Ok(grab) => grab,
             Err(err) => {

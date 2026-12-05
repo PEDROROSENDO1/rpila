@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an app opening a menu while another app's menu is open is no longer disconnected
+  (a protocol error that wasn't its own): its menu is dismissed. A window its app hides while
+  it's being resized no longer comes back by itself when the resize ends.
 - **Fixed:** an input method (fcitx5) echoing a modifier after it was let go can no longer leave
   it held: a Super echoed late made the next key a Super binding (`Mod+Tab` that wouldn't end,
   a stuck Ctrl). Only the modifiers it latches or locks apply; held ones are the keyboard's.

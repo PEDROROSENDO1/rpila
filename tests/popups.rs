@@ -303,6 +303,36 @@ fn a_grabbing_popup_takes_the_keyboard_and_a_click_outside_dismisses_it() {
     pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
 }
 
+/// Another app asking for a menu grab while one app's menu holds it gets
+/// its menu dismissed, and stays connected: the topmost-popup rule (a
+/// protocol error) is about an app's own menus (found by
+/// `random_sequences`).
+#[test]
+fn another_apps_menu_grab_while_a_menu_has_one_is_dismissed() {
+    let mut pila = TestPila::start();
+    let other = pila.client();
+    let b = other.window("b").size(300, 200).create();
+    pila.wait_focus("b");
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
+    let (b_menu, _) = other.popup("b-menu", Ok(b), &Placement::default(), true, BLUE);
+    other.wait_surface_closed(b_menu);
+    other.roundtrip();
+    assert!(
+        window_in(&pila.state(), "b").is_some(),
+        "b's app disconnected"
+    );
+    let state = pila.state();
+    assert_eq!(state["keyboard_focus"], "popup:a");
+}
+
 /// A window destroyed under its grabbing popup (the popup left) ends the
 /// grab: Smithay ends a popup grab whose root isn't alive
 /// (`KeyboardFocus`'s `IsAlive`), and the keyboard is free again.

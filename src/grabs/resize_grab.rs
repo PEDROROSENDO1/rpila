@@ -341,8 +341,15 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
     fn unset(&mut self, data: &mut Pila) {
         data.set_cursor(CursorImageStatus::default_named());
 
-        // X11 windows already have their final geometry.
-        let Some(xdg) = self.window.toplevel().filter(|t| t.alive()) else {
+        // X11 windows already have their final geometry. An xdg toplevel
+        // its app unmapped meanwhile gets no configure: it must commit again
+        // first, as a new window (`unmap_if_buffer_removed`), and an app
+        // answering it would map itself again.
+        let Some(xdg) = self
+            .window
+            .toplevel()
+            .filter(|t| t.alive() && t.is_initial_configure_sent())
+        else {
             return;
         };
         xdg.with_pending_state(|state| {
