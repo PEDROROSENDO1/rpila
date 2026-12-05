@@ -301,6 +301,29 @@ fn a_minimized_window_being_captured_keeps_drawing() {
     assert!(took < Duration::from_secs(4), "6 frames in {took:?}");
 }
 
+/// A window a capture shows isn't suspended, however hidden; once the
+/// capture ends, it is.
+#[test]
+fn a_minimized_window_being_captured_is_not_suspended() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (session, _) = shared_window(&client, "a");
+    client.request(window, |t| t.set_minimized());
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    pila.stays("not suspended", Duration::from_secs(4), |s| {
+        window_in(s, "a").unwrap()["suspended"] == false
+    });
+    session.destroy();
+    client.flush();
+    pila.wait("suspended", |s| {
+        window_in(s, "a").unwrap()["suspended"] == true
+    });
+}
+
 /// A window minimized right after a frame of it was captured on screen
 /// still gets its next frame: off every output, the frame isn't held for a
 /// refresh of none (the last was timed at the screen's next refresh).

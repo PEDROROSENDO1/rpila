@@ -265,7 +265,10 @@ be set via window rules.
 app a chance to prompt about unsaved work. An app that's hung and ignores it can be ended with
 "Force close" in the window menu, or the `force-close` action (no default key). Pila asks an app
 whether it's still there when you close or focus one of its windows; one that doesn't answer
-within 5 seconds says "(not responding)" in its title bar until it does. Like `Alt+Tab`,
+within 5 seconds says "(not responding)" in its title bar until it does. A window you can't see
+for 3 seconds (covered, minimized, on another workspace) is told it's suspended, so browsers and
+GTK 4 apps stop drawing and playing video in it until it shows again, which saves battery; one
+being shared or recorded keeps drawing. Like `Alt+Tab`,
 `Alt+F4` and `Alt+space` (the window menu) work regardless of your `mod` setting, so apps won't see
 them unless you unbind them with `"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
 

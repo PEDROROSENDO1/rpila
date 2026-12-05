@@ -79,6 +79,9 @@ pub struct Pila {
     /// Clients killed outside a dispatch of their requests, to finish
     /// (`force_close::KilledClients`).
     pub killed_clients: crate::force_close::KilledClients,
+    /// Wakes the loop when the first hidden window is due to be suspended
+    /// (`suspend.rs`).
+    pub suspend_timer: crate::suspend::SuspendTimer,
     /// Pinged by the thread reading the cursor theme when it's done
     /// (`CursorTheme::load`): the pointer's outputs are redrawn with it.
     pub cursor_loaded: smithay::reexports::calloop::ping::Ping,
@@ -561,6 +564,7 @@ impl Pila {
             loop_handle,
             wake,
             killed_clients: crate::force_close::KilledClients::new(client_cleanup),
+            suspend_timer: Default::default(),
             cursor_loaded,
             config,
             protocols: Protocols {
@@ -1394,6 +1398,8 @@ impl Pila {
             return (false, std::time::Duration::ZERO);
         }
         self.apply_unblocked_commits();
+        // After the frames that say which windows were drawn.
+        self.update_suspensions();
         let mut captures = std::time::Duration::ZERO;
         // What a capture shows changes with a frame, or with a commit that
         // shows on no output (a hidden window's), and a capture client may

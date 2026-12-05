@@ -73,6 +73,7 @@ impl Pila {
             "all_workspaces": crate::stacking::is_on_all_workspaces(window),
             "urgent": crate::urgency::is_urgent(window),
             "not_responding": crate::not_responding::is_not_responding(window),
+            "suspended": crate::suspend::is_suspended(window),
             "ssd": decoration::is_ssd(window),
             "title_bar": decoration::has_title_bar(window),
             "focused": focused,

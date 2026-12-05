@@ -83,7 +83,7 @@ enum Phase {
 }
 
 impl SwitcherView {
-    fn shown(&self) -> bool {
+    pub fn shown(&self) -> bool {
         matches!(self.phase, Phase::Shown)
     }
 }

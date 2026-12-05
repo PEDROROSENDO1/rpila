@@ -27,8 +27,8 @@ read the one for the directory before working in `tests/` or `scripts/`. Release
   the container was entered from: on Pila a wp-security-context socket, so privileged
   protocols are hidden here too; on GNOME a hard link to the session's socket); the compositor
   creates its own socket in `$XDG_RUNTIME_DIR` and clients launched from it connect there.
-  The nested window's app id is `pila`: the user's host config opens it on eDP-1, unfocused
-  (`open-on-output`, `open-focused = false`), away from the work on DP-1.
+  The nested window's app id is `pila`: the user's host config opens it on eDP-1, unfocused,
+  away from the work on DP-1.
 - The user drives the container from the host with `scripts/dev` (`up`, `shell`, `claude`,
   `cargo ...`, `rebuild` after a Dockerfile change; see CONTRIBUTING.md); any `scripts/dev`
   command run from a session makes its Wayland socket again. Logging out and back in leaves
@@ -48,8 +48,8 @@ read the one for the directory before working in `tests/` or `scripts/`. Release
 cargo build
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                      # cargo test <name_substring> for one test
-timeout 10 cargo run            # nested smoke test; never leave it running
+cargo test            # cargo test <name_substring> for one test
+timeout 10 cargo run  # nested smoke test; never leave it running
 ```
 
 - Pila ships no desktop programs of its own (no bar, launcher, on-screen display or
@@ -145,7 +145,7 @@ Everything in the repository is in English: code, identifiers, comments, docs, l
 messages, test names, config examples and commit messages, even when the conversation
 isn't.
 
-**Naming:** the project is "Pila" in prose. Write `pila` (in code style) for the command,
+**Naming:** the project is "Pila" in prose. Write `pila` for the command,
 crate, packages, paths, environment variables and anything users type.
 
 ## Distro policy
@@ -199,7 +199,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     - nested, the wait for the window's size to settle before making room for uploads
       (`winit.rs`, `RESIZE_SETTLE`).
     - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`);
-    - an app's 5 s to answer a ping (`not_responding.rs`);
+    - an app's 5 s to answer a ping, a hidden window's 3 s before it's suspended
+      (`not_responding.rs`, `suspend.rs`);
     - the cursor hidden after `[cursor] hide-after-inactive-ms` without pointer input
       (`cursor_hide.rs`).
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).

@@ -103,6 +103,7 @@ pub mod stacking;
 pub mod state;
 pub mod state_file;
 pub mod surface_limits;
+pub mod suspend;
 pub mod switcher;
 pub mod switcher_view;
 pub mod sync;

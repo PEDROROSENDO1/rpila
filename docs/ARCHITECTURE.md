@@ -2146,6 +2146,18 @@ Key flows and invariants:
   Wayland app has one ping for them all, Smithay's `ShellClient`, so a second window asking while
   one is out takes `PingAlreadyPending` as sent; `XwmHandler::ping_acked`). Pila never ends an
   app itself: Force close does, when the user asks.
+- **Suspended windows** (`suspend.rs`): a Wayland window (xdg_toplevel 6 or later) shown on no
+  output for `SUSPEND_AFTER` (3 s) gets the `suspended` state, so its app can stop drawing,
+  animating and decoding; shown again, it's told at once. Shown means drawn: a surface of the
+  window with a primary output from the last frames (`frame::update_primary_outputs`, which an
+  opaque window covering it takes away); off the `Space` (minimized, another workspace) a window
+  is hidden whatever its surfaces kept. A window a capture shows (`Pila::window_captured`, the
+  capture indicator's current list) and any while the switcher or the overview is open (they
+  preview windows) count as shown. `Pila::update_suspensions` runs from `after_frames` once frames
+  were drawn (whatever hides or shows a window redraws) and from `SuspendTimer`, set for the first
+  hidden window due; it keeps since when each window has been hidden in its user data
+  (`HiddenSince`) and sends a configure only when the state changes. X11 windows have no such
+  state.
 - **Urgency** (`urgency.rs`): a mark in a window's user data (`set_urgent`, `is_urgent`), set by
   an activation whose token had no serial (`UrgentOnlyToken`, accepted for any client in
   `token_created`) or X11's `WM_HINTS` urgency hint (`property_notify` `Hints`), never

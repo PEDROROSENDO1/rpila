@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Added:** a window you can't see for 3 seconds (covered by another, minimized, on another
+  workspace) is told it's suspended (xdg_toplevel's `suspended` state), so browsers and GTK 4
+  apps stop drawing, animating and decoding video in it, which saves battery; it's told at once
+  when it shows again. A window being shared or recorded, or previewed by the switcher, isn't.
 - **Added:** a window whose app doesn't answer says "(not responding)" in its title bar (and in
   `pila msg windows`, a new `not_responding` field): Pila asks the app when you close or focus
   one of its windows (xdg_wm_base's ping, X11's `_NET_WM_PING`), and an app that doesn't answer

@@ -303,6 +303,17 @@ impl Pila {
         self.capture_indicator_changed();
     }
 
+    /// Whether a capture shows `window` now (`suspend.rs`).
+    pub(crate) fn window_captured(&self, window: &smithay::desktop::Window) -> bool {
+        let Some(identifier) = crate::foreign_toplevel::identifier(window) else {
+            return false;
+        };
+        self.capture_indicator
+            .current
+            .iter()
+            .any(|c| matches!(&c.target, Captured::Window { id, .. } if *id == identifier))
+    }
+
     /// What `pila msg captures` lists.
     pub(crate) fn ipc_captures(&self) -> Vec<Value> {
         self.capture_indicator
