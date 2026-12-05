@@ -51,6 +51,9 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Fixed:** an X11 launcher's popup that takes the keyboard (a second dmenu-like window over the
+  first) gives the keyboard back to the launcher still open when it closes, instead of to the
+  window under both, so typing in the launcher goes on.
 - **Fixed:** a window title (or app id) of several kilobytes, which X11 apps may set, no longer
   disconnects a taskbar built on an older libwayland (waybar): Pila cuts titles and app ids to
   1 KiB everywhere it shows or sends them.

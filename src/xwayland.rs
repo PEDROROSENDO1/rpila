@@ -1082,7 +1082,31 @@ impl XwmHandler for Pila {
             let _ = surface.set_mapped(false);
         }
         if was_focused {
-            self.focus_after_closing(parent);
+            // A launcher closing over another one still open (its own
+            // popup taking the keyboard too) gives the keyboard back to it,
+            // not to the window under both.
+            let launcher_below = surface
+                .is_override_redirect()
+                .then(|| {
+                    self.space
+                        .elements()
+                        .rev()
+                        .filter_map(|w| w.x11_surface())
+                        .find(|x11| {
+                            x11.is_override_redirect()
+                                && **x11 != surface
+                                && override_redirect_takes_keyboard(x11)
+                        })
+                        .cloned()
+                })
+                .flatten()
+                .filter(|_| !self.is_locked() && self.exclusive_layer().is_none());
+            match launcher_below {
+                Some(launcher) => {
+                    self.set_keyboard_focus(Some(launcher.into()), SERIAL_COUNTER.next_serial())
+                }
+                None => self.focus_after_closing(parent),
+            }
         }
         self.queue_redraw();
         self.arm_xwayland_idle_check();

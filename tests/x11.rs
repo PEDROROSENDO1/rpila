@@ -1908,6 +1908,62 @@ fn an_x11_launcher_takes_the_keyboard_from_a_wayland_window() {
     pila.wait_focus("w");
 }
 
+/// Two launchers stacked (a launcher's own popup that takes the keyboard
+/// too): the one on top closing gives the keyboard back to the one below,
+/// still open, not to the window under both; that one closing, to the
+/// window.
+#[test]
+fn a_launcher_over_another_gives_the_keyboard_back_to_it() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let client = pila.client();
+    let _w = client.window("w").create();
+    pila.wait_focus("w");
+    let below = x.override_redirect((0, 0), (400, 30), None);
+    // Override-redirect windows without WM_CLASS: named "" by the state.
+    pila.wait("the first launcher has the keyboard", |s| {
+        s["keyboard_focus"] == ""
+    });
+    let above = x.override_redirect((0, 40), (400, 300), None);
+    pila.wait("the second launcher", |s| {
+        s["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["override_redirect"] == true)
+            .count()
+            == 2
+    });
+    pila.settle();
+    x.pump();
+    x.events.borrow_mut().clear();
+    x.conn.unmap_window(above).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("the second launcher gone", |s| {
+        s["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["override_redirect"] == true)
+            .count()
+            == 1
+    });
+    pila.stays(
+        "the keyboard with the first launcher",
+        Duration::from_millis(300),
+        |s| s["keyboard_focus"] == "",
+    );
+    x.wait_event(
+        "the first launcher focused again",
+        |e| matches!(e, Event::FocusIn(f) if f.event == below),
+    );
+    x.conn.unmap_window(below).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("w");
+}
+
 /// A launcher mapped while the session is locked leaves the keyboard with
 /// the lock surface.
 #[test]

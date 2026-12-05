@@ -1977,7 +1977,9 @@ Key flows and invariants:
     of a filled or snapped one, which X is told again. Iconic windows map minimized
     (`place_new_window_with`). Override-redirect windows map where X places them unfocused, except
     non-menu input windows like `dmenu` (`override_redirect_takes_keyboard`), which take keyboard
-    focus (outside lock/exclusive layers and focus history) and return it on `unmapped_window`.
+    focus (outside lock/exclusive layers and focus history) and return it on `unmapped_window`: to
+    another such window still mapped (a launcher's own popup closing over it), else as a closed
+    window does.
     Maximize/fullscreen go through `set_fill_state` (`_NET_WM_STATE` + configure); resize grabs
     configure on motion. Clipboards bridge bidirectionally (`SelectionHandler` in
     `handlers/mod.rs` + `XwmHandler`; only focused X11 apps may read).
