@@ -1532,7 +1532,9 @@ impl Pila {
                 }
             }
             Action::Workspace(target) => self.go_to_workspace(target),
-            Action::MoveToWorkspace(target) => self.move_focused_to_workspace(target),
+            Action::MoveToWorkspace(target, follow) => {
+                self.move_focused_to_workspace(target, follow)
+            }
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();

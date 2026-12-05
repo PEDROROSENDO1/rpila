@@ -96,6 +96,67 @@ fn mod_shift_page_keys_move_the_window() {
     assert_eq!(pila.state()["workspace"], 2);
 }
 
+/// `move-to-workspace <n> follow` moves the focused window and goes along
+/// with it: the view is on that workspace, the window still focused; the
+/// other windows stay where they were.
+#[test]
+fn moving_a_window_with_follow_takes_the_view_along() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+F2\" = \"move-to-workspace 3 follow\"\n\
+         \"Mod+F3\" = \"move-to-workspace-prev follow\"\n",
+    );
+    let client = pila.client();
+    client.window("b").create();
+    pila.wait_focus("b");
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+F2");
+    let state = pila.wait("on 3 with a", |s| {
+        s["workspace"] == 3 && s["focused"] == "a"
+    });
+    assert_eq!(window_in(&state, "a").unwrap()["workspace"], 3);
+    assert_eq!(window_in(&state, "b").unwrap()["workspace"], 1);
+    pila.combo("Super+F3");
+    let state = pila.wait("on 2 with a", |s| {
+        s["workspace"] == 2 && s["focused"] == "a"
+    });
+    assert_eq!(window_in(&state, "a").unwrap()["workspace"], 2);
+}
+
+/// `workspace back` goes to the workspace shown before this one, and
+/// again back: a toggle between the last two. With none before, nothing.
+/// `move-to-workspace back` sends the window there.
+#[test]
+fn workspace_back_toggles_between_the_last_two() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+F1\" = \"workspace back\"\n\
+         \"Mod+F2\" = \"move-to-workspace back\"\n",
+    );
+    pila.combo("Super+F1");
+    pila.stays("still on 1", std::time::Duration::from_millis(200), |s| {
+        s["workspace"] == 1
+    });
+    pila.combo("Super+3");
+    pila.wait("3", |s| s["workspace"] == 3);
+    pila.combo("Super+1");
+    pila.wait("1", |s| s["workspace"] == 1);
+    pila.combo("Super+F1");
+    pila.wait("back on 3", |s| s["workspace"] == 3);
+    pila.combo("Super+F1");
+    pila.wait("back on 1", |s| s["workspace"] == 1);
+    pila.combo("Super+4");
+    pila.wait("4", |s| s["workspace"] == 4);
+    pila.combo("Super+F1");
+    pila.wait("back on 1 again", |s| s["workspace"] == 1);
+
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+F2");
+    let state = pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    assert_eq!(state["workspace"], 1);
+}
+
 /// Mod with a mouse wheel notch: down is the next workspace, up the
 /// previous; the window under the pointer never sees those notches. With no
 /// cooldown, every notch counts, two in one event too.

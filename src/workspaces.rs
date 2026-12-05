@@ -38,6 +38,8 @@ use crate::{
 pub struct Workspaces {
     /// The workspace shown, counted from 0.
     pub active: usize,
+    /// The one shown before it, for `workspace back`; none until a switch.
+    pub previous: Option<usize>,
     /// Windows on the other workspaces, out of the `Space`, back to front.
     pub parked: Vec<Window>,
 }
@@ -89,13 +91,19 @@ pub(crate) fn is_override_redirect(window: &Window) -> bool {
         .is_some_and(|x11| x11.is_override_redirect())
 }
 
-/// The workspace `target` names, from `active` out of `count`; `None` if
-/// there's no such workspace.
-pub fn resolve(target: WorkspaceTarget, active: usize, count: usize) -> Option<usize> {
+/// The workspace `target` names, from `active` (shown after `previous`)
+/// out of `count`; `None` if there's no such workspace.
+pub fn resolve(
+    target: WorkspaceTarget,
+    active: usize,
+    previous: Option<usize>,
+    count: usize,
+) -> Option<usize> {
     let index = match target {
         WorkspaceTarget::Index(index) => index,
         WorkspaceTarget::Next => active + 1,
         WorkspaceTarget::Prev => active.checked_sub(1)?,
+        WorkspaceTarget::Back => previous?,
     };
     (index < count).then_some(index)
 }
@@ -123,21 +131,35 @@ impl Pila {
 
     /// Go to the workspace `target` names (a binding or gesture).
     pub fn go_to_workspace(&mut self, target: WorkspaceTarget) {
-        let (active, count) = (self.workspaces.active, self.config.workspaces);
-        if let Some(index) = resolve(target, active, count) {
+        if let Some(index) = self.resolve_workspace(target) {
             self.switch_workspace(index);
         }
     }
 
+    /// The workspace `target` names, as things are.
+    fn resolve_workspace(&self, target: WorkspaceTarget) -> Option<usize> {
+        let workspaces = &self.workspaces;
+        resolve(
+            target,
+            workspaces.active,
+            workspaces.previous,
+            self.config.workspaces,
+        )
+    }
+
     /// Move the focused window to the workspace `target` names, staying on
-    /// this one. Not while that window is being moved or resized.
-    pub fn move_focused_to_workspace(&mut self, target: WorkspaceTarget) {
-        let (active, count) = (self.workspaces.active, self.config.workspaces);
-        let (Some(window), Some(index)) = (self.focused_window(), resolve(target, active, count))
+    /// this one, or with `follow` going there too (the window keeps the
+    /// focus: it's the most recent there). Not while that window is being
+    /// moved or resized.
+    pub fn move_focused_to_workspace(&mut self, target: WorkspaceTarget, follow: bool) {
+        let (Some(window), Some(index)) = (self.focused_window(), self.resolve_workspace(target))
         else {
             return;
         };
         self.move_window_to_workspace(&window, index);
+        if follow && self.workspace_of(&window) == index {
+            self.switch_workspace(index);
+        }
     }
 
     /// Move `window` (with its transient family) from the active workspace
@@ -236,6 +258,9 @@ impl Pila {
             self.start_workspace_slide(index, staying.clone());
         }
         let from = self.workspaces.active;
+        if from != index {
+            self.workspaces.previous = Some(from);
+        }
         let shown: Vec<Window> = self
             .space
             .elements()
@@ -397,15 +422,23 @@ impl Pila {
 #[cfg(test)]
 mod tests {
     use super::resolve;
-    use crate::config::WorkspaceTarget::{Index, Next, Prev};
+    use crate::config::WorkspaceTarget::{Back, Index, Next, Prev};
 
     #[test]
     fn targets_resolve_without_wrapping() {
-        assert_eq!(resolve(Index(2), 0, 4), Some(2));
-        assert_eq!(resolve(Index(4), 0, 4), None);
-        assert_eq!(resolve(Next, 2, 4), Some(3));
-        assert_eq!(resolve(Next, 3, 4), None);
-        assert_eq!(resolve(Prev, 1, 4), Some(0));
-        assert_eq!(resolve(Prev, 0, 4), None);
+        assert_eq!(resolve(Index(2), 0, None, 4), Some(2));
+        assert_eq!(resolve(Index(4), 0, None, 4), None);
+        assert_eq!(resolve(Next, 2, None, 4), Some(3));
+        assert_eq!(resolve(Next, 3, None, 4), None);
+        assert_eq!(resolve(Prev, 1, None, 4), Some(0));
+        assert_eq!(resolve(Prev, 0, None, 4), None);
+    }
+
+    #[test]
+    fn back_is_the_workspace_shown_before() {
+        assert_eq!(resolve(Back, 0, Some(2), 4), Some(2));
+        assert_eq!(resolve(Back, 0, None, 4), None);
+        // One gone since (fewer workspaces now).
+        assert_eq!(resolve(Back, 0, Some(5), 4), None);
     }
 }

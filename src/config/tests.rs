@@ -98,7 +98,7 @@ fn every_named_action_parses_to_itself() {
     }
     assert_eq!(Action::parse("none"), Ok(None));
     let err = Action::parse("explode").unwrap_err();
-    assert!(err.contains("spawn <command>, terminal,") && err.ends_with("quit, confirm-quit, focus-output <next|prev>, move-to-output <next|prev>, workspace <n|next|prev>, move-to-workspace <n|next|prev>, switch-layout <n|next|prev>, snap <left|right|up|down>, overview <open|close> or none)"), "{err}");
+    assert!(err.contains("spawn <command>, terminal,") && err.ends_with("quit, confirm-quit, focus-output <next|prev>, move-to-output <next|prev>, workspace <n|next|prev|back>, move-to-workspace <n|next|prev|back> [follow], switch-layout <n|next|prev>, snap <left|right|up|down>, overview <open|close> or none)"), "{err}");
     assert_eq!(
         Action::parse("snap up"),
         Ok(Some(Action::SnapToward(Direction::Up)))
@@ -1161,7 +1161,7 @@ fn rules_are_read_in_order() {
 
 #[test]
 fn workspaces_have_a_count_and_bindings() {
-    use WorkspaceTarget::{Index, Next, Prev};
+    use WorkspaceTarget::{Back, Index, Next, Prev};
     let config = Config::from_toml("", &no_env).unwrap();
     // config.example.toml's four.
     assert_eq!(config.workspaces, 4);
@@ -1173,7 +1173,7 @@ fn workspaces_have_a_count_and_bindings() {
     );
     assert_eq!(
         config.action_for(Keysym::_1, &alt_shift),
-        Some(Action::MoveToWorkspace(Index(0)))
+        Some(Action::MoveToWorkspace(Index(0), false))
     );
     // Only as many digits as there are workspaces.
     assert_eq!(config.action_for(Keysym::_5, &alt), None);
@@ -1184,7 +1184,7 @@ fn workspaces_have_a_count_and_bindings() {
     );
     assert_eq!(
         config.action_for(Keysym::Page_Up, &alt_shift),
-        Some(Action::MoveToWorkspace(Prev))
+        Some(Action::MoveToWorkspace(Prev, false))
     );
 
     let config = Config::from_toml(
@@ -1209,7 +1209,7 @@ fn workspaces_have_a_count_and_bindings() {
     );
     assert_eq!(
         config.action_for(Keysym::F2, &alt),
-        Some(Action::MoveToWorkspace(Next))
+        Some(Action::MoveToWorkspace(Next, false))
     );
 
     assert!(Config::from_toml("workspaces = 0", &no_env).is_err());
@@ -1221,6 +1221,24 @@ fn workspaces_have_a_count_and_bindings() {
     assert!(bad("workspace"));
     assert!(bad("workspaces 2"));
     assert!(bad("move-to-workspace-up"));
+    assert!(bad("workspace 2 follow"));
+    assert!(bad("move-to-workspace 2 along"));
+
+    // "back": the workspace shown before; "follow": the view goes along.
+    let parse = |text| Action::parse(text).unwrap();
+    assert_eq!(parse("workspace back"), Some(Action::Workspace(Back)));
+    assert_eq!(
+        parse("move-to-workspace back"),
+        Some(Action::MoveToWorkspace(Back, false))
+    );
+    assert_eq!(
+        parse("move-to-workspace 3 follow"),
+        Some(Action::MoveToWorkspace(Index(2), true))
+    );
+    assert_eq!(
+        parse("move-to-workspace-next follow"),
+        Some(Action::MoveToWorkspace(Next, true))
+    );
 }
 
 #[test]

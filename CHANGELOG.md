@@ -26,6 +26,10 @@
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.
+- **Added:** `move-to-workspace <n> follow` moves the focused window to a workspace and goes there
+  with it, and `workspace back` goes to the workspace shown before (again, and you're back: one key
+  flips between the last two); `move-to-workspace back` sends the window there. No default keys:
+  bind them in `[bindings]`.
 - **Added:** "Force close" in the window menu, and the `force-close` action (no default key), end
   the app of a window that's hung and ignores Close: a Wayland app is disconnected, an X11 app's
   connection to X closed (as `xkill` does), without touching the other X11 apps. Unsaved work in

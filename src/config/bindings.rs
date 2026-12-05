@@ -273,9 +273,10 @@ pub enum Action {
     Quit,
     /// Ask first, in the quit dialog (`quit_dialog.rs`).
     ConfirmQuit,
-    /// Go to a workspace, or move the focused window there (`workspaces.rs`).
+    /// Go to a workspace, or move the focused window there (`workspaces.rs`),
+    /// the view going along with it if `true` (`follow`).
     Workspace(WorkspaceTarget),
-    MoveToWorkspace(WorkspaceTarget),
+    MoveToWorkspace(WorkspaceTarget, bool),
     /// Keep the focused window above the others, or on all workspaces
     /// (`stacking.rs`).
     ToggleAlwaysOnTop,
@@ -340,18 +341,22 @@ pub enum WorkspaceTarget {
     /// The next / previous one, without wrapping around.
     Next,
     Prev,
+    /// The one shown before the active one (`Workspaces::previous`): going
+    /// there twice comes back.
+    Back,
 }
 
 impl WorkspaceTarget {
-    /// `1`..`MAX_WORKSPACES`, `next` or `prev` (after `workspace`).
+    /// `1`..`MAX_WORKSPACES`, `next`, `prev` or `back` (after `workspace`).
     fn parse(text: &str) -> Result<Self, String> {
         match text.trim() {
             "next" => Ok(Self::Next),
             "prev" => Ok(Self::Prev),
+            "back" => Ok(Self::Back),
             number => match number.parse::<usize>() {
                 Ok(n @ 1..=MAX_WORKSPACES) => Ok(Self::Index(n - 1)),
                 _ => Err(format!(
-                    "unknown workspace {number:?} (1 to {MAX_WORKSPACES}, next or prev)"
+                    "unknown workspace {number:?} (1 to {MAX_WORKSPACES}, next, prev or back)"
                 )),
             },
         }
@@ -387,17 +392,22 @@ impl Action {
         if let Some(command) = text.strip_prefix("spawn ") {
             return Ok(Some(Action::Spawn(command.trim().to_string())));
         }
-        // "workspace 2", "workspace-next", "move-to-workspace-prev", ...
-        for (prefix, make) in [
-            ("move-to-workspace", Action::MoveToWorkspace as fn(_) -> _),
-            ("workspace", Action::Workspace),
-        ] {
-            if let Some(target) = text
-                .strip_prefix(prefix)
+        // "workspace 2", "workspace-next", "move-to-workspace-prev",
+        // "move-to-workspace 3 follow", ...
+        let after = |prefix: &str| {
+            text.strip_prefix(prefix)
                 .and_then(|rest| rest.strip_prefix(' ').or_else(|| rest.strip_prefix('-')))
-            {
-                return WorkspaceTarget::parse(target).map(|t| Some(make(t)));
-            }
+        };
+        if let Some(target) = after("move-to-workspace") {
+            let (target, follow) = match target.trim().strip_suffix(" follow") {
+                Some(target) => (target, true),
+                None => (target, false),
+            };
+            return WorkspaceTarget::parse(target)
+                .map(|t| Some(Action::MoveToWorkspace(t, follow)));
+        }
+        if let Some(target) = after("workspace") {
+            return WorkspaceTarget::parse(target).map(|t| Some(Action::Workspace(t)));
         }
         // "switch-layout next", "switch-layout 2".
         if let Some(target) = text.strip_prefix("switch-layout ") {
@@ -508,8 +518,8 @@ pub(super) const ACTIONS_WITH_ARGUMENT: &[&str] = &[
     "spawn <command>",
     "focus-output <next|prev>",
     "move-to-output <next|prev>",
-    "workspace <n|next|prev>",
-    "move-to-workspace <n|next|prev>",
+    "workspace <n|next|prev|back>",
+    "move-to-workspace <n|next|prev|back> [follow]",
     "switch-layout <n|next|prev>",
     "snap <left|right|up|down>",
     "overview <open|close>",
@@ -567,7 +577,7 @@ action_examples! {
     Action::Quit => Action::Quit,
     Action::ConfirmQuit => Action::ConfirmQuit,
     Action::Workspace(_) => Action::Workspace(WorkspaceTarget::Index(1)),
-    Action::MoveToWorkspace(_) => Action::MoveToWorkspace(WorkspaceTarget::Index(1)),
+    Action::MoveToWorkspace(..) => Action::MoveToWorkspace(WorkspaceTarget::Index(1), true),
     Action::ToggleAlwaysOnTop => Action::ToggleAlwaysOnTop,
     Action::ToggleAllWorkspaces => Action::ToggleAllWorkspaces,
     Action::ShowDesktop => Action::ShowDesktop,

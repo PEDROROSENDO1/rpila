@@ -435,7 +435,7 @@ impl Action {
             self,
             Action::Overview(_)
                 | Action::Workspace(_)
-                | Action::MoveToWorkspace(_)
+                | Action::MoveToWorkspace(..)
                 | Action::SwitchLayout(_)
         )
     }

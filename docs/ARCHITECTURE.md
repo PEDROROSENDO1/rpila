@@ -978,7 +978,11 @@ Key flows and invariants:
   active workspace. `switch_workspace` (refused while locked) ends Mod+Tab and popup grabs,
   swaps the windows (a window in Pila's move/resize grab comes along; other pointer
   grabs, e.g. a client's DnD, are left alone), focuses the most recent one of its own there
-  (`focus_arriving_window`) and refreshes pointer focus. Mod+Tab only lists the active workspace; activating a window elsewhere
+  (`focus_arriving_window`) and refreshes pointer focus. The workspace it leaves becomes
+  `Workspaces::previous`, which `workspace back` (`WorkspaceTarget::Back`, `workspaces::resolve`)
+  goes to, so twice comes back. `move-to-workspace <n> follow` moves the window
+  (`move_window_to_workspace`, which focuses the most recent window left) and then switches
+  there, where the window, the most recent, takes the focus again. Mod+Tab only lists the active workspace; activating a window elsewhere
   (taskbar, xdg-activation) switches first (`reveal_workspace_of`). ext-workspace
   (`ext_workspace.rs`, on the `wayland-protocols` bindings): one group with every
   output, workspaces "1".."N", only `activate`, applied on `commit`; diffed by

@@ -315,7 +315,7 @@ const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
                 matches!(a, Action::Workspace(WorkspaceTarget::Index(_)))
             }),
             (tr_later("Move the window there"), |a| {
-                matches!(a, Action::MoveToWorkspace(WorkspaceTarget::Index(_)))
+                matches!(a, Action::MoveToWorkspace(WorkspaceTarget::Index(_), false))
             }),
         ],
     ),
