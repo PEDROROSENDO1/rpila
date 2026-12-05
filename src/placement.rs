@@ -148,6 +148,9 @@ impl Pila {
         } else if let Some((x, y)) = props.position {
             debug!(target: "pila::rules", x, y, "placed by rule");
             output_geo.loc + Point::from((x, y + bar))
+        } else if let Some(location) = props.app_position {
+            debug!(?location, "placed where its app asked");
+            location
         } else {
             let size = window.geometry().size;
             let taken = |loc| {

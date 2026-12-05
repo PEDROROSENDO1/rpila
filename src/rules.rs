@@ -163,6 +163,10 @@ pub struct WindowProps {
     pub all_workspaces: Option<bool>,
     /// Black in captures, as it and its popups are.
     pub block_out_from: Option<BlockOutFrom>,
+    /// Where its app asked it to open, in global coordinates (an X11
+    /// window's USPosition or PPosition: `map_window_request`): never from a
+    /// rule, whose `position` wins over it.
+    pub app_position: Option<smithay::utils::Point<i32, smithay::utils::Logical>>,
 }
 
 impl WindowProps {
@@ -325,6 +329,7 @@ impl WindowRuleFile {
                 always_on_top: self.always_on_top,
                 all_workspaces: self.all_workspaces,
                 block_out_from: self.block_out_from,
+                app_position: None,
             },
         })
     }

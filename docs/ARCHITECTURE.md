@@ -1973,8 +1973,12 @@ Key flows and invariants:
     `WM_HINTS` urgency) they hold from `map_window_request`, a rule winning; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
     while the focused window is the same app's (X has no tokens), else marks the window urgent.
     An app's own `ConfigureWindow`
-    (`configure_request`) sets its size, never the place of a managed window, and not even the size
-    of a filled or snapped one, which X is told again. Iconic windows map minimized
+    (`configure_request`) sets its size and place (a managed window's only while it's in the `Space`
+    and not grabbed), never a filled or snapped one's, which X is told again; a window that gives
+    a place in `WM_NORMAL_HINTS` (USPosition or PPosition) opens there (`WindowProps::app_position`,
+    which a rule's `position` wins over). Both go through `x11_place_asked`: refused off every
+    output, and kept low enough for Pila's title bar to stay on its output (a borderless window
+    goes anywhere on it, over panels). Iconic windows map minimized
     (`place_new_window_with`). Override-redirect windows map where X places them unfocused, except
     non-menu input windows like `dmenu` (`override_redirect_takes_keyboard`), which take keyboard
     focus (outside lock/exclusive layers and focus history) and return it on `unmapped_window`: to

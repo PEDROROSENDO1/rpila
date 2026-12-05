@@ -1249,6 +1249,12 @@ or ask for attention (`_NET_WM_STATE`), as Pila's own actions do. An app bringin
 to the front (`_NET_ACTIVE_WINDOW`) gets it only while one of its windows has the focus; otherwise
 the window is marked urgent, as a Wayland app's request without user input is.
 
+**X11 window places:** An X11 window opens where its app asks if it gives a place
+(`xterm -geometry +100+50`), else centered like any window; an app moving its own floating window
+(Wine, a game going to the top-left corner) moves it. A window with Pila's title bar is kept low
+enough for the bar to stay on its monitor; a borderless window of the monitor's size covers it,
+panels included. Maximized, fullscreen and snapped windows stay where Pila put them.
+
 **Steam game rule example:** Disable window animations for Steam games:
 
 ```toml

@@ -2962,18 +2962,18 @@ fn an_x11_keyboard_grab_doesnt_keep_the_focus() {
     });
 }
 
-/// An X11 app resizing its own window (`ConfigureWindow`, as xterm does for
-/// an escape sequence or a game for a new resolution): the size is the
-/// app's, the place stays Pila's.
+/// An X11 app resizing and moving its own window (`ConfigureWindow`, as
+/// xterm does for an escape sequence, a game for a new resolution, Wine for
+/// its windows): it gets both, though Pila's title bar stays on the output
+/// (5, 5 asked for, the window goes below its bar).
 #[test]
-fn an_x11_window_can_resize_itself() {
+fn an_x11_window_can_resize_and_move_itself() {
     let mut pila = TestPila::start();
     let Some(x) = X11::connect(&mut pila) else {
         return;
     };
     let id = x.window("XApp", (300, 200), 0xff0000);
     pila.wait_focus("XApp");
-    let (gx, gy, ..) = rect(&pila.window("XApp")["geometry"]);
     x.conn
         .configure_window(
             id,
@@ -2981,14 +2981,144 @@ fn an_x11_window_can_resize_itself() {
         )
         .unwrap();
     x.conn.flush().unwrap();
-    pila.wait("resized where it was", |s| {
-        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (gx, gy, 500, 350))
+    pila.wait("resized and moved", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (5, 28, 500, 350))
     });
+    wait_x11_at(&x, id, (5, 28));
     let started = Instant::now();
     while x.conn.get_geometry(id).unwrap().reply().unwrap().width != 500 {
         assert!(started.elapsed() < TIMEOUT, "X wasn't told the new size");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Only a size: it stays where it is.
+    x.conn
+        .configure_window(id, &ConfigureWindowAux::new().width(400))
+        .unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("resized in place", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (5, 28, 400, 350))
+    });
+    // Off every output: the move is refused, not the size.
+    x.conn
+        .configure_window(id, &ConfigureWindowAux::new().x(5000).y(5000).width(300))
+        .unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("resized, not moved", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (5, 28, 300, 350))
+    });
+    wait_x11_at(&x, id, (5, 28));
+}
+
+/// Wait until X has `id`'s top-left corner at `at` (root coordinates).
+#[track_caller]
+fn wait_x11_at(x: &X11, id: u32, at: (i64, i64)) {
+    let started = Instant::now();
+    loop {
+        let t = x
+            .conn
+            .translate_coordinates(id, x.root, 0, 0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        if (i64::from(t.dst_x), i64::from(t.dst_y)) == at {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "X has it at {},{}, not {at:?}",
+            t.dst_x,
+            t.dst_y
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A window whose app gives a position (`WM_NORMAL_HINTS` USPosition, as
+/// `xterm -geometry +100+150` does, or PPosition) opens there, not centered;
+/// one that gives none is centered as before.
+#[test]
+fn an_x11_window_with_a_position_opens_there() {
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    for (class, spec) in [
+        ("User", WmSizeHintsSpecification::UserSpecified),
+        ("Program", WmSizeHintsSpecification::ProgramSpecified),
+    ] {
+        let id = x.unmapped_window(class, (300, 200), 0xff0000, false);
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().x(100).y(150))
+            .unwrap();
+        let hints = WmSizeHints {
+            position: Some((spec, 100, 150)),
+            ..WmSizeHints::default()
+        };
+        hints.set_normal_hints(&x.conn, id).unwrap();
+        x.conn.map_window(id).unwrap();
+        x.conn.flush().unwrap();
+        pila.wait_focus(class);
+        assert_eq!(
+            rect(&x11_window(&pila.state(), class).unwrap()["geometry"]),
+            (100, 150, 300, 200)
+        );
+        wait_x11_at(&x, id, (100, 150));
+    }
+    // No position given: centered on the output, below its title bar.
+    let id = x.unmapped_window("Centered", (300, 200), 0x00ff00, false);
+    x.conn
+        .configure_window(id, &ConfigureWindowAux::new().x(100).y(150))
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Centered");
+    let (gx, gy, ..) = rect(&x11_window(&pila.state(), "Centered").unwrap()["geometry"]);
+    assert_eq!((gx, gy), ((1280 - 300) / 2, (800 - 200 - 28) / 2 + 28));
+}
+
+/// A borderless window of its output's size (a game of the SDL 1 days, which
+/// asks to be at 0,0 once it has mapped) covers the output, panels
+/// included: no title bar pushes it down.
+#[test]
+fn a_borderless_output_sized_x11_window_goes_to_the_corner_it_asks_for() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    // A panel along the top, which the window covers.
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let panel = pila.client();
+    let spec = common::protocols::LayerSpec {
+        layer: Layer::Top,
+        anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+        size: (0, 30),
+        exclusive_zone: 30,
+        ..Default::default()
+    };
+    let (bar, _) = panel.layer_surface("bar", &spec, [255, 0, 0, 255]);
+    panel.wait_surface_configured(bar);
+    pila.settle();
+    let id = x.unmapped_window("Game", (1280, 800), 0xff0000, false);
+    // `_MOTIF_WM_HINTS`: flags decorations, functions, decorations none.
+    let motif = x.atom("_MOTIF_WM_HINTS");
+    x.conn
+        .change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Game");
+    x.conn
+        .configure_window(id, &ConfigureWindowAux::new().x(0).y(0))
+        .unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("at the corner", |s| {
+        x11_window(s, "Game")
+            .is_some_and(|w| rect(&w["geometry"]) == (0, 0, 1280, 800) && w["title_bar"] == false)
+    });
+    wait_x11_at(&x, id, (0, 0));
 }
 
 /// An X11 app that resizes its own window while it's fullscreen, maximized

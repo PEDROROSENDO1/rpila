@@ -51,6 +51,11 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Changed:** an X11 window opens where its app asks, if it gives a place (`xterm -geometry
+  +100+50`), and an app moving its own floating window (Wine, a game going to the top-left corner)
+  moves it: all X11 windows were centered and their own moves ignored, so a borderless game of
+  the monitor's size ended up below the panel, cut. Pila's title bar is kept on the monitor;
+  maximized, fullscreen and snapped windows stay where Pila put them.
 - **Fixed:** an X11 launcher's popup that takes the keyboard (a second dmenu-like window over the
   first) gives the keyboard back to the launcher still open when it closes, instead of to the
   window under both, so typing in the launcher goes on.

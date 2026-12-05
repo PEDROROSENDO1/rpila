@@ -1022,8 +1022,18 @@ impl XwmHandler for Pila {
             debug!(target: "pila::rules", app_id = surface.class(), w, h, "initial size");
             configure_shown(&surface, Rectangle::new(loc, (w, h).into()));
         }
+        // A place its app gives (`xterm -geometry +X+Y`: USPosition, or
+        // PPosition) is where X has it now.
+        if surface
+            .size_hints()
+            .is_some_and(|hints| hints.position.is_some())
+        {
+            let asked = surface.last_configure();
+            props.app_position = self.x11_place_asked(&window, &surface, asked.loc, asked.size);
+        }
         // Placed like a Wayland window (centered on the pointer's output,
-        // focused), then X is told where it ended up. A window that asked to
+        // focused), or where its app asked, then X is told where it ended
+        // up. A window that asked to
         // be maximized or fullscreen before mapping (or whose rules say so)
         // gets that size now.
         self.place_new_window_with(window.clone(), props.clone());
@@ -1124,14 +1134,17 @@ impl XwmHandler for Pila {
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
-        // Sizes are honored. Positions only before pila manages the window:
-        // once mapped, pila decides where it goes (like for Wayland windows).
-        // A fullscreen, maximized or snapped window keeps the size it was
-        // given (a game changing resolution would end up smaller and still
-        // marked fullscreen): X is told that size again.
+        // Sizes are honored, and so are places: before Pila manages the
+        // window as they are, after only for a floating window on the
+        // screen and not being dragged (Wine moving its windows, a game
+        // going to 0,0), kept on an output with Pila's title bar on it. A
+        // fullscreen, maximized or snapped window keeps the size and place
+        // it was given (a game changing resolution would end up smaller and
+        // still marked fullscreen): X is told them again.
         let mut geo = surface.last_configure();
-        if self.window_for_x11(&surface).is_some_and(|window| {
-            crate::fill::is_filled(&window) || crate::snap::snapped_side(&window).is_some()
+        let window = self.window_for_x11(&surface);
+        if window.as_ref().is_some_and(|window| {
+            crate::fill::is_filled(window) || crate::snap::snapped_side(window).is_some()
         }) {
             let _ = surface.configure(geo);
             return;
@@ -1142,9 +1155,22 @@ impl XwmHandler for Pila {
         if let Some(h) = h {
             geo.size.h = h as i32;
         }
-        if self.window_for_x11(&surface).is_none() {
-            geo.loc.x = x.unwrap_or(geo.loc.x);
-            geo.loc.y = y.unwrap_or(geo.loc.y);
+        let start = Point::from((x.unwrap_or(geo.loc.x), y.unwrap_or(geo.loc.y)));
+        match window {
+            None => geo.loc = start,
+            Some(window)
+                if start != geo.loc
+                    && self.space.element_location(&window).is_some()
+                    && self.grabbed_window().as_ref() != Some(&window) =>
+            {
+                if let Some(loc) = self.x11_place_asked(&window, &surface, start, geo.size) {
+                    debug!(class = surface.class(), ?loc, "X11 window moves itself");
+                    let extents = surface.frame_extents();
+                    geo.loc = loc - Point::from((extents.left, extents.top));
+                    self.move_window(&window, loc);
+                }
+            }
+            Some(_) => {}
         }
         let _ = surface.configure(geo);
     }
@@ -1506,6 +1532,37 @@ impl Pila {
         if let Err(err) = wm.set_xsettings(settings.into_iter()) {
             warn!(?err, "couldn't set XSETTINGS");
         }
+    }
+
+    /// Where an X11 window whose app asks for X's rectangle `start`, `size`
+    /// (its shadow included) shows: there, but low enough for Pila's title
+    /// bar to stay on the output it's on; `None` if that's on no output.
+    fn x11_place_asked(
+        &self,
+        window: &Window,
+        x11: &X11Surface,
+        start: Point<i32, Logical>,
+        size: smithay::utils::Size<i32, Logical>,
+    ) -> Option<Point<i32, Logical>> {
+        let extents = x11.frame_extents();
+        let shown = Rectangle::new(
+            start + Point::from((extents.left, extents.top)),
+            (
+                size.w - extents.left - extents.right,
+                size.h - extents.top - extents.bottom,
+            )
+                .into(),
+        );
+        let output = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .find(|geo| geo.overlaps(shown))?;
+        let bar = crate::decoration::layout_offset(window, false);
+        Some(Point::from((
+            shown.loc.x,
+            shown.loc.y.max(output.loc.y + bar),
+        )))
     }
 
     /// An X11 app asking for its window to be always on top, or not.
