@@ -334,10 +334,14 @@ const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
 ];
 
 /// Whether `command` locks the screen: swaylock (the default `Mod+L`) or
-/// Noctalia's lock screen (`resources/noctalia.toml`).
+/// Noctalia's lock screen, asked for anywhere in a shell line
+/// (`resources/noctalia.toml` starts Noctalia first if it isn't running).
 fn locks(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
-    words.first() == Some(&"swaylock") || words == ["noctalia", "msg", "session", "lock"]
+    words.first() == Some(&"swaylock")
+        || words
+            .windows(4)
+            .any(|w| w == ["noctalia", "msg", "session", "lock"])
 }
 
 /// The modifier `mod_key` is, as the cheatsheet names it.
