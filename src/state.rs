@@ -951,6 +951,7 @@ impl Pila {
                     return;
                 }
                 self.touch_focus_history(&window);
+                self.remember_parent(&window);
                 self.raise_family(&window);
                 let target = focus_target(&window);
                 self.set_keyboard_focus(exclusive.or(target), serial);

@@ -1060,7 +1060,7 @@ impl XwmHandler for Pila {
             .is_some_and(|focus| focus == surface.clone().into());
         let mut parent = None;
         if let Some(window) = self.window_for_x11(&surface) {
-            parent = self.transient_parent(&window);
+            parent = self.closing_parent(&window);
             self.forget_window(&window);
             self.animate_close(&window);
             self.unmap_window(&window);

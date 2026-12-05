@@ -983,6 +983,46 @@ fn a_closed_dialog_gives_the_focus_to_its_window() {
     assert_eq!(stacking(&state).last().map(String::as_str), Some("parent"));
 }
 
+/// Another app's dialog set on a window through xdg-foreign (a portal's
+/// file chooser: a browser's Save As), whose link the portal ends (its
+/// imported object destroyed) before it closes the dialog, still gives the
+/// focus back to that window, though another was focused in between.
+#[test]
+fn a_portal_dialog_closed_gives_the_focus_to_its_window() {
+    use wayland_protocols::xdg::foreign::zv2::client::{
+        zxdg_exporter_v2::ZxdgExporterV2, zxdg_importer_v2::ZxdgImporterV2,
+    };
+    let mut pila = TestPila::start();
+    let app = pila.client();
+    let window = app.window("browser").size(500, 400).create();
+    pila.wait_focus("browser");
+    let exporter: ZxdgExporterV2 = app.bind("zxdg_exporter_v2", 1);
+    let _exported = exporter.export_toplevel(&app.surface(window), &app.qh, "exported".into());
+    app.flush();
+    app.wait_logged("exported", "Handle");
+    let event = app.logged("exported").join(" ");
+    let handle = event.split('"').nth(1).unwrap().to_string();
+
+    let portal = pila.client();
+    let importer: ZxdgImporterV2 = portal.bind("zxdg_importer_v2", 1);
+    let imported = importer.import_toplevel(handle, &portal.qh, "imported".into());
+    let dialog = portal.window("chooser").size(200, 100).create();
+    pila.wait_focus("chooser");
+    imported.set_parent_of(&portal.surface(dialog));
+    portal.roundtrip();
+    let other = pila.client();
+    other.window("terminal").size(100, 100).create();
+    pila.wait_focus("terminal");
+    pila.combo("Super+Tab");
+    pila.wait("back on the dialog", |s| {
+        s["focused"] == "chooser" && s["switch"].is_null()
+    });
+
+    imported.destroy();
+    portal.destroy(dialog);
+    pila.wait_focus("browser");
+}
+
 #[test]
 fn a_modal_dialog_minimized_alone_doesnt_take_the_parents_focus() {
     let mut pila = TestPila::start();

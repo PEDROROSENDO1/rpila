@@ -935,8 +935,9 @@ Key flows and invariants:
   `focus_recent_window`: the most recent window on screen in that history, the top one only if
   none is. Never the top one first: an always-on-top window always is. A focused dialog that
   closes or unmaps (Wayland or X11) gives it to its window instead, if that one is on screen,
-  though another was focused since (`focus_after_closing`, its `transient_parent` looked up
-  before it went). Every change to a switch
+  though another was focused since (`focus_after_closing`, with `closing_parent` looked up
+  before it went: its `transient_parent`, else the one `remember_parent` kept when it last got
+  the focus, for a portal's dialog whose xdg-foreign link the portal ends before closing it). Every change to a switch
   (`cycle_focus`, `end_switch`, `forget_in_switch`) calls `Pila::switch_changed`, and the IPC's
   `switch` subscribers get it at the end of that loop iteration (`send_switch_events`, called
   every iteration: a switch can end where it started, with nothing to draw): its windows' ids,

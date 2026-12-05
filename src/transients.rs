@@ -28,6 +28,13 @@ use smithay::{
 
 use crate::{workspaces::is_override_redirect, Pila};
 
+/// The window a dialog was set on when it last got the focus
+/// (`Pila::remember_parent`): a portal's dialog, set on an app's window
+/// through xdg-foreign, loses that link (its imported object destroyed)
+/// before it closes.
+#[derive(Default)]
+struct ParentWhenFocused(std::cell::RefCell<Option<Window>>);
+
 /// Whether `parent` is the window `child` is set on (`managed`: the
 /// managed windows, for X11's group transients).
 fn is_parent_of<'a>(
@@ -143,6 +150,26 @@ impl Pila {
         self.managed_windows()
             .find(|w| is_parent_of(w, window, || self.managed_boxed()))
             .cloned()
+    }
+
+    /// `window` gets the focus: the window it's set on now, if any, is kept
+    /// for `closing_parent`.
+    pub(crate) fn remember_parent(&self, window: &Window) {
+        let parent = self.transient_parent(window);
+        let kept = window.user_data().get_or_insert(ParentWhenFocused::default);
+        *kept.0.borrow_mut() = parent;
+    }
+
+    /// The window `window`, closing or unmapped, was set on: now, or else
+    /// when it last had the focus (`remember_parent`).
+    pub(crate) fn closing_parent(&self, window: &Window) -> Option<Window> {
+        self.transient_parent(window).or_else(|| {
+            window
+                .user_data()
+                .get::<ParentWhenFocused>()
+                .and_then(|kept| kept.0.borrow().clone())
+                .filter(|parent| parent != window)
+        })
     }
 
     /// The windows set on `window`, back to front.

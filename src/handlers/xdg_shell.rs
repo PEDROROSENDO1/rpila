@@ -68,7 +68,7 @@ impl XdgShellHandler for Pila {
 
         let mut parent = None;
         if let Some(window) = self.window_for_surface(wl_surface) {
-            parent = self.transient_parent(&window);
+            parent = self.closing_parent(&window);
             self.forget_window(&window);
             self.animate_close(&window);
             self.unmap_window(&window);
@@ -558,7 +558,7 @@ impl Pila {
         let app_id = crate::foreign_toplevel::app_id(&window);
         debug!(app_id, "window unmapped by its client");
         let was_focused = self.focused_window().as_ref() == Some(&window);
-        let parent = self.transient_parent(&window);
+        let parent = self.closing_parent(&window);
         self.forget_window(&window);
         self.unmap_window(&window);
         self.windows

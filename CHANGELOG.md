@@ -13,7 +13,8 @@
   its program runs on the lock screen, and only that one.
 - **Changed:** closing a dialog gives the focus back to its window, as other desktops do, even
   when another window was focused in between (a look at a terminal before confirming a Save As),
-  instead of to that other window.
+  instead of to that other window; a file chooser a portal opens for an app (a browser's Save As)
+  too.
 - **Fixed:** text or files dragged from a Wayland app can be dropped on an X11 app, and from one
   X11 app on another: such drags went nowhere.
 - **Fixed:** a drag and drop whose app quits (or crashes) mid-drag ends there: the window under
