@@ -291,6 +291,10 @@ impl Pila {
             rect = rect.merge(bar);
         }
         if self.fills_output(window) {
+            // With the black around a fullscreen one smaller than its output.
+            if let Some(black) = self.fullscreen_backdrop(window) {
+                rect = rect.merge(black);
+            }
             return Some(rect);
         }
         Some(grown(rect, self.shadow_margin()))

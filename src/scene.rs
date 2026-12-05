@@ -29,7 +29,7 @@ impl Pila {
             Under::Layer(_, surface, origin)
             | Under::Window(_, Hit::Surface(surface, origin))
             | Under::Lock(surface, origin) => Some((surface, origin)),
-            Under::Window(_, Hit::Decoration(_)) => None,
+            Under::Window(_, Hit::Decoration(_) | Hit::Backdrop) => None,
         }
     }
 
@@ -195,7 +195,7 @@ impl Pila {
 
     /// The topmost window under `pos` and what part of it was hit. Per window,
     /// front to back as it's drawn: client surfaces (incl. popups), title bar,
-    /// resize border.
+    /// resize border, the black around it in fullscreen.
     /// Ignores layer surfaces; use `under` for anything input-related.
     /// Passes over the window an app's drag carries (`toplevel_drag.rs`):
     /// always under the pointer, it's never the drop target.
@@ -219,8 +219,12 @@ impl Pila {
                     return Some((window.clone(), Hit::Decoration(Decoration::TitleBar(part))));
                 }
             }
-            decoration::border_edges(window, loc, pos)
-                .map(|edges| (window.clone(), Hit::Decoration(Decoration::Border(edges))))
+            if let Some(edges) = decoration::border_edges(window, loc, pos) {
+                return Some((window.clone(), Hit::Decoration(Decoration::Border(edges))));
+            }
+            self.fullscreen_backdrop(window)
+                .filter(|black| black.to_f64().contains(pos))
+                .map(|_| (window.clone(), Hit::Backdrop))
         })
     }
 
@@ -512,6 +516,10 @@ impl Pila {
             opaque,
             title_bar,
             flash: crate::bell::flash(window, loc),
+            // Where it is on screen only: not a preview of it elsewhere.
+            black: (self.space.element_location(window) == Some(loc))
+                .then(|| self.fullscreen_black(window))
+                .flatten(),
             rounding,
             backdrop_rounding,
             shadow,
@@ -564,6 +572,10 @@ impl Under {
 pub enum Hit {
     Surface(WlSurface, Point<f64, Logical>),
     Decoration(Decoration),
+    /// The black around a fullscreen window smaller than its output
+    /// (`Pila::fullscreen_backdrop`): a click there is the window's, and
+    /// reaches nothing below it.
+    Backdrop,
 }
 
 /// Whether a client draws past `window`'s geometry what a shadow would be

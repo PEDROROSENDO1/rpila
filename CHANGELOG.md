@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** a fullscreen window that stays smaller than the monitor (a game of a fixed size, or
+  at a lower resolution) is centered on black, as the protocol asks, instead of sitting in the
+  top-left corner with the desktop showing around it; a click on the black no longer reaches the
+  windows below.
 - **Added:** Escape cancels `Mod+Tab` (the window you started from keeps the focus), and the
   arrow keys step through it while `Mod` is held.
 - **Fixed:** the windows `Mod+Tab` only passes over no longer lose their urgency, and no longer

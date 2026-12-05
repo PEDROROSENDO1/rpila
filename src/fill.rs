@@ -5,10 +5,11 @@
 use std::cell::RefCell;
 
 use smithay::{
+    backend::renderer::element::solid::SolidColorBuffer,
     desktop::Window,
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size},
 };
 use tracing::debug;
 
@@ -191,7 +192,12 @@ impl Pila {
                 let _ = x11.set_fullscreen(fullscreen);
                 crate::xwayland::configure_shown(x11, output_geo);
             }
-            self.place_window(window, output_geo.loc, raise);
+            let loc = if fullscreen {
+                fullscreen_location(output_geo, window.geometry().size)
+            } else {
+                output_geo.loc
+            };
+            self.place_window(window, loc, raise);
         } else {
             // The saved geometry, or (if the window started out filled, as
             // a terminal configured to open maximized) two thirds of its
@@ -362,5 +368,70 @@ fn set_state(
         states.set(state);
     } else {
         states.unset(state);
+    }
+}
+
+/// The buffer of the black behind a fullscreen window (`Pila::fullscreen_black`).
+#[derive(Default)]
+struct FullscreenBlack(RefCell<SolidColorBuffer>);
+
+/// Where a fullscreen window of `size` goes on an output of `area`: its
+/// corner when it fills it (or draws bigger), else centered, as xdg-shell
+/// asks of a surface smaller than the output (a game of a fixed size);
+/// black fills the rest (`Pila::fullscreen_backdrop`).
+pub(crate) fn fullscreen_location(
+    area: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Point<i32, Logical> {
+    if size.is_empty() {
+        return area.loc;
+    }
+    let x = ((area.size.w - size.w) / 2).max(0);
+    let y = ((area.size.h - size.h) / 2).max(0);
+    area.loc + Point::from((x, y))
+}
+
+impl Pila {
+    /// A fullscreen window committed a size: centered on its output if it's
+    /// smaller (`fullscreen_location`), back in the corner once it fills it.
+    pub(crate) fn fullscreen_committed(&mut self, window: &Window) {
+        if !fill_state(window).1 {
+            return;
+        }
+        let Some(loc) = self.space.element_location(window) else {
+            return;
+        };
+        let Some(area) = self.output_geometry_for_window(window, false) else {
+            return;
+        };
+        let wanted = fullscreen_location(area, window.geometry().size);
+        if wanted != loc {
+            self.place_window(window, wanted, false);
+        }
+    }
+
+    /// The black to draw behind a fullscreen window smaller than its output
+    /// (`fullscreen_backdrop`), in a buffer of its own (element ids must be
+    /// unique in a frame).
+    pub(crate) fn fullscreen_black(
+        &self,
+        window: &Window,
+    ) -> Option<(SolidColorBuffer, Rectangle<i32, Logical>)> {
+        let rect = self.fullscreen_backdrop(window)?;
+        let black = window.user_data().get_or_insert(FullscreenBlack::default);
+        let mut buffer = black.0.borrow_mut();
+        buffer.update(rect.size, [0.0, 0.0, 0.0, 1.0]);
+        Some((buffer.clone(), rect))
+    }
+
+    /// The black behind a fullscreen window smaller than its output: the
+    /// output's rect, or `None` when the window covers it.
+    pub(crate) fn fullscreen_backdrop(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        if !fill_state(window).1 {
+            return None;
+        }
+        let geo = self.space.element_geometry(window)?;
+        let area = self.output_geometry_for_window(window, false)?;
+        (!geo.contains_rect(area)).then_some(area)
     }
 }

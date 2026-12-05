@@ -184,7 +184,8 @@ bindings:
 
 **Maximize and fullscreen.** `Mod+M` and `Mod+Up` maximize the focused window (filling the monitor
 while leaving space for panels); `Mod+F` toggles fullscreen. Press again to restore. By default,
-maximized and fullscreen windows have square corners and no shadow.
+maximized and fullscreen windows have square corners and no shadow. A fullscreen window that
+stays smaller than the monitor (a game at a lower resolution) is centered on black.
 
 **Gaps.** Setting `gaps` adds spacing (in logical pixels) around maximized windows and around and
 between snapped halves and quarters. When `gaps` is non-zero, maximized windows keep their rounded

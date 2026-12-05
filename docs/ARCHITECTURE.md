@@ -528,7 +528,7 @@ Key flows and invariants:
   surfaces below them (drawn above the windows too, `render::lower_layer_popups`, so a bottom
   panel's menu opens over a maximized window; with the surface while it animates, and with it
   under the overview), the windows (`window_under`, giving a `Hit`: a client surface or a part
-  Pila draws or handles, such as its title bar), then the layer surfaces below; while locked, only the lock surface of the
+  Pila draws or handles, such as its title bar or the black around a fullscreen window), then the layer surfaces below; while locked, only the lock surface of the
   output under the point (`Under::Lock`). `surface_under` is the client surface for pointer
   focus, `None` over Pila's decorations. The modal panels sit above both: `modal_panel` names
   the one shown (share picker, color picker, apps' shortcuts, capture permission, quit dialog),
@@ -2129,7 +2129,15 @@ Key flows and invariants:
   to is answered with the state it has) or snapped, from anywhere (`set_fill_state_on`,
   `request_fill_state`, `snap_window`, a drag's edge preview), and has no maximize button
   (minimize takes its place: `decoration::title_bar_part`) or resize border; fullscreen it
-  still goes.
+  still goes. A fullscreen window that stays smaller than its output (a game of a fixed size,
+  or one that changes resolution) is centered on it (`fullscreen_location`, on going fullscreen
+  and again on each commit of a new size, `Pila::fullscreen_committed`) over black, as xdg-shell
+  asks: `fullscreen_backdrop` is the output's rect while the window doesn't cover it, drawn
+  behind the window as part of it (`SceneWindow::black`, `Pila::fullscreen_black`; on screen
+  only, not in an overview's preview), in its redraw rect (`window_visual_rect`), and hit as
+  the window's (`Hit::Backdrop`): a click there focuses it and reaches nothing below, and no
+  client surface gets the pointer. Such a window doesn't tear (`Scene::tears` wants its frame
+  over the whole output).
 - **Decorations** (`decoration.rs`): Pila prefers server-side and honors client requests
   (`handlers/xdg_shell.rs`); clients that don't bind xdg-decoration (GTK, weston) draw
   their own, and get Pila's bar too only by a `title-bar = true` rule. A decorated window's

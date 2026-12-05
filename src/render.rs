@@ -349,6 +349,9 @@ pub struct SceneWindow {
     pub title_bar: Option<SceneTitleBar>,
     /// The bell's flash over the window and its title bar (`bell.rs`).
     pub flash: Option<(SolidColorBuffer, Rectangle<i32, Logical>)>,
+    /// Black behind a fullscreen window smaller than its output, over the
+    /// whole output (`Pila::fullscreen_black`).
+    pub black: Option<(SolidColorBuffer, Rectangle<i32, Logical>)>,
     /// Its rounded corners, if any (`rounded.rs`).
     pub rounding: Option<Rounding>,
     /// The corners of a blur behind it: `rounding`'s, or the configured
@@ -394,6 +397,9 @@ impl SceneWindow {
         }
         if let Some((_, flash)) = &self.flash {
             rect = rect.merge(*flash);
+        }
+        if let Some((_, black)) = &self.black {
+            rect = rect.merge(*black);
         }
         if let Some(shadow) = &self.shadow {
             rect = rect.merge(shadow.rect());
@@ -989,9 +995,9 @@ pub enum Surfaces {
 }
 
 /// One window's elements (front to back): its flash, popups (each with its
-/// blurred backdrop) and surfaces, its title bar, its blurred backdrop, then
-/// its shadow. The last two are part of it wherever it's drawn (a texture that
-/// animates, or a slide). From `first_popup` on: what's behind that popup
+/// blurred backdrop) and surfaces, its title bar, its blurred backdrop, the
+/// black around it in fullscreen, then its shadow. The last three are part of
+/// it wherever it's drawn (a texture that animates, or a slide). From `first_popup` on: what's behind that popup
 /// (its flash is in front of them all).
 #[allow(clippy::too_many_arguments)]
 fn single_window_elements(
@@ -1097,6 +1103,17 @@ fn single_window_elements(
             // Whole whatever its opacity: that's of what it draws.
             elements.extend(backdrop(&surface, output_location, scale, 1.0));
         }
+    }
+    // Behind all of it.
+    if let Some((buffer, rect)) = &entry.black {
+        elements.push(solid_element(
+            renderer,
+            buffer,
+            rect.loc - output_location,
+            None,
+            entry.alpha,
+            scale,
+        ));
     }
     if let (Some(shadow), Some(shaders)) = (&entry.shadow, shaders) {
         elements.push(PilaRenderElement::Shadow(ShadowElement::new(

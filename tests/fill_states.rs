@@ -473,6 +473,64 @@ fn a_window_of_a_fixed_size_still_goes_fullscreen() {
     });
 }
 
+/// A fullscreen window that stays smaller than the output (a game of a
+/// fixed size) is centered on it, with black around it, as xdg-shell asks;
+/// a click on the black reaches no window below.
+#[test]
+fn a_fullscreen_window_smaller_than_the_output_is_centered_on_black() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client
+        .window("below")
+        .size(1000, 700)
+        .color([0xff, 0x20, 0x80, 0x20])
+        .create();
+    pila.wait_focus("below");
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    // It keeps drawing at its own size, whatever the configure says.
+    client.set_auto_draw(a, false);
+    client.request(a, |t| t.set_fullscreen(None));
+    client.wait_configure(a, "fullscreen", |c| c.has(states::FULLSCREEN));
+    client.draw(a, Some((400, 300)));
+    pila.wait("a centered", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (440, 250, 400, 300)
+    });
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    pila.wait_pixel(1270.0, 790.0, [0, 0, 0, 255]);
+    pila.settle();
+    client.roundtrip();
+    pila.click_at(10.0, 10.0);
+    pila.stays(
+        "a keeps the focus",
+        std::time::Duration::from_millis(300),
+        |s| s["focused"] == "a",
+    );
+    // A game that changes its resolution is centered again, and once it
+    // fills the output, there's no black left.
+    client.draw(a, Some((640, 480)));
+    pila.wait("a centered again", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (320, 160, 640, 480)
+    });
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    client.draw(a, Some((1280, 800)));
+    pila.wait("a fills the output", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 0, 1280, 800)
+    });
+    pila.wait_pixel_is(10.0, 10.0, "a's own", |px| px != [0, 0, 0, 255]);
+    client.draw(a, Some((400, 300)));
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    // Back out of fullscreen: no black left behind.
+    client.set_auto_draw(a, true);
+    client.request(a, |t| t.unset_fullscreen());
+    pila.wait_pixel_is(10.0, 10.0, "not black", |px| px != [0, 0, 0, 255]);
+}
+
 /// A window whose minimum size grew while it was maximized (an app showing
 /// a panel it needs room for) is restored at least that big, and inside the
 /// output, not at its old size spilling past the edge.
