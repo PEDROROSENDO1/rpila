@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed:** closing a dialog gives the focus back to its window, as other desktops do, even
+  when another window was focused in between (a look at a terminal before confirming a Save As),
+  instead of to that other window.
 - **Fixed:** text or files dragged from a Wayland app can be dropped on an X11 app, and from one
   X11 app on another: such drags went nowhere.
 - **Fixed:** a drag and drop whose app quits (or crashes) mid-drag ends there: the window under

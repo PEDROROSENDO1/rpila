@@ -336,6 +336,16 @@ impl Pila {
         self.focus_window(next, SERIAL_COUNTER.next_serial());
     }
 
+    /// The focused window closed: the window it was set on (a dialog's,
+    /// `transient_parent`, looked up before it went) if that's on the
+    /// screen, though another was focused since; else `focus_recent_window`.
+    pub(crate) fn focus_after_closing(&mut self, parent: Option<Window>) {
+        match parent.filter(|p| self.space.elements().any(|w| w == p)) {
+            Some(parent) => self.focus_window(Some(parent), SERIAL_COUNTER.next_serial()),
+            None => self.focus_recent_window(),
+        }
+    }
+
     /// Forget a window off the `Space` (parked or minimized) whose client
     /// went away.
     pub fn forget_off_space(&mut self, window: &Window) {

@@ -962,6 +962,26 @@ fn the_parent_gets_the_focus_again_when_its_modal_dialog_closes() {
     pila.wait_focus("parent");
 }
 
+/// A dialog closed gives the focus back to its window, though another one
+/// was focused in between (Save As, a look at a terminal, back to confirm).
+#[test]
+fn a_closed_dialog_gives_the_focus_to_its_window() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let (_, child) = parent_and_child(&mut pila, &client);
+    let other = pila.client();
+    other.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    pila.combo("Super+Tab");
+    pila.wait("back on the dialog", |s| {
+        s["focused"] == "child" && s["switch"].is_null()
+    });
+    client.destroy(child);
+    pila.wait_focus("parent");
+    let state = pila.state();
+    assert_eq!(stacking(&state).last().map(String::as_str), Some("parent"));
+}
+
 #[test]
 fn a_modal_dialog_minimized_alone_doesnt_take_the_parents_focus() {
     let mut pila = TestPila::start();

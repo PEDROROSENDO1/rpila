@@ -1034,7 +1034,9 @@ impl XwmHandler for Pila {
             .get_keyboard()
             .and_then(|k| k.current_focus())
             .is_some_and(|focus| focus == surface.clone().into());
+        let mut parent = None;
         if let Some(window) = self.window_for_x11(&surface) {
+            parent = self.transient_parent(&window);
             self.forget_window(&window);
             self.animate_close(&window);
             self.unmap_window(&window);
@@ -1043,7 +1045,7 @@ impl XwmHandler for Pila {
             let _ = surface.set_mapped(false);
         }
         if was_focused {
-            self.focus_recent_window();
+            self.focus_after_closing(parent);
         }
         self.queue_redraw();
         self.arm_xwayland_idle_check();

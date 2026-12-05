@@ -1501,6 +1501,28 @@ fn clicking_the_parent_of_a_modal_x11_dialog_focuses_the_dialog() {
     assert_eq!(stacking(&state), vec!["other", "XParent", "XDialog"]);
 }
 
+/// An X11 dialog closed gives the focus back to its window, though another
+/// one was focused in between.
+#[test]
+fn a_closed_x11_dialog_gives_the_focus_to_its_window() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let (_, dialog) = x11_parent_and_dialog(&mut pila, &x, false);
+    let client = pila.client();
+    client.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    pila.combo("Super+Tab");
+    pila.wait("back on the dialog", |s| {
+        s["focused"] == "XDialog" && s["switch"].is_null()
+    });
+    x.conn.unmap_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    let state = pila.wait_focus("XParent");
+    assert_eq!(stacking(&state).last().map(String::as_str), Some("XParent"));
+}
+
 /// A modal X11 dialog set on its group's leader, an unmapped window (as Qt
 /// does for a dialog without a parent, and Java with its shared owner frame),
 /// belongs to the group's main window: clicking that one focuses the dialog,

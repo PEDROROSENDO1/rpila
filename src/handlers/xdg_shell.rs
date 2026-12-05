@@ -66,13 +66,15 @@ impl XdgShellHandler for Pila {
 
         let was_focused = self.keyboard_focus().as_ref() == Some(wl_surface);
 
+        let mut parent = None;
         if let Some(window) = self.window_for_surface(wl_surface) {
+            parent = self.transient_parent(&window);
             self.forget_window(&window);
             self.animate_close(&window);
             self.unmap_window(&window);
         }
         if was_focused {
-            self.focus_recent_window();
+            self.focus_after_closing(parent);
         }
         // Its menu's grab ends with it, though the app may keep the menu's
         // objects (it destroys its surface after this request): seen to
@@ -556,13 +558,14 @@ impl Pila {
         let app_id = crate::foreign_toplevel::app_id(&window);
         debug!(app_id, "window unmapped by its client");
         let was_focused = self.focused_window().as_ref() == Some(&window);
+        let parent = self.transient_parent(&window);
         self.forget_window(&window);
         self.unmap_window(&window);
         self.windows
             .unmapped
             .push(Window::new_wayland_window(toplevel));
         if was_focused {
-            self.focus_recent_window();
+            self.focus_after_closing(parent);
         }
         self.refresh_pointer_focus();
         true

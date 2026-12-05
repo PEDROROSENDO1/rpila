@@ -909,7 +909,10 @@ Key flows and invariants:
   to go somewhere else (the focused window closed, unmapped, minimized or left the workspace, a
   launcher that held the keyboard went away, the session unlocked) it goes through
   `focus_recent_window`: the most recent window on screen in that history, the top one only if
-  none is. Never the top one first: an always-on-top window always is. Every change to a switch
+  none is. Never the top one first: an always-on-top window always is. A focused dialog that
+  closes or unmaps (Wayland or X11) gives it to its window instead, if that one is on screen,
+  though another was focused since (`focus_after_closing`, its `transient_parent` looked up
+  before it went). Every change to a switch
   (`cycle_focus`, `end_switch`, `forget_in_switch`) calls `Pila::switch_changed`, and the IPC's
   `switch` subscribers get it at the end of that loop iteration (`send_switch_events`, called
   every iteration: a switch can end where it started, with nothing to draw): its windows' ids,
