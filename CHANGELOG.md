@@ -22,6 +22,13 @@
 - **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
   whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
   100 ms or more (longer each time it happened again).
+- **Changed:** an X11 window no longer takes the keyboard as it opens when its app had no input
+  since your last in the focused X11 window, or asks not to be focused (`_NET_WM_USER_TIME`): a late
+  popup of Steam, a chat app or Wine opens just below the window you're in, marked urgent, instead
+  of taking what you type (and minimizing a game). Utility windows and toolbars open unfocused;
+  docks, desktop windows and notifications never take the keyboard; an app bringing its window to
+  the front with a request older than your last input only marks it urgent. A window rule's
+  `open-focused = true` keeps the old behavior for an app.
 - **Fixed:** an X11 window Pila raises without focusing it (one behind that its app maximizes) is
   raised for X too: X kept it below, and handed drags and pointer queries to the window it thought
   was on top.

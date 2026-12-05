@@ -1251,8 +1251,17 @@ steal focus.
 
 **X11 window requests:** An X11 app can make its window always on top, show it on all workspaces,
 or ask for attention (`_NET_WM_STATE`), as Pila's own actions do. An app bringing one of its windows
-to the front (`_NET_ACTIVE_WINDOW`) gets it only while one of its windows has the focus; otherwise
-the window is marked urgent, as a Wayland app's request without user input is.
+to the front (`_NET_ACTIVE_WINDOW`) gets it only while one of its windows has the focus, and not
+for a request older than your last input there; otherwise the window is marked urgent, as a Wayland
+app's request without user input is.
+
+**X11 focus stealing:** An X11 window that opens without your asking (a popup that took long to come
+while you went on typing in another X11 window, or one its app opens in the background) doesn't take
+the keyboard: it opens just below the window you're in, marked urgent. Pila tells by the time of the
+app's last input, which most X11 toolkits and Wine give (`_NET_WM_USER_TIME`); a window whose app
+gives none (`xterm`) takes the focus as any window does. Palettes and toolbars open unfocused on top,
+and docks, desktop windows and notifications never take the keyboard. A window rule's
+`open-focused = true` lets an app's windows take the focus whatever their time.
 
 **X11 window places:** An X11 window opens where its app asks if it gives a place
 (`xterm -geometry +100+50`), else centered like any window; an app moving its own floating window

@@ -2019,7 +2019,8 @@ Key flows and invariants:
     to it.
     Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). A window
     that takes no input (`xwayland::takes_no_input`: `WM_HINTS` input False and no `WM_TAKE_FOCUS`,
-    xclock or conky, or a splash screen, `xwayland::is_splash`) is only raised by `focus_window`,
+    xclock or conky, a splash screen, `xwayland::is_splash`, or a dock, desktop or notification by
+    its `_NET_WM_WINDOW_TYPE`) is only raised by `focus_window`,
     opening or clicked: the keyboard stays where it was, and `focus_recent_window` passes over it,
     as `focus_after_closing` does when its dialog closes (the keyboard would stay on the dialog gone).
     A splash screen isn't in Mod+Tab either (`switch_order`); it and a window with
@@ -2035,7 +2036,19 @@ Key flows and invariants:
     and those marks go back to X wherever they change (`stacking.rs`'s setters,
     `Pila::set_urgent`), since Smithay decides a TOGGLE from X's property; set before mapping (and
     `WM_HINTS` urgency) they hold from `map_window_request`, a rule winning; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
-    while the focused window is the same app's (X has no tokens), else marks the window urgent.
+    while the focused window is the same app's (X has no tokens) and the request's time isn't older
+    than that window's last input, else marks the window urgent.
+  - *Focus stealing* (`x11_focus.rs`): X has no activation tokens, so a new X11 window's
+    `_NET_WM_USER_TIME` (on the window its `_NET_WM_USER_TIME_WINDOW` names, as GTK sets it) tells
+    whether it answers the input you're giving: 0 (its app asks not to be focused), or older than
+    the focused X11 window's own (`x11_focus::older`, across X's wrap), and it opens unfocused just
+    below the focused window and its family, urgent (`OnMap::Behind`, `Pila::open_behind`, after a
+    fill state raised it). No property at all (xterm) isn't 0: focused as before; a dialog of the
+    focused window's family is compared only for 0; a Wayland window focused has no X time, so only
+    0 counts. Utility windows and toolbars open on top unfocused (`OnMap::Unfocused`). A rule's
+    `open-focused` wins (`map_window_request`). `x11_focus::UserTimes` is Pila's own X client,
+    connected as Xwayland is ready and dropped with it (`kill_xwayland`); its reads wait on X, but
+    only on a map or an activation, which Smithay's window manager handles with reads of its own.
     An app's own `ConfigureWindow`
     (`configure_request`) sets its size and place (a managed window's only while it's in the `Space`
     and not grabbed), never a filled or snapped one's, which X is told again; a window that gives

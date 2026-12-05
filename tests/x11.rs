@@ -274,6 +274,61 @@ impl X11 {
         self.root_message(window, "_NET_WM_STATE", [u32::from(add), a, b, 1, 0]);
     }
 
+    /// `_NET_WM_USER_TIME` of `window`: the X server time of the last
+    /// input its app had, as toolkits set it.
+    fn set_user_time(&self, window: u32, time: u32) {
+        let property = self.atom("_NET_WM_USER_TIME");
+        self.conn
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                property,
+                AtomEnum::CARDINAL,
+                &[time],
+            )
+            .unwrap();
+    }
+
+    /// A window that isn't mapped, which `window` names as its
+    /// `_NET_WM_USER_TIME_WINDOW` (as GTK does), with `time` on it.
+    fn set_user_time_window(&self, window: u32, time: u32) {
+        let holder = self.conn.generate_id().unwrap();
+        self.conn
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                holder,
+                self.root,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .unwrap();
+        self.set_user_time(holder, time);
+        let property = self.atom("_NET_WM_USER_TIME_WINDOW");
+        self.conn
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                property,
+                AtomEnum::WINDOW,
+                &[holder],
+            )
+            .unwrap();
+    }
+
+    /// `_NET_WM_WINDOW_TYPE` of `window`: `kind`.
+    fn set_window_type(&self, window: u32, kind: &str) {
+        let (property, kind) = (self.atom("_NET_WM_WINDOW_TYPE"), self.atom(kind));
+        self.conn
+            .change_property32(PropMode::REPLACE, window, property, AtomEnum::ATOM, &[kind])
+            .unwrap();
+    }
+
     fn pump(&self) {
         while let Some(event) = self.conn.poll_for_event().unwrap() {
             self.events.borrow_mut().push(event);
@@ -575,6 +630,187 @@ fn an_x11_window_that_takes_no_input_leaves_the_focus_where_it_is() {
     pila.stays("the focus on w", Duration::from_millis(300), |s| {
         s["focused"] == "w"
     });
+}
+
+/// An X11 window whose app had no input since the focused window's last
+/// (`_NET_WM_USER_TIME` older than that one's, read through
+/// `_NET_WM_USER_TIME_WINDOW` too) or that asks not to be focused (0) opens
+/// just below the focused window, urgent, without the keyboard: a late
+/// popup doesn't take what you're typing. One with a newer time, or none
+/// at all, takes the focus as before, and so do a dialog of the focused
+/// window's and a window a rule opens focused.
+#[test]
+fn an_x11_window_without_recent_input_opens_behind_the_focused_one() {
+    let mut pila =
+        TestPila::with_config("[[window-rule]]\napp-id = \"Ruled\"\nopen-focused = true\n");
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let open = |class: &str, time: Option<u32>, indirect: bool| {
+        let id = x.unmapped_window(class, (200, 200), 0xff0000, false);
+        match (time, indirect) {
+            (Some(time), false) => x.set_user_time(id, time),
+            (Some(time), true) => x.set_user_time_window(id, time),
+            (None, _) => {}
+        }
+        x.conn.map_window(id).unwrap();
+        x.conn.flush().unwrap();
+        id
+    };
+    let busy = open("Busy", Some(5000), false);
+    pila.wait_focus("Busy");
+    for (class, time, indirect) in [
+        ("Late", 1000, false),
+        ("Zero", 0, false),
+        ("Indirect", 1000, true),
+    ] {
+        open(class, Some(time), indirect);
+        pila.wait(&format!("{class} mapped, urgent"), |s| {
+            window_in(s, class).is_some_and(|w| w["mapped"] == true && w["urgent"] == true)
+        });
+        let state = pila.state();
+        assert_eq!(state["focused"], "Busy", "{class}");
+        let stack = stacking(&state);
+        assert_eq!(
+            &stack[stack.len() - 2..],
+            [class, "Busy"],
+            "{class} just below the focused window"
+        );
+    }
+    // A dialog of the focused window's, with the time of an older click:
+    // the app's own.
+    let dialog = x.unmapped_window("Dialog", (100, 100), 0x00ff00, false);
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            dialog,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[busy],
+        )
+        .unwrap();
+    x.set_user_time(dialog, 4000);
+    x.conn.map_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Dialog");
+    x.conn.unmap_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Busy");
+    // A rule's `open-focused` wins.
+    open("Ruled", Some(1000), false);
+    pila.wait_focus("Ruled");
+    open("Fresh", Some(6000), false);
+    pila.wait_focus("Fresh");
+    open("NoTime", None, false);
+    pila.wait_focus("NoTime");
+    // A Wayland window has no X time to compare with: only 0 keeps the
+    // focus where it is.
+    let client = pila.client();
+    client.window("w").size(200, 200).create();
+    pila.wait_focus("w");
+    open("Older", Some(1), false);
+    pila.wait_focus("Older");
+    client.window("w2").size(200, 200).create();
+    pila.wait_focus("w2");
+    open("Zero2", Some(0), false);
+    pila.wait("Zero2 urgent", |s| {
+        window_in(s, "Zero2").is_some_and(|w| w["urgent"] == true)
+    });
+    assert_eq!(pila.state()["focused"], "w2");
+}
+
+/// An X11 utility window or toolbar (a palette) opens on top without the
+/// keyboard, and takes it when clicked; a dock, a desktop or a notification
+/// never takes it.
+#[test]
+fn x11_utility_windows_open_unfocused_and_docks_never_take_the_focus() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    x.window("Main", (300, 300), 0xff0000);
+    pila.wait_focus("Main");
+    let click = |pila: &mut TestPila, class: &str| {
+        let (gx, gy, ..) = rect(&x11_window(&pila.state(), class).unwrap()["geometry"]);
+        pila.click_at(gx as f64 + 10.0, gy as f64 + 10.0);
+    };
+    for (class, kind, at) in [
+        ("Palette", "_NET_WM_WINDOW_TYPE_UTILITY", (20, 450)),
+        ("Tools", "_NET_WM_WINDOW_TYPE_TOOLBAR", (200, 600)),
+        ("Dock", "_NET_WM_WINDOW_TYPE_DOCK", (900, 600)),
+        ("Desktop", "_NET_WM_WINDOW_TYPE_DESKTOP", (1100, 600)),
+        ("Note", "_NET_WM_WINDOW_TYPE_NOTIFICATION", (900, 100)),
+    ] {
+        let id = x.unmapped_window(class, (100, 100), 0x00ff00, false);
+        x.set_window_type(id, kind);
+        let hints = x11rb::properties::WmSizeHints {
+            position: Some((
+                x11rb::properties::WmSizeHintsSpecification::UserSpecified,
+                at.0,
+                at.1,
+            )),
+            ..Default::default()
+        };
+        hints.set_normal_hints(&x.conn, id).unwrap();
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().x(at.0).y(at.1))
+            .unwrap();
+        x.conn.map_window(id).unwrap();
+        x.conn.flush().unwrap();
+        pila.wait(&format!("{class} on top"), |s| {
+            stacking(s).last().map(String::as_str) == Some(class)
+        });
+        let state = pila.state();
+        assert_eq!(state["focused"], "Main", "{class} took the focus");
+        assert_eq!(
+            window_in(&state, class).unwrap()["urgent"],
+            false,
+            "{class}"
+        );
+        click(&mut pila, "Main");
+        pila.wait("Main on top", |s| {
+            stacking(s).last().map(String::as_str) == Some("Main")
+        });
+        click(&mut pila, class);
+        if kind.ends_with("UTILITY") || kind.ends_with("TOOLBAR") {
+            pila.wait_focus(class);
+            click(&mut pila, "Main");
+            pila.wait_focus("Main");
+        } else {
+            pila.wait(&format!("{class} raised"), |s| {
+                stacking(s).last().map(String::as_str) == Some(class)
+            });
+            pila.stays(
+                &format!("Main focused, not {class}"),
+                Duration::from_millis(200),
+                |s| s["focused"] == "Main",
+            );
+        }
+    }
+}
+
+/// `_NET_ACTIVE_WINDOW` from the focused window's app with a time older than
+/// that window's last input (`_NET_WM_USER_TIME`) only marks the window
+/// urgent: the app asked before the input that came since.
+#[test]
+fn a_stale_x11_activation_only_marks_the_window_urgent() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let first = x.window("First", (200, 200), 0xff0000);
+    pila.wait_focus("First");
+    let second = x.window("Second", (200, 200), 0x00ff00);
+    pila.wait_focus("Second");
+    x.set_user_time(second, 5000);
+    x.conn.flush().unwrap();
+    x.root_message(first, "_NET_ACTIVE_WINDOW", [1, 1000, second, 0, 0]);
+    pila.wait("urgent", |s| {
+        window_in(s, "First").unwrap()["urgent"] == true
+    });
+    assert_eq!(pila.state()["focused"], "Second");
+    x.root_message(first, "_NET_ACTIVE_WINDOW", [1, 6000, second, 0, 0]);
+    pila.wait_focus("First");
 }
 
 /// `_NET_WM_STATE_ABOVE`, `_STICKY` and `_DEMANDS_ATTENTION` an X11 app asks

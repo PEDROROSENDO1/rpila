@@ -60,7 +60,7 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{fill::fill_state, focus::KeyboardFocus, sync::Locked, Pila};
+use crate::{fill::fill_state, focus::KeyboardFocus, sync::Locked, x11_focus::OnMap, Pila};
 
 /// Where X servers put their sockets. Usually created at boot (tmpfiles)
 /// or by the first X server; a minimal system or a container may lack it,
@@ -248,6 +248,9 @@ pub struct XwaylandState {
     /// The work area X was last told (`x11_workarea.rs`), and the latest ask.
     pub workarea: Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
     pub workarea_ask: crate::x11_workarea::Ask,
+    /// Pila's own X client reading windows' user times, while Xwayland runs
+    /// (`x11_focus.rs`).
+    pub user_times: Option<crate::x11_focus::UserTimes>,
 }
 
 impl XwaylandState {
@@ -268,6 +271,7 @@ impl XwaylandState {
             primary_ask: Default::default(),
             workarea: None,
             workarea_ask: Default::default(),
+            user_times: None,
         }
     }
 
@@ -519,6 +523,7 @@ impl Pila {
                             Ok(wm) => {
                                 info!(display = number, "Xwayland ready");
                                 state.xwayland.wm = Some(wm);
+                                state.connect_x11_user_times();
                                 state.set_x11_default_cursor();
                                 state.update_x11_primary();
                                 state.update_x11_workarea();
@@ -572,6 +577,7 @@ impl Pila {
     /// (`XwmHandler::disconnected` compares ids).
     fn kill_xwayland(&mut self) {
         self.xwayland.wm = None;
+        self.xwayland.user_times = None;
         // The next Xwayland is told again.
         self.xwayland.primary_output = None;
         self.xwayland.workarea = None;
@@ -880,14 +886,19 @@ impl XWaylandKeyboardGrabHandler for Pila {
 }
 
 /// Whether `window` is an X11 one that takes no input (`WM_HINTS` input
-/// False and no `WM_TAKE_FOCUS`: xclock, conky), or a splash screen
-/// (`is_splash`): it's raised, never given the keyboard, which stays where
-/// it was (`Pila::focus_window`).
+/// False and no `WM_TAKE_FOCUS`: xclock, conky), a splash screen
+/// (`is_splash`), or a dock, a desktop or a notification
+/// (`_NET_WM_WINDOW_TYPE`): it's raised, never given the keyboard, which
+/// stays where it was (`Pila::focus_window`).
 pub fn takes_no_input(window: &Window) -> bool {
     is_splash(window)
-        || window
-            .x11_surface()
-            .is_some_and(|surface| surface.input_model() == WmInputModel::None)
+        || window.x11_surface().is_some_and(|surface| {
+            surface.input_model() == WmInputModel::None
+                || matches!(
+                    surface.window_type(),
+                    Some(WmWindowType::Dock | WmWindowType::Desktop | WmWindowType::Notification)
+                )
+        })
 }
 
 /// Whether `window` is an X11 splash screen (`_NET_WM_WINDOW_TYPE_SPLASH`,
@@ -1044,6 +1055,16 @@ impl XwmHandler for Pila {
             let asked = surface.last_configure();
             props.app_position = self.x11_place_asked(&window, &surface, asked.loc, asked.size);
         }
+        // Focused as it opens unless its app had no input since the focused
+        // window's, or it's a palette (`x11_focus.rs`); a rule's
+        // `open-focused` wins.
+        let on_map = match props.open_focused {
+            Some(_) => OnMap::Focused,
+            None => self.x11_focus_on_map(&window, &surface),
+        };
+        if !matches!(on_map, OnMap::Focused) {
+            props.open_focused = Some(false);
+        }
         // Placed like a Wayland window (centered on the pointer's output,
         // focused), or where its app asked, then X is told where it ended
         // up. A window that asked to
@@ -1057,6 +1078,10 @@ impl XwmHandler for Pila {
             self.apply_open_fill(&window, &props);
         } else {
             self.x11_window_moved(&window);
+        }
+        // Filling it raised it again: below the focused window after.
+        if let OnMap::Behind(focused) = &on_map {
+            self.open_behind(&window, focused);
         }
         // Urgent from the start (the hint or the state set before mapping):
         // it shows on a window that doesn't take the focus as it opens.
@@ -1285,12 +1310,14 @@ impl XwmHandler for Pila {
     /// front (Steam, a chat app raising itself). X has no tokens: allowed
     /// when the focused window is the same app's (one window of it
     /// activating another), as xdg-activation allows a token for input the
-    /// app had; otherwise the window is only marked urgent.
+    /// app had; otherwise the window is only marked urgent. So is it when
+    /// its time is older than the focused window's last input (`x11_focus.rs`):
+    /// the app asked before what you did since.
     fn active_window_request(
         &mut self,
         _xwm: XwmId,
         surface: X11Surface,
-        _timestamp: u32,
+        timestamp: u32,
         currently_active: Option<X11Surface>,
     ) {
         let Some(window) = self.window_for_x11(&surface) else {
@@ -1301,12 +1328,13 @@ impl XwmHandler for Pila {
         let same_app = focused_x11.is_some_and(|f| {
             Some(f) == currently_active.as_ref() || (f.pid().is_some() && f.pid() == surface.pid())
         });
-        if same_app {
+        let stale = timestamp != 0 && self.x11_input_since(timestamp);
+        if same_app && !stale {
             self.activate_window(&window);
         } else {
             debug!(
                 class = surface.class(),
-                "X11 activation from another app: urgent"
+                same_app, stale, "X11 activation from another app or stale: urgent"
             );
             self.set_urgent(&window, true);
         }
