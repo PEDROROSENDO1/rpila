@@ -307,10 +307,11 @@ pub fn resizable(window: &Window) -> bool {
     !(min == max && min.w > 0 && min.h > 0)
 }
 
-/// The window's minimum and maximum size (0 where it sets none).
+/// The window's minimum and maximum size (0 where it sets none), as
+/// `consistent_limits` makes them.
 fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
     if let Some(x11) = window.x11_surface() {
-        return (
+        return consistent_limits(
             x11.min_size().unwrap_or_default(),
             x11.max_size().unwrap_or_default(),
         );
@@ -323,8 +324,21 @@ fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
             .cached_state
             .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
         let current = cached.current();
-        (current.min_size, current.max_size)
+        consistent_limits(current.min_size, current.max_size)
     })
+}
+
+/// A minimum and maximum size (0 where there's none) that agree: a
+/// maximum below the minimum (an app's mistake, or X11 hints set one at a
+/// time) is raised to it, so the window is of that size on that axis, for
+/// resizes (`within_limits`) and `resizable` alike.
+fn consistent_limits(
+    min: Size<i32, Logical>,
+    max: Size<i32, Logical>,
+) -> (Size<i32, Logical>, Size<i32, Logical>) {
+    let min = Size::from((min.w.max(0), min.h.max(0)));
+    let raise = |max: i32, min: i32| if max > 0 { max.max(min) } else { 0 };
+    (min, (raise(max.w, min.w), raise(max.h, min.h)).into())
 }
 
 /// `size` within the window's minimum and maximum, as they are now (they
@@ -442,5 +456,38 @@ impl Pila {
         let geo = self.space.element_geometry(window)?;
         let area = self.output_geometry_for_window(window, false)?;
         (!geo.contains_rect(area)).then_some(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::consistent_limits;
+    use smithay::utils::{Logical, Size};
+
+    fn size(w: i32, h: i32) -> Size<i32, Logical> {
+        (w, h).into()
+    }
+
+    #[test]
+    fn a_maximum_below_the_minimum_is_raised_to_it() {
+        // Both axes inverted: a fixed size, the minimum.
+        assert_eq!(
+            consistent_limits(size(400, 300), size(200, 100)),
+            (size(400, 300), size(400, 300))
+        );
+        // One axis: only that one is fixed; no maximum stays none.
+        assert_eq!(
+            consistent_limits(size(400, 100), size(200, 0)),
+            (size(400, 100), size(400, 0))
+        );
+        // Limits that agree are kept.
+        assert_eq!(
+            consistent_limits(size(100, 50), size(800, 600)),
+            (size(100, 50), size(800, 600))
+        );
+        assert_eq!(
+            consistent_limits(size(0, 0), size(0, 0)),
+            (size(0, 0), size(0, 0))
+        );
     }
 }

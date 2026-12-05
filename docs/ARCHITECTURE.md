@@ -2140,7 +2140,8 @@ Key flows and invariants:
   Filling and snapping take the output the window overlaps most (`placement.rs`'s
   `output_geometry_for_window`, as `window_output` for the output it draws for), not the one under its middle, which may be
   none beside a shorter output. A window that can't change size (`fill::resizable`: its
-  minimum size is its maximum, xdg's or X11's `WM_NORMAL_HINTS`) isn't maximized (a request
+  minimum size is its maximum, xdg's or X11's `WM_NORMAL_HINTS`; a maximum below the minimum
+  is raised to it in one place, `fill::size_limits`) isn't maximized (a request
   to is answered with the state it has) or snapped, from anywhere (`set_fill_state_on`,
   `request_fill_state`, `snap_window`, a drag's edge preview), and has no maximize button
   (minimize takes its place: `decoration::title_bar_part`) or resize border; fullscreen it
