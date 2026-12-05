@@ -1008,7 +1008,15 @@ impl XwmHandler for Pila {
         }
         let window = Window::new_x11_window(surface.clone());
         // A size from window rules first: placing it uses its size.
-        let props = self.resolve_window_rules(&window);
+        let mut props = self.resolve_window_rules(&window);
+        // Above and sticky set before mapping (`mpv --ontop`), unless a rule
+        // says otherwise.
+        if surface.is_above() {
+            props.always_on_top.get_or_insert(true);
+        }
+        if surface.is_sticky() {
+            props.all_workspaces.get_or_insert(true);
+        }
         if let Some((w, h)) = props.size {
             let loc = surface.last_configure().loc;
             debug!(target: "pila::rules", app_id = surface.class(), w, h, "initial size");
@@ -1026,6 +1034,11 @@ impl XwmHandler for Pila {
             self.apply_open_fill(&window, &props);
         } else {
             self.x11_window_moved(&window);
+        }
+        // Urgent from the start (the hint or the state set before mapping):
+        // it shows on a window that doesn't take the focus as it opens.
+        if surface.demands_attention() || surface.hints().is_some_and(|hints| hints.urgent) {
+            self.set_urgent(&window, true);
         }
     }
 

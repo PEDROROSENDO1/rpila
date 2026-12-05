@@ -1965,7 +1965,9 @@ Key flows and invariants:
     gives X that rect with the shadow around it, and a new shadow (GTK drops it when tiled) refits
     a filled or snapped window, or tells X where another now starts (`x11_frame_extents_changed`).
     `_NET_WM_STATE` above, sticky and demands-attention requests are always on top, all workspaces
-    and urgency; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
+    and urgency, and those marks go back to X wherever they change (`stacking.rs`'s setters,
+    `Pila::set_urgent`), since Smithay decides a TOGGLE from X's property; set before mapping (and
+    `WM_HINTS` urgency) they hold from `map_window_request`, a rule winning; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
     while the focused window is the same app's (X has no tokens), else marks the window urgent.
     An app's own `ConfigureWindow`
     (`configure_request`) sets its size, never the place of a managed window, and not even the size

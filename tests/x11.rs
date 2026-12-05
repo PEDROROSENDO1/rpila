@@ -579,6 +579,112 @@ fn x11_state_requests_set_on_top_all_workspaces_and_urgency() {
     });
 }
 
+/// Wait until X has `state` in a window's `_NET_WM_STATE`, or hasn't.
+#[track_caller]
+fn wait_net_wm_state(x: &X11, id: u32, state: &str, has: bool) {
+    let started = Instant::now();
+    while x.net_wm_state_of(id).iter().any(|s| s == state) != has {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "{state} {} in X: {:?}",
+            if has { "not" } else { "still" },
+            x.net_wm_state_of(id)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The states Pila keeps for an X11 window go back to X, so a TOGGLE (which
+/// X decides from them: `wmctrl -b toggle,above`) turns them off again and
+/// the app shows Pila's; and those an app sets before mapping (`mpv
+/// --ontop`, an urgency hint) hold from the start.
+#[test]
+fn x11_state_toggles_and_states_set_before_mapping_hold() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XApp", (200, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    for (state, field) in [
+        ("_NET_WM_STATE_ABOVE", "always_on_top"),
+        ("_NET_WM_STATE_STICKY", "all_workspaces"),
+    ] {
+        let toggle = |x: &X11| x.root_message(id, "_NET_WM_STATE", [2, x.atom(state), 0, 1, 0]);
+        toggle(&x);
+        pila.wait(state, |s| window_in(s, "XApp").unwrap()[field] == true);
+        wait_net_wm_state(&x, id, state, true);
+        toggle(&x);
+        pila.wait(state, |s| window_in(s, "XApp").unwrap()[field] == false);
+        wait_net_wm_state(&x, id, state, false);
+    }
+    // Pila's own toggle reaches X.
+    pila.combo("Super+t");
+    wait_net_wm_state(&x, id, "_NET_WM_STATE_ABOVE", true);
+    pila.combo("Super+t");
+    wait_net_wm_state(&x, id, "_NET_WM_STATE_ABOVE", false);
+    // Urgency too, and the focus clears it in X as well.
+    let client = pila.client();
+    let w = client.window("w").create();
+    pila.wait_focus("w");
+    let other = x.unmapped_window("Other", (200, 200), 0x0000ff, false);
+    x.set_pid_to(other, 1);
+    x.conn.map_window(other).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Other");
+    x.root_message(id, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    pila.wait("urgent", |s| {
+        window_in(s, "XApp").unwrap()["urgent"] == true
+    });
+    wait_net_wm_state(&x, id, "_NET_WM_STATE_DEMANDS_ATTENTION", true);
+    x.conn.unmap_window(other).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("w");
+    client.destroy(w);
+    pila.wait_focus("XApp");
+    wait_net_wm_state(&x, id, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
+
+    // Set before mapping: above and sticky in `_NET_WM_STATE`, and the
+    // urgency hint on a window that starts minimized (one focused can't be
+    // urgent).
+    let early = x.unmapped_window("Early", (200, 200), 0x00ff00, false);
+    let states = [
+        x.atom("_NET_WM_STATE_ABOVE"),
+        x.atom("_NET_WM_STATE_STICKY"),
+    ];
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            early,
+            x.atom("_NET_WM_STATE"),
+            AtomEnum::ATOM,
+            &states,
+        )
+        .unwrap();
+    x.conn.map_window(early).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("on top and on all workspaces from the start", |s| {
+        window_in(s, "Early")
+            .is_some_and(|w| w["always_on_top"] == true && w["all_workspaces"] == true)
+    });
+    let iconic = x.unmapped_window("Iconic", (200, 200), 0xffff00, false);
+    // flags StateHint | UrgencyHint, input, initial_state IconicState.
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            iconic,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &[2 | 256, 0, 3, 0, 0, 0, 0, 0, 0],
+        )
+        .unwrap();
+    x.conn.map_window(iconic).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("urgent from the start", |s| {
+        window_in(s, "Iconic").is_some_and(|w| w["urgent"] == true)
+    });
+}
+
 /// `_NET_ACTIVE_WINDOW`: an X11 app brings a window of its own to the front
 /// while one of its windows has the focus; asked for while another app has
 /// it, the window is only marked urgent.

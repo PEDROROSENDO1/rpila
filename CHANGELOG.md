@@ -51,6 +51,10 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Fixed:** an X11 window's always on top, on all workspaces and urgency now go back to the app:
+  a toggle (`wmctrl -b toggle,above`, a player's "always on top" button) turns them off again
+  instead of only on, and the app shows what Pila's window menu or binding set. Set before the
+  window opens (`mpv --ontop`, an urgency hint), they now hold from the start.
 - **Fixed:** a display tool that sends every monitor's adaptive sync as it is (wlr-randr 0.3,
   as Debian and Ubuntu package it, with `--scale` or `--mode`) had every change refused on a
   monitor without adaptive sync ("no adaptive sync"): turning it off there is now no refusal,

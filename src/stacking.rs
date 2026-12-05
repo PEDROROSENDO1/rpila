@@ -47,10 +47,28 @@ pub fn is_on_all_workspaces(window: &Window) -> bool {
     marks(window).all_workspaces.get()
 }
 
+/// Mark `window` always on top or not; an X11 window's `_NET_WM_STATE_ABOVE`
+/// follows, so the app shows it and a TOGGLE (decided from it) turns it off.
+fn set_on_top(window: &Window, on: bool) {
+    marks(window).on_top.set(on);
+    if let Some(x11) = window.x11_surface() {
+        let _ = x11.set_above(on);
+    }
+}
+
+/// Mark `window` on all workspaces or not, with X11's
+/// `_NET_WM_STATE_STICKY` (see `set_on_top`).
+fn set_all_workspaces(window: &Window, on: bool) {
+    marks(window).all_workspaces.set(on);
+    if let Some(x11) = window.x11_surface() {
+        let _ = x11.set_sticky(on);
+    }
+}
+
 /// `window` stops being on all workspaces, with its family.
 pub fn leave_all_workspaces(family: &[Window]) {
     for member in family {
-        marks(member).all_workspaces.set(false);
+        set_all_workspaces(member, false);
     }
 }
 
@@ -70,12 +88,8 @@ impl Pila {
     pub(crate) fn mark_new_window(&mut self, window: &Window, on_top: bool, all_workspaces: bool) {
         let parent = self.transient_parent(window);
         let inherit = |mark: fn(&Window) -> bool| parent.as_ref().is_some_and(mark);
-        marks(window)
-            .on_top
-            .set(on_top || inherit(is_always_on_top));
-        marks(window)
-            .all_workspaces
-            .set(all_workspaces || inherit(is_on_all_workspaces));
+        set_on_top(window, on_top || inherit(is_always_on_top));
+        set_all_workspaces(window, all_workspaces || inherit(is_on_all_workspaces));
     }
 
     pub fn toggle_always_on_top(&mut self, window: &Window) {
@@ -83,7 +97,7 @@ impl Pila {
         debug!(on, "always on top");
         let family = self.transient_family(window);
         for member in &family {
-            marks(member).on_top.set(on);
+            set_on_top(member, on);
         }
         // The last one marked comes first among those marked.
         self.raise_in_order(&family);
@@ -98,7 +112,7 @@ impl Pila {
         let on = !is_on_all_workspaces(window);
         debug!(on, "on all workspaces");
         for member in self.transient_family(window) {
-            marks(&member).all_workspaces.set(on);
+            set_all_workspaces(&member, on);
         }
     }
 
