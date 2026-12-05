@@ -1092,6 +1092,217 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     assert_eq!(text, "dragged text");
 }
 
+/// A source window and a target window (with a data device tagged "dnd"),
+/// the left button pressed on the source's visible corner and a drag
+/// started from it with `source` (`Some(text)`: a source offering it as
+/// text/plain; `None`: a drag within the app, with no source): the clients,
+/// the target's geometry.
+struct Dragging {
+    pila: TestPila,
+    source_client: Client,
+    target_client: Client,
+    target_window: common::client::Window,
+    target: (i64, i64, i64, i64),
+    /// Where the drag started, on the source.
+    start: (f64, f64),
+}
+
+fn dragging(source: Option<&str>) -> Dragging {
+    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    let mut pila = TestPila::start();
+    let source_client = pila.client();
+    let source_window = source_client.window("source").size(400, 300).create();
+    pila.wait_focus("source");
+    let target_client = pila.client();
+    let target_window = target_client.window("target").size(400, 300).create();
+    let state = pila.wait_focus("target");
+    let manager: WlDataDeviceManager = target_client.bind("wl_data_device_manager", 3);
+    let _device = manager.get_data_device(&target_client.seat(), &target_client.qh, "dnd".into());
+    target_client.flush();
+    let (sx, sy, ..) = rect(&window_in(&state, "source").unwrap()["geometry"]);
+    let target = rect(&window_in(&state, "target").unwrap()["geometry"]);
+    pila.move_to(sx as f64 + 8.0, sy as f64 + 8.0);
+    pila.press("left");
+    source_client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let data_source = source.map(|text| {
+        let data_source = source_client.data_source("drag", text);
+        data_source.set_actions(DndAction::Copy);
+        data_source
+    });
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "src".into());
+    let serial = source_client.last_serial();
+    device.start_drag(
+        data_source.as_ref(),
+        &source_client.surface(source_window),
+        None,
+        serial,
+    );
+    source_client.flush();
+    source_client.roundtrip();
+    pila.wait("the drag's grab", |s| s["pointer"]["grabbed"] == true);
+    Dragging {
+        pila,
+        source_client,
+        target_client,
+        target_window,
+        target,
+        start: (sx as f64 + 8.0, sy as f64 + 8.0),
+    }
+}
+
+/// After a drag ended: no grab, and a click on the target reaches it.
+fn clicks_reach_the_target(
+    pila: &mut TestPila,
+    target_client: &Client,
+    target: (i64, i64, i64, i64),
+) {
+    pila.wait("the drag over", |s| s["pointer"]["grabbed"] == false);
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    let releases = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { pressed: false, .. }))
+            .count()
+    };
+    let before = releases(&target_client.lock());
+    pila.click("left");
+    target_client.wait("the click", |s| releases(s) > before);
+}
+
+/// A drag with no source (within the app, as the protocol allows) is
+/// offered to no other app, and ends with the release.
+#[test]
+fn a_drag_with_no_source_stays_within_its_app_and_ends() {
+    let Dragging {
+        mut pila,
+        source_client: _source_client,
+        target_client,
+        target,
+        ..
+    } = dragging(None);
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    pila.move_by(-5.0, -5.0);
+    pila.release("left");
+    clicks_reach_the_target(&mut pila, &target_client, target);
+    target_client.roundtrip();
+    assert!(
+        !target_client.has_logged("dnd", "Enter"),
+        "offered to another app: {:?}",
+        target_client.logged("dnd")
+    );
+}
+
+/// The source's app dying mid-drag: the target hears the drag leave, and
+/// the drag's grab is over.
+#[test]
+fn a_drag_whose_source_app_dies_ends() {
+    let Dragging {
+        mut pila,
+        mut source_client,
+        target_client,
+        target,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    source_client.disconnect();
+    target_client.wait_logged("dnd", "Leave");
+    pila.release("left");
+    clicks_reach_the_target(&mut pila, &target_client, target);
+}
+
+/// The target's app dying under the drag: the drop is on nothing, the
+/// source hears it cancelled, and clicks reach windows again.
+#[test]
+fn a_drag_whose_target_app_dies_under_it_is_cancelled() {
+    let Dragging {
+        mut pila,
+        source_client,
+        mut target_client,
+        target,
+        start,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    target_client.disconnect();
+    pila.wait("the target gone", |s| window_in(s, "target").is_none());
+    pila.release("left");
+    source_client.wait_logged("drag", "Cancelled");
+    pila.wait("the drag over", |s| s["pointer"]["grabbed"] == false);
+    // A click reaches the source again.
+    pila.move_to(start.0, start.1);
+    let releases = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { pressed: false, .. }))
+            .count()
+    };
+    let before = releases(&source_client.lock());
+    pila.click("left");
+    source_client.wait("the click", |s| releases(s) > before);
+}
+
+/// Dropped on a subsurface of the target (a video over a page, a canvas):
+/// the target gets the drop and the data.
+#[test]
+fn a_drop_on_a_subsurface_reaches_its_window() {
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
+    let Dragging {
+        mut pila,
+        source_client: _source_client,
+        target_client,
+        target_window,
+        target,
+        start,
+    } = dragging(Some("dragged text"));
+    let (tx, ty, ..) = target;
+    // The source, raised by the press, covers the target but past its far
+    // corner (400x300, from 8 px into it): the subsurface goes there.
+    let (sx, sy) = (start.0 as i64 - 8, start.1 as i64 - 8);
+    let at = ((sx + 404 - tx) as i32, (sy + 304 - ty) as i32);
+    let parent = target_client.surface(target_window);
+    let (sub, _subsurface) =
+        target_client.subsurface(&parent, "sub", at, (20, 20), [255, 0, 255, 0]);
+    let sub_id = format!(
+        "wl_surface@{}",
+        wayland_client::Proxy::id(&target_client.wl_surface_of(sub)).protocol_id()
+    );
+    parent.commit();
+    target_client.flush();
+    target_client.roundtrip();
+    pila.settle();
+    pila.move_to(
+        (tx + at.0 as i64 + 10) as f64,
+        (ty + at.1 as i64 + 10) as f64,
+    );
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    assert!(
+        target_client.has_logged("dnd", &sub_id),
+        "not entered on the subsurface ({sub_id}): {:?}",
+        target_client.logged("dnd")
+    );
+    let (offer, serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    pila.move_by(-2.0, -2.0);
+    pila.release("left");
+    target_client.wait_logged("dnd", "Drop");
+    let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "dragged text");
+}
+
 /// A client that stops reading for a while (stalled, or busy) while events
 /// pile up for it, as a fast mouse's motions do, keeps its connection: what
 /// it hasn't read waits for it, up to a megabyte, rather than libwayland's

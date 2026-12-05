@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** a drag and drop whose app quits (or crashes) mid-drag ends there: the window under
+  it no longer waits for data nobody can send, until the button is released.
 - **Fixed:** unplugging the monitor of a window being resized by its edge no longer makes it a
   thousand pixels wide (the pointer's jump to another monitor counted as a drag): the resize, or a
   move, ends there.

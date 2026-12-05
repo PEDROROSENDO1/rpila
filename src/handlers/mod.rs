@@ -232,6 +232,7 @@ impl WaylandDndGrabHandler for Pila {
                 let grab = DnDGrab::new_pointer(&dh, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
                 self.dnd_serial = Some(serial);
+                self.dnd_source = wayland_source.clone();
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else {
@@ -282,9 +283,31 @@ impl DndGrabHandler for Pila {
 impl Pila {
     /// A drag ended: its icon goes, and a window it carried stays where it is.
     fn end_dnd(&mut self) {
+        self.dnd_source = None;
         self.toplevel_drag_ended();
         if self.dnd_icon.take().is_some() {
             self.queue_redraw();
+        }
+    }
+}
+
+impl Pila {
+    /// A pointer drag whose source is gone (destroyed, or its app died)
+    /// ends, cancelled: Smithay's grab would go on until the release, the
+    /// target offered data nobody can send. The target hears it leave.
+    pub fn cancel_orphaned_drag(&mut self) {
+        if self
+            .dnd_source
+            .as_ref()
+            .is_none_or(|source| source.is_alive())
+        {
+            return;
+        }
+        tracing::debug!("the drag's source is gone: cancelled");
+        self.dnd_source = None;
+        if let Some(pointer) = self.seat.get_pointer() {
+            let time = smithay::backend::input::InputTime::now();
+            pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
         }
     }
 }

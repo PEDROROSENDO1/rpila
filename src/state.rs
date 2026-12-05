@@ -256,6 +256,10 @@ pub struct Pila {
     /// move with it; `handlers/xdg_shell.rs`). Serials aren't reused, so it
     /// stays after the drag.
     pub dnd_serial: Option<Serial>,
+    /// The pointer drag's source, if a Wayland client's: the drag ends if
+    /// it goes (`cancel_orphaned_drag`).
+    pub dnd_source:
+        Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
     /// The window menu, while open (`window_menu.rs`).
     pub window_menu: Option<crate::window_menu::WindowMenu>,
 
@@ -621,6 +625,7 @@ impl Pila {
             cursor_hide: Default::default(),
             dnd_icon: None,
             dnd_serial: None,
+            dnd_source: None,
             window_menu: None,
             backend: None,
         }
@@ -1345,6 +1350,7 @@ impl Pila {
         if self.shortcuts_need_content() {
             self.draw_shortcuts_text();
         }
+        self.cancel_orphaned_drag();
         let capture_due = std::mem::take(&mut self.capture_due);
         if !std::mem::take(&mut self.housekeeping) && !capture_due {
             // A change no frame follows (every monitor turned off).

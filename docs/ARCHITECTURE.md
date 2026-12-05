@@ -211,7 +211,10 @@ Key flows and invariants:
   icon's `buffer_delta`, `handle_dnd_icon_commit`) above everything but the cursor, given frame
   callbacks with the cursor (`frame::other_trees`), redrawn as the pointer moves, and dropped
   by `DndGrabHandler::dropped`/`cancelled`. Smithay never sends the source
-  `wl_data_source.target`.
+  `wl_data_source.target`. Nor does it end a drag whose source is destroyed (its app died): the
+  pointer drag's Wayland source is kept (`Pila::dnd_source`) and `after_frames` cancels the drag
+  once it's gone (`cancel_orphaned_drag`): the target hears it leave instead of being offered
+  data nobody can send until the release.
 - **Windows carried by a drag** (`toplevel_drag.rs`, xdg-toplevel-drag-v1, Pila's own on the
   `wayland-protocols` bindings): a client makes a drag object for a data source and attaches
   one of its toplevels with the pointer's offset on it (a browser's tab dragged out as a new
