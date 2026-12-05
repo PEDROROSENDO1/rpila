@@ -74,6 +74,17 @@ const ITEMS: [Item; 5] = [
     Item::Close,
 ];
 
+/// The items `window`'s menu shows: no Maximize for a window that can't be
+/// maximized (`fill::resizable`, unless it is already), as its title bar
+/// has no maximize button.
+fn items_for(window: &Window) -> Vec<Item> {
+    let maximizable = crate::fill::resizable(window) || fill_state(window).0;
+    ITEMS
+        .into_iter()
+        .filter(|item| *item != Item::Maximize || maximizable)
+        .collect()
+}
+
 impl Item {
     fn label(self, window: &Window) -> &'static str {
         self.label_when(fill_state(window).0)
@@ -117,6 +128,8 @@ const PRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 /// An open window menu.
 pub struct WindowMenu {
     pub window: Window,
+    /// Its rows, from the top (`items_for`, as it opened).
+    items: Vec<Item>,
     /// Where it is, global logical coordinates.
     pub rect: Rectangle<i32, Logical>,
     /// The row under the pointer or picked with the keyboard.
@@ -166,13 +179,14 @@ impl WindowMenu {
 
     /// The row at `location` (global), if any.
     fn row_at(&self, location: Point<f64, Logical>) -> Option<usize> {
-        (0..ITEMS.len()).find(|&i| self.row_rect(i).to_f64().contains(location))
+        (0..self.items.len()).find(|&i| self.row_rect(i).to_f64().contains(location))
     }
 
     pub fn scene(&self) -> SceneMenu {
         SceneMenu {
             rect: self.rect,
-            rows: ITEMS
+            rows: self
+                .items
                 .iter()
                 .map(|item| (item.label(&self.window), item.checked(&self.window)))
                 .collect(),
@@ -185,11 +199,14 @@ impl WindowMenu {
 
     /// For the test control socket and `pila msg`-style introspection.
     pub fn labels(&self) -> Vec<&'static str> {
-        ITEMS.iter().map(|item| item.label(&self.window)).collect()
+        self.items
+            .iter()
+            .map(|item| item.label(&self.window))
+            .collect()
     }
 
     pub fn checked(&self) -> Vec<bool> {
-        ITEMS
+        self.items
             .iter()
             .map(|item| item.checked(&self.window))
             .collect()
@@ -240,7 +257,8 @@ impl Pila {
         self.dismiss_popup_grab();
         let rounding = crate::panel::rounding(&self.config);
         let padding = padding(rounding);
-        let size = Size::from((width(), padding * 2 + ITEMS.len() as i32 * ITEM_HEIGHT));
+        let items = items_for(window);
+        let size = Size::from((width(), padding * 2 + items.len() as i32 * ITEM_HEIGHT));
         let mut rect = Rectangle::new(at, size);
         if let Some(output) = self.output_geometry_at(at.to_f64()) {
             let max = output.loc + output.size.to_point() - size.to_point();
@@ -254,6 +272,7 @@ impl Pila {
         );
         self.window_menu = Some(WindowMenu {
             window: window.clone(),
+            items,
             rect,
             hover: None,
             rounding,
@@ -351,7 +370,7 @@ impl Pila {
     /// The window and item of row `index` of the open menu.
     fn menu_row(&self, index: usize) -> Option<(Window, Item)> {
         let menu = self.window_menu.as_ref()?;
-        Some((menu.window.clone(), *ITEMS.get(index)?))
+        Some((menu.window.clone(), *menu.items.get(index)?))
     }
 
     /// Run row `index` of the open menu, closing it. Not from inside the
@@ -387,7 +406,7 @@ impl Pila {
         let Some(menu) = self.window_menu.as_ref() else {
             return;
         };
-        let count = ITEMS.len();
+        let count = menu.items.len();
         match sym {
             Keysym::Escape => self.close_window_menu(),
             Keysym::Down | Keysym::Tab => {

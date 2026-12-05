@@ -481,3 +481,32 @@ fn the_window_menu_of_a_window_partly_off_screen_stays_on_it() {
     let (mx, my, _, _) = rect(&menu(&state)["geometry"]);
     assert!(mx >= 0 && my >= 0, "the menu at {mx},{my}");
 }
+
+/// A window of a fixed size (minimum = maximum) can't be maximized: its
+/// menu has no Maximize, as its title bar has no maximize button.
+#[test]
+fn a_fixed_size_windows_menu_has_no_maximize() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    assert_eq!(
+        menu(&state)["items"],
+        json!(["Minimize", "Always on top", "On all workspaces", "Close"])
+    );
+    // Its rows run what they show.
+    pila.key("Down");
+    pila.key("Down");
+    pila.wait("Always on top picked", |s| menu(s)["hover"] == 1);
+    pila.key("Return");
+    pila.wait("on top", |s| {
+        window_in(s, "a").unwrap()["always_on_top"] == true
+    });
+}
