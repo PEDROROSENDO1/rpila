@@ -1180,8 +1180,10 @@ shell manages idle and locking itself, simply omit `swayidle` from `autostart`. 
 `pila msg action power-off-monitors`. Legacy configs containing `[idle] monitors-off` still load
 with a warning pointing to the equivalent `swayidle` line.
 
-**If the lock screen crashes:** For security, the session remains locked. Switch to an unused TTY
-(`Ctrl+Alt+F3`, or another free VT), log in, and launch a new locker on Pila's display, for example:
+**If the lock screen crashes:** For security, the session remains locked, black. Press the binding
+that starts that locker (`Mod+L` for `swaylock`): a binding whose command runs the program that
+held the lock runs then, and only it, so a new lock screen takes over. Otherwise switch to an
+unused TTY (`Ctrl+Alt+F3`, or another free VT), log in, and launch a new locker on Pila's display, for example:
 `WAYLAND_DISPLAY=wayland-1 swaylock` (check `ls $XDG_RUNTIME_DIR` for the socket name). Unlocking
 it restores your session.
 

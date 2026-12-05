@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Improved:** a lock screen that crashed, leaving the session locked and black, can be started
+  again with its binding (`Mod+L` for `swaylock`): once the locker is gone, the spawn binding of
+  its program runs on the lock screen, and only that one.
 - **Changed:** closing a dialog gives the focus back to its window, as other desktops do, even
   when another window was focused in between (a look at a terminal before confirming a Save As),
   instead of to that other window.

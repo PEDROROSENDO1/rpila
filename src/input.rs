@@ -362,7 +362,8 @@ impl Pila {
                 // While locked, everything goes to the locker but what
                 // `pila msg` may run then too (`runs_while_locked`: switching
                 // the layout to type a password) and spawn bindings allowed
-                // there (`allow-when-locked`: volume, brightness); debug
+                // there (`allow-when-locked`: volume, brightness; the one
+                // starting a locker that died, `restarts_dead_locker`); debug
                 // builds keep Quit to escape a nested session. A client
                 // inhibiting shortcuts gets them, but never Quit nor the way
                 // out of its inhibitor (`escapes_inhibitor`).
@@ -391,11 +392,13 @@ impl Pila {
                     // Any key can be bound (media keys need no Mod), so
                     // every press is looked up.
                     KeyState::Pressed => {
-                        when_locked =
-                            sym.is_some_and(|sym| state.config.runs_when_locked(sym, mods));
-                        let action = sym
-                            .and_then(|sym| state.config.action_for(sym, mods))
-                            .filter(|action| allowed(state, action, when_locked));
+                        let action = sym.and_then(|sym| state.config.action_for(sym, mods));
+                        when_locked = sym
+                            .is_some_and(|sym| state.config.runs_when_locked(sym, mods))
+                            || action
+                                .as_ref()
+                                .is_some_and(|action| state.restarts_dead_locker(action));
+                        let action = action.filter(|action| allowed(state, action, when_locked));
                         // The cheatsheet goes with any key but a modifier;
                         // a binding still runs (`show-shortcuts` hides it
                         // itself), any other key goes nowhere else.

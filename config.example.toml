@@ -300,7 +300,8 @@ tap = true                       # tap to click
 # By default a binding runs once per press. Use { action = "...", repeat = true }
 # to repeat while held (at [keyboard]'s repeat-delay/repeat-rate). While the
 # screen is locked bindings don't run, but switch-layout, power-off-monitors,
-# power-on-monitors and spawn bindings with allow-when-locked = true.
+# power-on-monitors and spawn bindings with allow-when-locked = true (and, if
+# the lock screen crashed, the one that runs its program, as Mod+L swaylock).
 # `spawn` commands receive PILA_OUTPUT naming the monitor under the pointer
 # (e.g. "spawn grim -o \"$PILA_OUTPUT\" ~/shot.png").
 #

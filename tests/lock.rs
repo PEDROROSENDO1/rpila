@@ -122,6 +122,50 @@ fn a_spawn_binding_allowed_when_locked_runs_while_locked() {
     assert!(!pila.dir.join("refused").exists());
 }
 
+/// A locker that died (crashed) leaves a way back: the spawn binding of its
+/// program starts it again, and only that one: not while it's alive, not
+/// another spawn, nor any other binding. (The locker here is this test's own
+/// program, run with `--list`.)
+#[test]
+fn a_binding_starts_again_a_locker_that_died_and_nothing_else_runs() {
+    let exe = std::env::current_exe().unwrap();
+    let config = format!(
+        "[bindings]\n\
+         \"F6\" = \"spawn {exe} --list >/dev/null 2>&1 & echo ran >> $XDG_RUNTIME_DIR/relocked\"\n\
+         \"F7\" = \"spawn touch $XDG_RUNTIME_DIR/other\"\n\
+         \"F8\" = {{ action = \"spawn echo ran >> $XDG_RUNTIME_DIR/allowed\", allow-when-locked = true }}\n",
+        exe = exe.display()
+    );
+    let (mut pila, apps, mut locker, _lock) = locked_with(&config);
+    // Alive, the locker's binding is refused as any other.
+    pila.key("F6");
+    pila.key("F8");
+    assert_eq!(pila.wait_file("allowed"), "ran\n");
+    pila.key("F8");
+    let allowed = pila.dir.join("allowed");
+    pila.wait("the second allowed", |_| {
+        std::fs::read_to_string(&allowed).unwrap() == "ran\nran\n"
+    });
+    assert!(
+        !pila.dir.join("relocked").exists(),
+        "ran with the locker alive"
+    );
+
+    locker.disconnect();
+    pila.settle();
+    pila.key("F7");
+    pila.combo("Super+2");
+    pila.combo("Super+Shift+q");
+    pila.key("F6");
+    assert_eq!(pila.wait_file("relocked"), "ran\n");
+    apps.roundtrip();
+    let state = pila.settle();
+    assert!(!pila.dir.join("other").exists(), "another spawn ran");
+    assert_eq!(state["workspace"], 1);
+    assert!(!apps.with_window(common::client::Window(0), |w| w.close_requested));
+    assert_eq!(state["locked"], true);
+}
+
 #[test]
 fn tapping_mod_doesnt_run_the_launcher_while_locked() {
     let (mut pila, _apps, locker, _lock) = locked_with("launcher = \"exec sleep 600\"\n");

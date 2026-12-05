@@ -5,7 +5,8 @@
 //! pointer, keyboard focus stays on a lock surface, popup and move/resize
 //! grabs are refused, and keybindings don't run (except Quit in debug builds,
 //! so a nested session can always be escaped). If the locker dies, the session
-//! stays locked; another locker may then take over the lock.
+//! stays locked; another locker may then take over the lock, and a spawn
+//! binding of the program that held it may start one (`restarts_dead_locker`).
 //!
 //! Locking is confirmed to the client (`SessionLocker::lock`) only after a
 //! locked frame has been rendered (`Pila::confirm_lock`, from the backend).
@@ -23,7 +24,7 @@ use smithay::{
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
         wayland_server::{
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
-            Resource,
+            Client, Resource,
         },
     },
     utils::{Logical, Point, Serial, SERIAL_COUNTER},
@@ -54,11 +55,48 @@ pub struct SessionLock {
     surfaces: Vec<(Output, LockSurface)>,
     /// A refusal was logged during this lock (`refused_while_locked`).
     refusal_logged: bool,
+    /// The client holding the lock, whose program (`ClientState::executable`,
+    /// read when it locked) a binding may start again once it's dead.
+    holder: Option<Client>,
 }
 
 impl Pila {
     pub fn is_locked(&self) -> bool {
         !matches!(self.session_lock.state, LockState::Unlocked)
+    }
+
+    /// Whether `action` starts again the program whose lock is left with no
+    /// client (a locker that crashed): a spawn binding whose command runs that
+    /// program, by its executable's name (`swaylock -f` for swaylock). Only
+    /// this one runs then, besides `allow-when-locked`; with the locker
+    /// alive, it's refused as any other (a second lock would be anyway).
+    pub fn restarts_dead_locker(&self, action: &crate::config::Action) -> bool {
+        let crate::config::Action::Spawn(command) = action else {
+            return false;
+        };
+        let alive = self
+            .session_lock
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.is_alive());
+        if !matches!(self.session_lock.state, LockState::Locked) || alive {
+            return false;
+        }
+        let Some(executable) = self
+            .session_lock
+            .holder
+            .as_ref()
+            .and_then(|c| c.get_data::<crate::clients::ClientState>())
+            .and_then(|s| s.executable.get().cloned().flatten())
+        else {
+            return false;
+        };
+        let program = crate::permissions::program_name(&executable);
+        command
+            .split_whitespace()
+            .next()
+            .and_then(|first| std::path::Path::new(first).file_name())
+            .is_some_and(|name| name == program)
     }
 
     /// Locking, but not confirmed yet: the next frame must be drawn in full.
@@ -310,6 +348,11 @@ impl SessionLockHandler for Pila {
 
         let already_locked = matches!(self.session_lock.state, LockState::Locked);
         self.session_lock.lock = Some(confirmation.ext_session_lock().clone());
+        self.session_lock.holder = confirmation.ext_session_lock().client();
+        if let Some(holder) = self.session_lock.holder.clone() {
+            // Its program, for `restarts_dead_locker`.
+            self.read_client_executable(&holder);
+        }
         self.session_lock.surfaces.clear();
         self.session_lock.state = if already_locked {
             // A new locker taking over from one that died: nothing but black
