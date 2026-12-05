@@ -104,14 +104,23 @@ impl Pila {
         &self,
         window: &Window,
         pointer: Point<f64, Logical>,
+        location: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let output = self.space.output_under(pointer).next().cloned();
+        self.reachable_on(window, output.as_ref(), location)
+    }
+
+    /// `location` for `window`, its title bar (or top) kept below the top
+    /// of `output`'s usable area (`reachable_location`, and a move from the
+    /// keyboard: `Pila::move_window_by`).
+    pub(crate) fn reachable_on(
+        &self,
+        window: &Window,
+        output: Option<&Output>,
         mut location: Point<i32, Logical>,
     ) -> Point<i32, Logical> {
-        let usable_top = self
-            .space
-            .output_under(pointer)
-            .next()
-            .cloned()
-            .and_then(|output| self.output_area(&output, true))
+        let usable_top = output
+            .and_then(|output| self.output_area(output, true))
             .map(|area| area.loc.y);
         if let Some(top) = usable_top {
             // The bar it's laid out with (none if a rule hides it).

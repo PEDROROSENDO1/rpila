@@ -510,16 +510,31 @@ impl Pila {
 
     /// Mod+Shift+arrows: move by `delta`. A snapped window is unsnapped
     /// first (keeping its place); maximized/fullscreen ones don't move.
+    /// Kept reachable as a move with the pointer is (`reachable_on`): its
+    /// title bar below the top of the usable area of the output it ends up
+    /// mostly on, and a step that would take it off every output isn't
+    /// taken.
     pub fn move_window_by(&mut self, window: &Window, delta: Point<i32, Logical>) {
         if is_filled(window) || self.is_locked() {
             return;
         }
-        if let Some(rect) = self.window_rect(window) {
-            if snapped_side(window).is_some() {
-                self.unsnap_window(window, Some(rect.loc + delta));
-            } else {
-                self.apply_rect(window, Rectangle::new(rect.loc + delta, rect.size), None);
-            }
+        let Some(rect) = self.window_rect(window) else {
+            return;
+        };
+        let bar = decoration::layout_offset(window, false);
+        let to = rect.loc + delta;
+        let shown = Rectangle::new(
+            to - Point::from((0, bar)),
+            (rect.size.w, rect.size.h + bar).into(),
+        );
+        let Some(output) = self.output_overlapping(shown) else {
+            return;
+        };
+        let to = self.reachable_on(window, Some(&output), to);
+        if snapped_side(window).is_some() {
+            self.unsnap_window(window, Some(to));
+        } else if to != rect.loc {
+            self.apply_rect(window, Rectangle::new(to, rect.size), None);
         }
     }
 

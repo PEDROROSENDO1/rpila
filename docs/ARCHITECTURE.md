@@ -1989,7 +1989,9 @@ Key flows and invariants:
   drag and leaves it as it is); a snapped one also goes down as far as the pointer did since
   the press, which a client's own drag (GTK's, after its own threshold) makes sizable. Keyboard
   move/resize/center go through `apply_rect`, which also configures X11 windows. A keyboard
-  resize asks for a size within the window's limits, as the pointer's does
+  move keeps the window reachable as the pointer's does (`Pila::reachable_on`): its title bar
+  below the top of the usable area of the output it ends up mostly on, and a step that would
+  take it off every output isn't taken. A keyboard resize asks for a size within the window's limits, as the pointer's does
   (`fill::within_limits`, shared with restoring from a fill), and leaves a window of a fixed
   size alone (`fill::resizable`): a size below the minimum would stay pending, and the next
   grow show nothing.

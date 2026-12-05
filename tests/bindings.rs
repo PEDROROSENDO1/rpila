@@ -431,6 +431,33 @@ fn mod_shift_arrows_move_by_40() {
     }
 }
 
+/// Keyboard moves stop where a move with the pointer does: the title bar
+/// stays below the top of the usable area, and the window doesn't leave
+/// every output.
+#[test]
+fn keyboard_moves_keep_the_window_reachable() {
+    let (mut pila, _client, _, (_, _, w, h)) = one_window("");
+    for _ in 0..30 {
+        pila.combo("Super+Shift+Up");
+    }
+    pila.wait("its title bar at the top", |s| {
+        window_in(s, "a").unwrap()["geometry"]["y"] == BAR
+    });
+    for _ in 0..40 {
+        pila.combo("Super+Shift+Left");
+    }
+    pila.settle();
+    let (x, y, ..) = pila.geometry("a");
+    assert!(x + w > 0, "left every output: x = {x}");
+    assert_eq!(y, BAR);
+    for _ in 0..40 {
+        pila.combo("Super+Shift+Down");
+    }
+    pila.settle();
+    let (_, y, ..) = pila.geometry("a");
+    assert!(y - BAR < 800, "below every output: y = {y}, h = {h}");
+}
+
 #[test]
 fn mod_ctrl_arrows_resize_by_40() {
     let (mut pila, _client, _, (x, y, w, h)) = one_window("");

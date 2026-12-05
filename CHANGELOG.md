@@ -26,6 +26,9 @@
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.
+- **Fixed:** moving a window from the keyboard (`Mod+Shift+arrows`) stops where a move with the
+  pointer does: its title bar no longer goes under a top bar or past the top of the screen, and
+  the window no longer leaves every monitor.
 - **Fixed:** a window whose maximum size is below its minimum is treated as being of its minimum
   size everywhere: a resize with the pointer gave it its maximum, restoring it from maximized its
   minimum, and it kept its maximize button.
