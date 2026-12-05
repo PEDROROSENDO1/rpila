@@ -106,10 +106,12 @@ jobs:
       # seatd the package started, else one of its own. Its startup command
       # sets the first monitor's scale (4 s) and mode (5 s), turns every
       # monitor off (10 s) and on again (16 s); meanwhile the second monitor
-      # is plugged in (8 s), out while off (12 s), in again, staying off
-      # (14 s), and out (18 s), and the second device removed (20 s) and added
-      # again (23 s). It's still running when its time is up: SIGTERM, which
-      # pila quits on, logging its last frame statistics.
+      # is plugged in (7 s), out while off (11 s), in again, staying off
+      # (13 s), and out (17 s), and the second device removed (19 s) and added
+      # again (22 s). Those times count from the startup command's start (a
+      # file it makes), not pila's: pila may take seconds to set up (legacy
+      # KMS on llvmpipe took 9). It's still running when its time is up:
+      # SIGTERM, which pila quits on, logging its last frame statistics.
       - name: Run pila on vkms
         env:
           EXTRA_ENV: ${{ inputs.env }}
@@ -123,7 +125,10 @@ jobs:
             launch=(seatd-launch --)
           fi
           (
-            sleep 8
+            # A pila that never got that far leaves this to its own end.
+            i=0
+            until [ -e "$runtime/started" ] || [ $i -ge 300 ]; do sleep 0.2; i=$((i + 1)); done
+            sleep 7
             echo 1 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "plugged in at $(date +%T.%N)"
             sleep 4
             echo 2 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "unplugged while off at $(date +%T.%N)"
@@ -151,9 +156,9 @@ jobs:
           sudo bash -c 'ulimit -c unlimited && exec "$@"' bash \
             env XDG_RUNTIME_DIR="$runtime" LIBSEAT_BACKEND=seatd "${extra[@]}" "${kms[@]}" \
             PATH="$PWD/target/release:$PATH" RUST_LOG="$log" \
-            "${launch[@]}" timeout -s TERM 30 \
+            "${launch[@]}" timeout -s TERM 45 \
             target/release/pila --backend udev --config vkms-config.toml \
-            -c 'weston-simple-egl & sleep 3; gammastep -m wayland -O 4000 & sleep 1
+            -c 'touch "$XDG_RUNTIME_DIR/started"; weston-simple-egl & sleep 3; gammastep -m wayland -O 4000 & sleep 1
                 first=$(wlr-randr | head -n 1 | cut -d" " -f1)
                 wlr-randr --output "$first" --scale 2; sleep 1
                 wlr-randr --output "$first" --mode 800x600; sleep 5
