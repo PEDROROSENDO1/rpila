@@ -26,6 +26,10 @@ by `scripts/check`.
 - **`gpu_avg_ms`, `gpu_max_ms`:** GPU time from frame submission until its native fence signals
   (non-blocking; unavailable on software renderers). Reported per output by `scripts/check` as
   informational—the 4 ms budget applies to CPU time.
+- **`queue_avg_ms`, `queue_max_ms` (bare metal):** The frame's KMS commit (Smithay's
+  `queue_frame`, the page flip's ioctl), part of its CPU time: a slow frame with a big `queue` lost
+  its time in the driver, not in Pila (some drivers make the commit wait). Reported per output by
+  `scripts/check`, not judged; zero nested and headless.
 - **`direct` (bare metal):** Frames presented directly from a client buffer on the primary plane
   without compositing. Rejections and format changes log separately when state changes:
   `direct scanout refused` (format and modifier) and `dmabuf feedback` (`scanout` tranche changes).

@@ -685,7 +685,9 @@ Key flows and invariants:
   `queued` for a client's buffer, else its `gpu_done` through `Backend::gpu_done`; zero for one
   ready after it), and the frames' latency, from the first
   redraw asked for with something new (`CrtcState::request`) to the vblank that showed it
-  (`latency_frames`, `latency_avg_ms`, `latency_max_ms`). `scripts/check` judges these
+  (`latency_frames`, `latency_avg_ms`, `latency_max_ms`), and the part of the frames' CPU time
+  their KMS commit took (`queue_avg_ms`, `queue_max_ms`: `queue_frame`, timed in `udev/draw.rs`
+  after any wait for the render, `Pila::record_queue`). `scripts/check` judges these
   lines and reports the idle redraws per output, the GPU time and latency per output and the
   loop's work.
 - **Profiling and the damage overlay** (`debug_damage.rs`, `profile-with-tracy`): the Cargo

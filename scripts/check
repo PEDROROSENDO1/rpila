@@ -858,6 +858,28 @@ if [ -n "$stats" ]; then
     fi
 fi
 
+# The frames' KMS commits on bare metal (`queue_avg_ms`, `queue_max_ms` in the
+# frame statistics: Smithay's `queue_frame`, part of the CPU time), per output:
+# whether a slow frame's time went to Pila or to the driver's commit.
+# Reported, not judged.
+if [ -n "$stats" ]; then
+    awk '{
+        o = ""; n = a = m = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^output=/) { o = substr($i, 8); gsub(/"/, "", o) }
+            if ($i ~ /^frames=/) n = substr($i, 8)
+            if ($i ~ /^queue_avg_ms=/) a = substr($i, 14)
+            if ($i ~ /^queue_max_ms=/) m = substr($i, 14) + 0
+        }
+        count[o] += n; total[o] += n * a; if (m > worst[o]) worst[o] = m
+    } END {
+        for (o in count) if (count[o] > 0 && worst[o] > 0)
+            printf "%s %.2f %.2f\n", o, total[o] / count[o], worst[o]
+    }' <<<"$stats" | while read -r output average worst; do
+        info "KMS commit per frame on $output: ${average} ms on average, worst ${worst} ms"
+    done
+fi
+
 # The frames' latency on bare metal (`latency_*` in the frame statistics: from
 # the first redraw asked for with something new to the vblank that showed it),
 # and how many frames were held to be drawn close to their vblank (`held`:

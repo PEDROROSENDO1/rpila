@@ -288,8 +288,9 @@ enum Outcome {
     Failed(&'static str, String),
     /// Rendered, with nothing new to show: no frame (`frame_stats.rs`, idle).
     NothingNew,
-    /// A frame is on its way; `first`: the first since the output was set up.
-    Queued { first: bool },
+    /// A frame is on its way; `first`: the first since the output was set up;
+    /// `queue`: its KMS commit's time (`frame_stats.rs`).
+    Queued { first: bool, queue: Duration },
 }
 
 #[profiling::function]
@@ -546,6 +547,7 @@ fn draw(
                 let queue_started = std::time::Instant::now();
                 match drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
+                        let queue = queue_started.elapsed();
                         surface.crtc_state.frame_pending = true;
                         surface.crtc_state.pending_since = Some(std::time::Instant::now());
                         surface.crtc_state.overdue_logged = false;
@@ -572,7 +574,7 @@ fn draw(
                                 output = output.name(),
                                 on = direct,
                                 render_ms = render_time.as_secs_f64() * 1000.0,
-                                queue_ms = queue_started.elapsed().as_secs_f64() * 1000.0,
+                                queue_ms = queue.as_secs_f64() * 1000.0,
                                 others_pending,
                                 client = ?surface.client_format,
                                 swapchain = ?surface.swapchain_format,
@@ -597,6 +599,7 @@ fn draw(
                         }
                         Outcome::Queued {
                             first: std::mem::take(&mut surface.crtc_state.first_frame),
+                            queue,
                         }
                     }
                     Err(err) => {
@@ -679,7 +682,7 @@ fn draw(
     for _ in 0..captures {
         state.record_capture(capture_cpu / captures);
     }
-    if let Outcome::Queued { first } = outcome {
+    if let Outcome::Queued { first, queue } = outcome {
         // The captures are counted apart (`frame_stats.rs`).
         let cpu = started.elapsed().saturating_sub(capture_cpu);
         tracing::trace!(
@@ -707,6 +710,7 @@ fn draw(
             if let Some(spare) = spare {
                 state.record_spare(&output, spare);
             }
+            state.record_queue(&output, queue);
             state.record_frame(&output, cpu);
             if let Some(gpu) = gpu {
                 state.watch_gpu(&output, gpu);

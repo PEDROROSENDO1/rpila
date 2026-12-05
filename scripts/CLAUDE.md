@@ -34,6 +34,8 @@ Additional `INFO` lines report unjudged metrics:
 - Whether secondary-GPU outputs fell back to CPU copies.
 - Idle redraw counts per output (`idle`, at most one per refresh on bare metal).
 - GPU frame times per output (`gpu_avg_ms`, `gpu_max_ms`, when native fences are available).
+- Bare metal: the KMS commit's share of each frame's CPU time per output (`queue_avg_ms`,
+  `queue_max_ms`).
 - Bare metal: per-output latency (leaving out intervals that tore, whose frames show at once),
   late-rendered frame counts, margins, and spare time before vblank.
 - Event-loop post-frame housekeeping (`loop`): full-housekeeping frequency and CPU time.

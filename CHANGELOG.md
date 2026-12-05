@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Improved:** the frame statistics (`RUST_LOG=pila::frames=debug`) and `scripts/check` on bare
+  metal give the KMS commit's part of each frame's CPU time (`queue_avg_ms`, `queue_max_ms`), to
+  tell a slow frame's time in the driver from Pila's own.
 - **Fixed:** an X11 app's splash screen no longer takes the keyboard from the window being typed
   in, nor shows in Mod+Tab or on the taskbar; an X11 window asking to stay off the taskbar
   (`_NET_WM_STATE_SKIP_TASKBAR`) is no longer listed there.
