@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** minimizing a modal dialog minimizes the window it belongs to with it, and they come
+  back together: the window used to stay on screen, taking the focus while the app ignored it
+  (a dialog that isn't modal is still minimized alone). Bringing back a dialog that was minimized
+  with its window (`Mod+Tab`, a taskbar) brings that window back too.
 - **Fixed:** windows move along with their monitor when the monitors are rearranged (one plugged
   in whose saved place is to the left of the others, a scale changed on the monitor beside it),
   minimized ones and those on other workspaces too; they used to stay where the monitor had been,

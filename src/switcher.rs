@@ -152,8 +152,10 @@ impl Pila {
         switch.index = step(switch.index, switch.order.len(), forward);
         let window = switch.order[switch.index].clone();
         if self.is_minimized(&window) {
-            self.show_window(&window);
-            switch.shown_minimized = Some(window.clone());
+            // A dialog that went with its window, with that window.
+            let shown = self.minimized_root(&window);
+            self.show_window(&shown);
+            switch.shown_minimized = Some(shown);
         }
         // `focus_window` must not reorder the history mid-switch.
         self.windows.switch = Some(switch);

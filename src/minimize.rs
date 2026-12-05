@@ -101,10 +101,13 @@ impl Pila {
     }
 
     /// Minimize `window` (title bar button, Mod+N, the client or a taskbar
-    /// asking, `pila msg minimize`).
+    /// asking, `pila msg minimize`); a modal dialog, from the window it's
+    /// modal for (`modal_root`), which would be left on screen taking the
+    /// focus and ignoring every key.
     /// Focus moves to the most recently used window still on screen.
     pub fn minimize_window(&mut self, window: &Window) {
         let focused = self.focused_window();
+        let window = &self.modal_root(window);
         if !self.hide_window(window) {
             // Not mapped yet: minimized as it maps.
             if self.windows.unmapped.contains(window) {
@@ -144,8 +147,15 @@ impl Pila {
 
     /// Put a minimized window back where it was (or centered, if that spot
     /// is no longer on any output) without focusing it, and the children
-    /// that went with it.
+    /// that went with it; a child that went with its parent, from that
+    /// parent (`minimized_root`).
     pub(crate) fn show_window(&mut self, window: &Window) {
+        // A child that went with its parent comes back with it.
+        let root = self.minimized_root(window);
+        if root != *window {
+            self.show_window(&root);
+            return;
+        }
         let Some(index) = self.windows.minimized.iter().position(|w| w == window) else {
             return;
         };
@@ -166,6 +176,22 @@ impl Pila {
                 self.show_window(&child);
             }
         }
+    }
+
+    /// The minimized window `window` went with, up through parents it went
+    /// with too; `window` itself if it was minimized on its own.
+    pub(crate) fn minimized_root(&self, window: &Window) -> Window {
+        let mut current = window.clone();
+        while went_with_parent(&current).get() {
+            let Some(parent) = self
+                .transient_parent(&current)
+                .filter(|p| p != window && self.is_minimized(p))
+            else {
+                break;
+            };
+            current = parent;
+        }
+        current
     }
 
     /// Restore and focus a minimized window (an X11 unminimize request).

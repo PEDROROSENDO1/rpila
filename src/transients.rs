@@ -181,6 +181,24 @@ impl Pila {
     }
 
     /// `window`'s ancestors, nearest first.
+    /// The window a modal dialog blocks, up through modal dialogs of modal
+    /// dialogs; `window` itself if it isn't a modal one.
+    pub(crate) fn modal_root(&self, window: &Window) -> Window {
+        let mut current = window.clone();
+        let mut seen = vec![current.clone()];
+        while is_modal(&current) {
+            let Some(parent) = self.transient_parent(&current) else {
+                break;
+            };
+            if seen.contains(&parent) {
+                break;
+            }
+            seen.push(parent.clone());
+            current = parent;
+        }
+        current
+    }
+
     fn transient_ancestors(&self, window: &Window) -> Vec<Window> {
         let mut ancestors: Vec<Window> = Vec::new();
         let mut current = window.clone();

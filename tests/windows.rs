@@ -948,6 +948,43 @@ fn a_dialog_turning_modal_takes_the_focus_from_its_parent() {
     pila.wait_focus("child");
 }
 
+/// Minimizing a modal dialog minimizes its window with it: the window
+/// left on screen would take the focus and ignore every key. They come
+/// back together, the dialog focused. A dialog that isn't modal goes alone.
+#[test]
+fn minimizing_a_modal_dialog_minimizes_its_window_too() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    let (parent, child) = parent_and_child(&mut pila, &client);
+    set_dialog(&client, child, true);
+    client.roundtrip();
+    pila.combo("Super+n");
+    let state = pila.wait("both minimized", |s| {
+        window_in(s, "parent").unwrap()["mapped"] == false
+            && window_in(s, "child").unwrap()["mapped"] == false
+    });
+    assert_eq!(state["focused"], "other");
+    pila.combo("Super+Tab");
+    let state = pila.wait_focus("child");
+    assert_eq!(window_in(&state, "parent").unwrap()["mapped"], true);
+
+    let toplevel = client.toplevel(parent);
+    let other_child = client
+        .window("other_child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    set_dialog(&client, other_child, false);
+    pila.wait_focus("other_child");
+    pila.combo("Super+n");
+    let state = pila.wait("the dialog alone minimized", |s| {
+        window_in(s, "other_child").unwrap()["mapped"] == false
+    });
+    assert_eq!(window_in(&state, "parent").unwrap()["mapped"], true);
+}
+
 #[test]
 fn the_parent_gets_the_focus_again_when_its_modal_dialog_closes() {
     let mut pila = TestPila::start();
@@ -1045,17 +1082,6 @@ fn a_portal_dialog_closed_gives_the_focus_to_its_window() {
     imported.destroy();
     portal.destroy(dialog);
     pila.wait_focus("browser");
-}
-
-#[test]
-fn a_modal_dialog_minimized_alone_doesnt_take_the_parents_focus() {
-    let mut pila = TestPila::start();
-    let client = pila.client();
-    let (_, child) = parent_and_child(&mut pila, &client);
-    set_dialog(&client, child, true);
-    client.roundtrip();
-    pila.combo("Super+n");
-    pila.wait_focus("parent");
 }
 
 /// The wheel and the touchpad scroll the window under the pointer: a wheel

@@ -959,6 +959,11 @@ Key flows and invariants:
   when the switch ends. Taskbars, xdg-activation, `pila msg focus` and show desktop bring them
   back too. A window that asks to be minimized before it maps is marked (`minimize::minimize_at_map`)
   and maps minimized, without the focus, as an X11 one in IconicState does (`placement.rs`).
+  A window's children go with it (`hide_window`, marked `went_with_parent`) and come back with
+  it; showing such a child shows the parent it went with (`minimized_root`; the switch shows and
+  hides that one). Minimizing a modal dialog minimizes the window it blocks, up through modal
+  dialogs of modal dialogs (`transients::modal_root`): that window left on screen would take the
+  focus and the app would ignore its keys.
 - **Workspaces** (`workspaces.rs`, `config.workspaces` of them, spanning all outputs): the
   `Space` holds only the active workspace's windows, those on all workspaces (`stacking.rs`) and
   X11 override-redirect ones;
