@@ -1,14 +1,17 @@
 //! X11 windows through pila's Xwayland: mapping and WM_CLASS, focus,
 //! closing (WM_DELETE_WINDOW), _NET_WM_STATE requests, minimizing,
-//! override-redirect windows, rules, the clipboard between X11 and Wayland;
-//! Xwayland starting when an app connects, and stopping when none is left.
+//! override-redirect windows, rules, the clipboard and drag and drop (XDND)
+//! between X11 and Wayland; Xwayland starting when an app connects, and
+//! stopping when none is left.
 //! Skipped when Xwayland isn't installed.
 
 mod common;
 
 use std::time::{Duration, Instant};
 
+use common::client::Ev;
 use common::*;
+use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -1919,7 +1922,6 @@ fn clipboard_from_wayland_to_x11(x11_first: bool) {
     let source_client = pila.client();
     source_client.window("source").create();
     pila.wait_focus("source");
-    use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
     let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
     let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
     let source = source_client.data_source("source", "to X");
@@ -1978,7 +1980,6 @@ fn the_clipboard_goes_from_x11_to_a_wayland_client() {
     pila.wait_focus("XApp");
     let answering = X11Selection::own(x, id, "CLIPBOARD", "from X");
 
-    use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
     let reader = pila.client();
     let manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
     let _device = manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
@@ -2128,7 +2129,6 @@ fn an_unfocused_x11_app_cant_read_the_clipboard() {
     let source_client = pila.client();
     source_client.window("source").create();
     pila.wait_focus("source");
-    use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
     let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
     let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
     let source = source_client.data_source("source", "secret");
@@ -2957,4 +2957,642 @@ fn an_x11_menu_of_a_blocked_app_is_black_in_captures() {
         [0, 255, 0],
         "the other app's menu, transient"
     );
+}
+
+// --- Drag and drop between X11 and Wayland (XDND) -------------------------
+//
+// Smithay's window manager bridges XDND: a Wayland drag over an X11 window
+// becomes XdndEnter/Position/Drop sent to it from the window manager's own
+// window, and an X11 app owning `XdndSelection` while the left button is
+// held starts a drag in Pila, its XDND messages answered by a window the
+// size of the screen that the window manager maps above X's others (its
+// proxy for every Wayland window). The X11 apps below play a toolkit's part
+// on a thread, as its event loop would (GTK 3, Qt): XDND version 5, a type
+// list past three types, one XdndPosition at a time until its XdndStatus.
+
+/// What an X11 app taking part in a drag and drop saw and did, in order.
+#[derive(Clone, Default)]
+struct XdndLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl XdndLog {
+    fn push(&self, entry: String) {
+        self.0.lock().unwrap().push(entry);
+    }
+
+    fn has(&self, text: &str) -> bool {
+        self.0.lock().unwrap().iter().any(|e| e.contains(text))
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Whether a dragging app is over a window it entered (and hasn't left).
+    fn in_a_window(&self) -> bool {
+        let entries = self.0.lock().unwrap();
+        let mut moves = entries
+            .iter()
+            .filter(|e| e.starts_with("entered") || e.as_str() == "left");
+        moves.next_back().is_some_and(|e| e.starts_with("entered"))
+    }
+
+    #[track_caller]
+    fn wait(&self, text: &str) {
+        let started = Instant::now();
+        while !self.has(text) {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "X11: no {text:?} in {:?}",
+                self.entries()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The XDND atoms, interned once.
+struct XdndAtoms {
+    selection: u32,
+    aware: u32,
+    proxy: u32,
+    type_list: u32,
+    enter: u32,
+    position: u32,
+    status: u32,
+    leave: u32,
+    drop: u32,
+    finished: u32,
+    copy: u32,
+    targets: u32,
+}
+
+impl XdndAtoms {
+    fn new(x: &X11) -> Self {
+        XdndAtoms {
+            selection: x.atom("XdndSelection"),
+            aware: x.atom("XdndAware"),
+            proxy: x.atom("XdndProxy"),
+            type_list: x.atom("XdndTypeList"),
+            enter: x.atom("XdndEnter"),
+            position: x.atom("XdndPosition"),
+            status: x.atom("XdndStatus"),
+            leave: x.atom("XdndLeave"),
+            drop: x.atom("XdndDrop"),
+            finished: x.atom("XdndFinished"),
+            copy: x.atom("XdndActionCopy"),
+            targets: x.atom("TARGETS"),
+        }
+    }
+}
+
+/// The XDND version these apps speak, the newest.
+const XDND_VERSION: u32 = 5;
+
+/// What GTK 3 offers for a text drag: past the three types an XdndEnter
+/// holds, so in `XdndTypeList`.
+const TEXT_TYPES: [&str; 6] = [
+    "UTF8_STRING",
+    "COMPOUND_TEXT",
+    "TEXT",
+    "STRING",
+    "text/plain;charset=utf-8",
+    "text/plain",
+];
+
+/// A client message of `kind` with `data` to `window`, as XDND sends them.
+fn xdnd_send(x: &X11, window: u32, kind: u32, data: [u32; 5]) {
+    let event = ClientMessageEvent::new(32, window, kind, data);
+    x.conn
+        .send_event(false, window, EventMask::NO_EVENT, event)
+        .unwrap();
+    x.conn.flush().unwrap();
+}
+
+fn atom_name(x: &X11, atom: u32) -> String {
+    String::from_utf8_lossy(&x.conn.get_atom_name(atom).unwrap().reply().unwrap().name).to_string()
+}
+
+/// An X11 app's side of a drag and drop, answering X's events on a thread
+/// until dropped (or `kill`ed, its connection closed as a crash would).
+struct XdndApp {
+    log: XdndLog,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl XdndApp {
+    fn spawn(x: X11, run: impl FnOnce(X11, &XdndLog, &dyn Fn() -> bool) + Send + 'static) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let log = XdndLog::default();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (log, done) = (log.clone(), done.clone());
+            std::thread::spawn(move || run(x, &log, &|| !done.load(Ordering::Relaxed)))
+        };
+        XdndApp {
+            log,
+            done,
+            thread: Some(thread),
+        }
+    }
+
+    /// An app dragging `text` from its `window` (mapped, focused): it
+    /// starts at the pointer's first move with the left button held on it,
+    /// takes the pointer and `XdndSelection` then, and finds the window to
+    /// talk to under the pointer at each move (the first down from the root
+    /// that is `XdndAware`, or its `XdndProxy`). Released over a window that
+    /// accepted, it drops; Escape cancels.
+    fn source(x: X11, window: u32, text: &'static str) -> Self {
+        use x11rb::protocol::xproto::{ChangeWindowAttributesAux, GrabMode};
+        x.conn
+            .change_window_attributes(
+                window,
+                &ChangeWindowAttributesAux::new().event_mask(
+                    EventMask::BUTTON_PRESS
+                        | EventMask::BUTTON_RELEASE
+                        | EventMask::BUTTON_MOTION
+                        | EventMask::KEY_PRESS
+                        | EventMask::FOCUS_CHANGE,
+                ),
+            )
+            .unwrap();
+        x.conn.flush().unwrap();
+        Self::spawn(x, move |x, log, go_on| {
+            let a = XdndAtoms::new(&x);
+            let types: Vec<u32> = TEXT_TYPES.iter().map(|t| x.atom(t)).collect();
+            // The press's time, from the press to the drag's end.
+            let mut pressed: Option<u32> = None;
+            let mut dragging = false;
+            // The window under the pointer and where its messages go.
+            let mut target: Option<(u32, u32)> = None;
+            let mut waiting_status = false;
+            let mut pending: Option<(i16, i16, u32)> = None;
+            let mut accepted = false;
+            let mut released: Option<u32> = None;
+            let target_at = |rx: i16, ry: i16| -> Option<(u32, u32)> {
+                let mut parent = x.root;
+                loop {
+                    let child = x
+                        .conn
+                        .translate_coordinates(x.root, parent, rx, ry)
+                        .ok()?
+                        .reply()
+                        .ok()?
+                        .child;
+                    if child == x11rb::NONE {
+                        return None;
+                    }
+                    let aware = x
+                        .conn
+                        .get_property(false, child, a.aware, AtomEnum::ATOM, 0, 1)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    if aware.value32().and_then(|mut v| v.next()).is_some() {
+                        let proxy = x
+                            .conn
+                            .get_property(false, child, a.proxy, AtomEnum::WINDOW, 0, 1)
+                            .ok()?
+                            .reply()
+                            .ok()?;
+                        let to = proxy.value32().and_then(|mut v| v.next());
+                        return Some((child, to.unwrap_or(child)));
+                    }
+                    parent = child;
+                }
+            };
+            let send_position = |to: u32, at: (i16, i16, u32)| {
+                let (rx, ry, time) = at;
+                let spot = ((rx as u32) << 16) | (ry as u32 & 0xffff);
+                xdnd_send(&x, to, a.position, [window, 0, spot, time, a.copy]);
+            };
+            let end = |target: Option<(u32, u32)>, accepted: bool, time: u32| match target {
+                Some((_, to)) if accepted => {
+                    xdnd_send(&x, to, a.drop, [window, 0, time, 0, 0]);
+                    log.push("dropped".into());
+                }
+                Some((_, to)) => {
+                    xdnd_send(&x, to, a.leave, [window, 0, 0, 0, 0]);
+                    log.push("released where nothing accepted".into());
+                }
+                None => log.push("released over nothing".into()),
+            };
+            while go_on() {
+                let Ok(event) = x.conn.poll_for_event() else {
+                    return;
+                };
+                let Some(event) = event else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                match event {
+                    Event::ButtonPress(e) if e.detail == 1 => {
+                        pressed = Some(e.time);
+                        log.push("pressed".into());
+                    }
+                    Event::MotionNotify(e) if pressed.is_some() => {
+                        if !dragging {
+                            dragging = true;
+                            x.conn
+                                .grab_pointer(
+                                    false,
+                                    window,
+                                    EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                                    GrabMode::ASYNC,
+                                    GrabMode::ASYNC,
+                                    x11rb::NONE,
+                                    x11rb::NONE,
+                                    e.time,
+                                )
+                                .unwrap();
+                            x.conn
+                                .change_property32(
+                                    PropMode::REPLACE,
+                                    window,
+                                    a.type_list,
+                                    AtomEnum::ATOM,
+                                    &types,
+                                )
+                                .unwrap();
+                            let time = pressed.unwrap();
+                            x.conn
+                                .set_selection_owner(window, a.selection, time)
+                                .unwrap();
+                            x.conn.flush().unwrap();
+                            log.push("dragging".into());
+                        }
+                        let under = target_at(e.root_x, e.root_y);
+                        if under != target {
+                            if let Some((_, to)) = target {
+                                xdnd_send(&x, to, a.leave, [window, 0, 0, 0, 0]);
+                                log.push("left".into());
+                            }
+                            if let Some((id, to)) = under {
+                                let version_and_list = (XDND_VERSION << 24) | 1;
+                                let data = [window, version_and_list, types[0], types[1], types[2]];
+                                xdnd_send(&x, to, a.enter, data);
+                                log.push(format!("entered {id:#x}"));
+                            }
+                            target = under;
+                            accepted = false;
+                            waiting_status = false;
+                            pending = None;
+                        }
+                        if let Some((_, to)) = target {
+                            let at = (e.root_x, e.root_y, e.time);
+                            if waiting_status {
+                                pending = Some(at);
+                            } else {
+                                send_position(to, at);
+                                waiting_status = true;
+                            }
+                        }
+                    }
+                    Event::ClientMessage(m) if m.type_ == a.status => {
+                        let data = m.data.as_data32();
+                        if target.is_none_or(|(id, _)| id != data[0]) {
+                            continue;
+                        }
+                        waiting_status = false;
+                        let now = data[1] & 1 == 1;
+                        if now != accepted {
+                            log.push(if now { "accepted" } else { "refused" }.into());
+                        }
+                        accepted = now;
+                        if let Some(time) = released.take() {
+                            end(target.take(), accepted, time);
+                        } else if let (Some(at), Some((_, to))) = (pending.take(), target) {
+                            send_position(to, at);
+                            waiting_status = true;
+                        }
+                    }
+                    Event::ButtonRelease(e) if e.detail == 1 && dragging => {
+                        dragging = false;
+                        pressed = None;
+                        x.conn.ungrab_pointer(e.time).unwrap();
+                        x.conn.flush().unwrap();
+                        if waiting_status {
+                            released = Some(e.time);
+                        } else {
+                            end(target.take(), accepted, e.time);
+                        }
+                    }
+                    Event::ButtonRelease(e) if e.detail == 1 => pressed = None,
+                    // Escape (its keycode in X's evdev keymap) cancels.
+                    Event::KeyPress(e) if e.detail == 9 && dragging => {
+                        dragging = false;
+                        pressed = None;
+                        if let Some((_, to)) = target.take() {
+                            xdnd_send(&x, to, a.leave, [window, 0, 0, 0, 0]);
+                        }
+                        x.conn.ungrab_pointer(e.time).unwrap();
+                        x.conn.flush().unwrap();
+                        log.push("cancelled".into());
+                    }
+                    Event::SelectionRequest(request) if request.selection == a.selection => {
+                        use x11rb::protocol::xproto::{
+                            SelectionNotifyEvent, SELECTION_NOTIFY_EVENT,
+                        };
+                        let mut property = request.property;
+                        if request.target == a.targets {
+                            let mut offered = vec![a.targets];
+                            offered.extend(&types);
+                            x.conn
+                                .change_property32(
+                                    PropMode::REPLACE,
+                                    request.requestor,
+                                    request.property,
+                                    AtomEnum::ATOM,
+                                    &offered,
+                                )
+                                .unwrap();
+                        } else if types.contains(&request.target) {
+                            x.conn
+                                .change_property8(
+                                    PropMode::REPLACE,
+                                    request.requestor,
+                                    request.property,
+                                    request.target,
+                                    text.as_bytes(),
+                                )
+                                .unwrap();
+                            log.push(format!("sent {}", atom_name(&x, request.target)));
+                        } else {
+                            property = x11rb::NONE;
+                        }
+                        let notify = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: request.time,
+                            requestor: request.requestor,
+                            selection: request.selection,
+                            target: request.target,
+                            property,
+                        };
+                        x.conn
+                            .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                            .unwrap();
+                        x.conn.flush().unwrap();
+                    }
+                    Event::ClientMessage(m) if m.type_ == a.finished => {
+                        let data = m.data.as_data32();
+                        log.push(format!("finished, accepted: {}", data[1] & 1 == 1));
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    /// Stop answering and close the app's connection, as a crash would: X
+    /// destroys its windows.
+    fn kill(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for XdndApp {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A point of `rect` (x, y, w, h) 10 px in from one of its corners, outside
+/// `covered`.
+fn uncovered_corner(rect: (i64, i64, i64, i64), covered: (i64, i64, i64, i64)) -> (f64, f64) {
+    let (x, y, w, h) = rect;
+    let (cx, cy, cw, ch) = covered;
+    [
+        (x + 10, y + 10),
+        (x + w - 10, y + 10),
+        (x + 10, y + h - 10),
+        (x + w - 10, y + h - 10),
+    ]
+    .into_iter()
+    .find(|&(px, py)| !(cx..cx + cw).contains(&px) || !(cy..cy + ch).contains(&py))
+    .map(|(px, py)| (px as f64, py as f64))
+    .expect("a corner not covered")
+}
+
+/// Move the pointer about `at` until `done`, as a hand does: a drag reaches
+/// a window at the pointer's next move once both ends have said what they
+/// need to (an X11 app's XdndEnter, its XdndStatus).
+#[track_caller]
+fn move_about_until(pila: &mut TestPila, at: (f64, f64), what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    for i in 0.. {
+        pila.move_to(at.0 + (i % 2) as f64, at.1);
+        if done() {
+            return;
+        }
+        assert!(started.elapsed() < TIMEOUT, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An X11 app dragging text out of its window over a Wayland window, which
+/// it entered: the Wayland app has the drag's offer.
+struct X11DragOverWayland {
+    pila: TestPila,
+    target: Client,
+    source: XdndApp,
+    /// Where on the Wayland window the pointer is.
+    spot: (f64, f64),
+}
+
+/// `X11DragOverWayland`, if Xwayland is installed.
+fn x11_drag_over_wayland() -> Option<X11DragOverWayland> {
+    let mut pila = TestPila::start();
+    let x = X11::connect(&mut pila)?;
+    let target = pila.client();
+    let manager: WlDataDeviceManager = target.bind("wl_data_device_manager", 3);
+    let _device = manager.get_data_device(&target.seat(), &target.qh, "dnd".into());
+    target.window("target").size(400, 300).create();
+    pila.wait_focus("target");
+    let id = x.window("XSource", (300, 200), 0xff0000);
+    pila.wait_focus("XSource");
+    x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
+    let source_rect = rect(&pila.window("XSource")["geometry"]);
+    let spot = uncovered_corner(rect(&pila.window("target")["geometry"]), source_rect);
+    let source = XdndApp::source(x, id, "dragged from X");
+
+    let (sx, sy, sw, sh) = source_rect;
+    pila.move_to((sx + sw / 2) as f64, (sy + sh / 2) as f64);
+    pila.press("left");
+    source.log.wait("pressed");
+    pila.move_by(10.0, 0.0);
+    source.log.wait("dragging");
+    // The app finds the window manager's proxy there, once it's back over
+    // a Wayland window (it's hidden while the pointer is over X's).
+    move_about_until(&mut pila, spot, "the drag over the Wayland window", || {
+        target.lock().dnd_offer.is_some() && source.log.in_a_window()
+    });
+    Some(X11DragOverWayland {
+        pila,
+        target,
+        source,
+        spot,
+    })
+}
+
+/// Text dragged out of an X11 app (XDND) onto a Wayland window: the Wayland
+/// app is offered the X11 app's types as MIME types and, once it accepts,
+/// the X11 app hears so; dropped, it reads the text from the X11 app, which
+/// hears the drop went through. Nothing holds the pointer after.
+#[test]
+fn a_drag_from_an_x11_app_drops_on_a_wayland_window() {
+    let Some(X11DragOverWayland {
+        mut pila,
+        target,
+        source,
+        spot,
+    }) = x11_drag_over_wayland()
+    else {
+        return;
+    };
+    assert!(
+        target.has_logged("wl_data_offer", "\"text/plain;charset=utf-8\""),
+        "offered: {:?}",
+        target.logged("wl_data_offer")
+    );
+    let (offer, serial) = target.lock().dnd_offer.clone().unwrap();
+    offer.accept(serial, Some("text/plain;charset=utf-8".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target.flush();
+    target.roundtrip();
+    move_about_until(&mut pila, spot, "the X11 app told it's accepted", || {
+        source.log.has("accepted")
+    });
+
+    pila.release("left");
+    target.wait_logged("dnd", "Drop");
+    source.log.wait("dropped");
+    let text = target.receive(|fd| offer.receive("text/plain;charset=utf-8".into(), fd));
+    assert_eq!(text, "dragged from X");
+    offer.finish();
+    target.flush();
+    source.log.wait("finished, accepted: true");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+}
+
+/// The X11 app dragging dies halfway (its connection gone, its windows
+/// with it): the drag ends, the Wayland window it was over told it left,
+/// Pila goes on, and clicks reach windows again once the button is up.
+#[test]
+fn an_x11_app_dying_mid_drag_ends_it() {
+    let Some(X11DragOverWayland {
+        mut pila,
+        target,
+        source,
+        spot,
+    }) = x11_drag_over_wayland()
+    else {
+        return;
+    };
+    source.kill();
+    move_about_until(&mut pila, spot, "the drag leaving", || {
+        target.has_logged("dnd", "Leave")
+    });
+    pila.release("left");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    assert!(!target.has_logged("dnd", "Drop"));
+    assert!(pila.alive());
+
+    pila.click("left");
+    target.wait("the click", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
+    });
+}
+
+/// Escape cancels an X11 app's drag (it tells the window under the pointer
+/// it left, XdndLeave, and lets go of the pointer, as GTK and Qt do): the
+/// Wayland window under it is told the drag left, the button's release
+/// drops nothing, and clicks reach windows again.
+#[test]
+#[ignore = "bug: Smithay's window manager (xwm/dnd.rs, handle_leave) only marks the X11 side as left on the source's XdndLeave and never ends the drag it started in Pila, so the Wayland window keeps the offer and the release drops on it, which then reads the text from the app that cancelled"]
+fn escape_cancels_an_x11_apps_drag_over_a_wayland_window() {
+    let Some(X11DragOverWayland {
+        mut pila,
+        target,
+        source,
+        spot,
+    }) = x11_drag_over_wayland()
+    else {
+        return;
+    };
+    let (offer, serial) = target.lock().dnd_offer.clone().unwrap();
+    offer.accept(serial, Some("text/plain;charset=utf-8".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target.flush();
+    target.roundtrip();
+    move_about_until(&mut pila, spot, "the X11 app told it's accepted", || {
+        source.log.has("accepted")
+    });
+
+    pila.key("Escape");
+    source.log.wait("cancelled");
+    move_about_until(&mut pila, spot, "the drag leaving", || {
+        target.has_logged("dnd", "Leave")
+    });
+    pila.release("left");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    target.roundtrip();
+    assert!(
+        !target.has_logged("dnd", "Drop"),
+        "dropped: {:?}",
+        target.logged("dnd")
+    );
+    assert!(!source.log.has("dropped"));
+
+    pila.click("left");
+    target.wait("the click", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
+    });
+}
+
+/// An X11 app's drag released over a Wayland window that never accepted
+/// it: the X11 app drops nothing (the window manager's proxy may go before
+/// the release reaches it, which it then sees over nothing), the Wayland
+/// window is told the drag left with nothing dropped, and clicks reach
+/// windows again.
+#[test]
+fn an_x11_drag_released_where_nothing_accepts_drops_nothing() {
+    let Some(X11DragOverWayland {
+        mut pila,
+        target,
+        source,
+        ..
+    }) = x11_drag_over_wayland()
+    else {
+        return;
+    };
+    pila.release("left");
+    source.log.wait("released");
+    assert!(!source.log.has("dropped"), "{:?}", source.log.entries());
+    target.wait_logged("dnd", "Leave");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    target.roundtrip();
+    assert!(
+        !target.has_logged("dnd", "Drop"),
+        "dropped: {:?}",
+        target.logged("dnd")
+    );
+
+    pila.click("left");
+    target.wait("the click", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
+    });
 }
