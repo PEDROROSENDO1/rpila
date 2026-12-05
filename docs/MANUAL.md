@@ -255,8 +255,10 @@ workspace. Focusing the window clears the urgent state.
 `Mod+Tab`, the overview, or your taskbar. `Mod+H` minimizes all windows on the current workspace
 (show desktop); press `Mod+H` again to restore them.
 
-**Always on top and all workspaces.** `Mod+T` keeps a window above all others (even over fullscreen
-windows). `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
+**Always on top and all workspaces.** `Mod+T` keeps a window above all others, but for a fullscreen
+window that has the focus (a game, a video): on its monitor, windows kept on top go below it until
+it loses the focus or leaves fullscreen, so neither a picture-in-picture video nor an X11 app asking
+to stay above covers it. `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
 be set via window rules.
 
 **Closing windows.** `Mod+Shift+Q`, `Alt+F4`, or the close button sends a close request, giving the

@@ -970,6 +970,8 @@ impl Pila {
                 for w in self.space.elements() {
                     w.set_activated(false);
                 }
+                // No active fullscreen window above those kept on top now.
+                self.keep_on_top();
                 self.set_keyboard_focus(exclusive, serial);
             }
         }

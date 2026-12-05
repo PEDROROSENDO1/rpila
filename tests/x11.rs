@@ -431,6 +431,36 @@ fn an_x11_window_can_stay_on_top() {
     assert_eq!(stacking(&pila.state()), ["w", "x"]);
 }
 
+/// An X11 window asking to be above (`_NET_WM_STATE_ABOVE`, which any X11
+/// app may) doesn't cover a fullscreen window that has the focus (a game):
+/// it stays below it until that one loses the focus.
+#[test]
+fn an_x11_window_above_doesnt_cover_a_focused_fullscreen_window() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("x", (200, 200), 0xff0000);
+    pila.wait_focus("x");
+    x.net_wm_state(id, true, &["_NET_WM_STATE_ABOVE"]);
+    pila.wait("above", |s| {
+        window_in(s, "x").unwrap()["always_on_top"] == true
+    });
+    let client = pila.client();
+    client.window("game").create();
+    pila.wait_focus("game");
+    assert_eq!(stacking(&pila.state()), ["game", "x"]);
+    pila.combo("Super+f");
+    pila.wait("the fullscreen game above", |s| {
+        window_in(s, "game").unwrap()["fullscreen"] == true && stacking(s) == ["x", "game"]
+    });
+    pila.combo("Super+Tab");
+    pila.wait_focus("x");
+    pila.wait("the X11 window above again", |s| {
+        stacking(s) == ["game", "x"]
+    });
+}
+
 /// An X11 splash screen (`_NET_WM_WINDOW_TYPE_SPLASH`, shown while an app
 /// starts) is shown, but takes neither the keyboard nor a place in Mod+Tab or
 /// on taskbars; a window asking to stay off taskbars

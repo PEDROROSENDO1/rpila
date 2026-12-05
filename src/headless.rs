@@ -890,25 +890,38 @@ fn misplaced_window(state: &Pila) -> Option<String> {
         })
 }
 
-/// The always-on-top windows above the others, X11 menus above all
+/// The always-on-top windows above the others (below an active fullscreen
+/// window on their output: `Pila::kept_on_top`), X11 menus above all
 /// (`Pila::keep_on_top`).
 fn misstacked_window(state: &Pila) -> Option<String> {
-    use crate::{stacking::is_always_on_top, workspaces::is_override_redirect};
+    use crate::workspaces::is_override_redirect;
     let mut menu_seen = false;
-    let mut on_top_seen = false;
+    let mut managed = Vec::new();
     for window in state.space.elements() {
-        let name = || crate::foreign_toplevel::app_id(window);
         if is_override_redirect(window) {
             menu_seen = true;
         } else if menu_seen {
-            return Some(format!("{:?} is above an X11 menu", name()));
-        } else if is_always_on_top(window) {
-            on_top_seen = true;
-        } else if on_top_seen {
-            return Some(format!("{:?} is above a window kept on top", name()));
+            let name = crate::foreign_toplevel::app_id(window);
+            return Some(format!("{name:?} is above an X11 menu"));
+        } else {
+            managed.push(window.clone());
         }
     }
-    None
+    let top = state.kept_on_top(&managed);
+    if managed.ends_with(&top) {
+        return None;
+    }
+    let names = |windows: &[smithay::desktop::Window]| -> Vec<String> {
+        windows
+            .iter()
+            .map(crate::foreign_toplevel::app_id)
+            .collect()
+    };
+    Some(format!(
+        "the windows kept on top aren't at the top as {:?} (back to front: {:?})",
+        names(&top),
+        names(&managed)
+    ))
 }
 
 /// No popup grab outlives its popups, and the keyboard isn't left on a layer

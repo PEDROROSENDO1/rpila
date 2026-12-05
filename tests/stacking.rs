@@ -291,9 +291,60 @@ fn a_window_on_top_doesnt_bring_panels_back_over_a_fullscreen_one() {
         window_in(s, "other").unwrap()["fullscreen"] == true
     });
     pila.settle();
+    // Focused, the fullscreen window is above it (see
+    // `a_window_on_top_stays_below_a_focused_fullscreen_window`); the pin
+    // focused comes above it, and the panel stays covered.
+    assert_eq!(top(&pila.state()), "other");
+    pila.combo("Super+Tab");
+    pila.wait_focus("pin");
     assert_eq!(top(&pila.state()), "pin");
     // The panel's place shows the fullscreen window, not the panel.
     pila.wait_pixel(1200.0, 10.0, [255, 0, 0, 255]);
+}
+
+/// A window kept on top (a picture-in-picture video) doesn't cover a
+/// fullscreen window that has the focus (a game) on its output: it goes
+/// below it, and back above once the fullscreen window loses the focus or
+/// leaves fullscreen. One on another output stays above it all.
+#[test]
+fn a_window_on_top_stays_below_a_focused_fullscreen_window() {
+    let mut pila = two_outputs("");
+    let client = pila.client();
+    pinned_and_other(&mut pila, &client);
+    assert_eq!(window_in(&pila.state(), "pin").unwrap()["output"], "A");
+    assert_eq!(window_in(&pila.state(), "other").unwrap()["output"], "A");
+    pila.combo("Super+f");
+    pila.wait("fullscreen above the window on top", |s| {
+        window_in(s, "other").unwrap()["fullscreen"] == true && top(s) == "other"
+    });
+    // The window on top focused: above the fullscreen one again.
+    pila.combo("Super+Tab");
+    pila.wait_focus("pin");
+    pila.wait("the window on top above", |s| top(s) == "pin");
+    pila.combo("Super+Tab");
+    pila.wait_focus("other");
+    pila.wait("the fullscreen window above", |s| top(s) == "other");
+    // Out of fullscreen, focused: the window on top is above it.
+    pila.combo("Super+f");
+    pila.wait("the window on top above", |s| {
+        window_in(s, "other").unwrap()["fullscreen"] == false && top(s) == "pin"
+    });
+    // On the other output, the window on top stays above a fullscreen
+    // window focused here.
+    pila.combo("Super+Tab");
+    pila.wait_focus("pin");
+    pila.combo("Super+Shift+o");
+    pila.wait("pin on B", |s| {
+        window_in(s, "pin").unwrap()["output"] == "B"
+    });
+    pila.combo("Super+Tab");
+    pila.wait_focus("other");
+    pila.combo("Super+f");
+    pila.wait("fullscreen", |s| {
+        window_in(s, "other").unwrap()["fullscreen"] == true
+    });
+    pila.settle();
+    assert_eq!(top(&pila.state()), "pin");
 }
 
 #[test]

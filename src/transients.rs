@@ -251,10 +251,12 @@ impl Pila {
     pub fn raise_family(&mut self, window: &Window) {
         let family = self.transient_family(window);
         self.raise_in_order(&family);
-        self.keep_on_top();
+        // Active first: an active fullscreen window stays above the windows
+        // kept on top (`kept_on_top`).
         for w in self.space.elements() {
             w.set_activated(w == window);
         }
+        self.keep_on_top();
     }
 
     /// Put `window`'s descendants back above it, after it was raised alone.

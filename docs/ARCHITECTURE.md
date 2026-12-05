@@ -1976,7 +1976,8 @@ Key flows and invariants:
     gives X that rect with the shadow around it, and a new shadow (GTK drops it when tiled) refits
     a filled or snapped window, or tells X where another now starts (`x11_frame_extents_changed`).
     `_NET_WM_STATE` above, sticky and demands-attention requests are always on top, all workspaces
-    and urgency, and those marks go back to X wherever they change (`stacking.rs`'s setters,
+    and urgency (above, like any always-on-top window, stays below an active fullscreen one),
+    and those marks go back to X wherever they change (`stacking.rs`'s setters,
     `Pila::set_urgent`), since Smithay decides a TOGGLE from X's property; set before mapping (and
     `WM_HINTS` urgency) they hold from `map_window_request`, a rule winning; `_NET_ACTIVE_WINDOW` activates (`Pila::activate_window`, xdg-activation's) only
     while the focused window is the same app's (X has no tokens), else marks the window urgent.
@@ -2072,7 +2073,10 @@ Key flows and invariants:
   state (`workspace_states`, one state per workspace per manager) and `pila msg`.
 - **Always on top, all workspaces** (`stacking.rs`): two marks in a window's user data, from a
   rule when it opens or a binding, shared by its transient family (`mark_new_window`,
-  and again in `transient_parent_changed`). `keep_on_top` puts the marked ones back above the others in their order, and X11
+  and again in `transient_parent_changed`). `keep_on_top` puts the marked ones back above the others in their order
+  (`kept_on_top`: but those on the output of the active window, if it's fullscreen and not marked,
+  go below it and its family; `raise_family` activates before it keeps them on top, and leaving
+  fullscreen (`set_fill_state_on`) or the focus going to no window run it again), and X11
   override-redirect windows (menus, tooltips) above those, doing nothing if they already are
   (a change of order means damage; with no window marked, a window raised can still go over a
   menu). **Whatever raises a window has

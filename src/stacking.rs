@@ -65,6 +65,21 @@ fn set_all_workspaces(window: &Window, on: bool) {
     }
 }
 
+/// Whether `window` is the active one (`raise_family` makes it so), even
+/// while the keyboard is on a layer surface.
+fn is_activated(window: &Window) -> bool {
+    if let Some(x11) = window.x11_surface() {
+        return x11.is_activated();
+    }
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| {
+            state
+                .states
+                .contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated)
+        })
+    })
+}
+
 /// `window` stops being on all workspaces, with its family.
 pub fn leave_all_workspaces(family: &[Window]) {
     for member in family {
@@ -116,24 +131,55 @@ impl Pila {
         }
     }
 
-    /// Put the always-on-top windows above the others, in their order, and X11
-    /// menus above those. Nothing if they already are: a change of order
-    /// redraws what it touches, and this runs on each step of a drag.
+    /// Put the always-on-top windows above the others, in their order (but
+    /// below an active fullscreen window on their output: `kept_on_top`),
+    /// and X11 menus above those. Nothing if they already are: a change of
+    /// order redraws what it touches, and this runs on each step of a drag.
     pub(crate) fn keep_on_top(&mut self) {
         let all: Vec<Window> = self.space.elements().cloned().collect();
         let (menus, managed): (Vec<Window>, Vec<Window>) =
             all.iter().cloned().partition(is_override_redirect);
+        let top = self.kept_on_top(&managed);
+        // With no window on top, a window raised can still go over a menu.
+        if managed.ends_with(&top) && all.ends_with(&menus) {
+            return;
+        }
+        self.raise_in_order(&top);
+        self.raise_in_order(&menus);
+    }
+
+    /// The windows that go at the top of `managed` (the `Space`'s windows
+    /// but X11 menus, back to front), in their order: the always-on-top
+    /// ones; but while the active window (`raise_family` made it so) is
+    /// fullscreen (a game, a video), those on its output go below it and
+    /// its family, so an X11 app asking to be above (any may) or a
+    /// picture-in-picture video doesn't cover it. Focusing one of them, or
+    /// the window leaving fullscreen, puts them back above.
+    pub(crate) fn kept_on_top(&self, managed: &[Window]) -> Vec<Window> {
         let marked: Vec<Window> = managed
             .iter()
             .filter(|w| is_always_on_top(w))
             .cloned()
             .collect();
-        // With no window on top, a window raised can still go over a menu.
-        if managed.ends_with(&marked) && all.ends_with(&menus) {
-            return;
+        let Some(fullscreen) = managed
+            .iter()
+            .find(|w| !is_always_on_top(w) && fill_state(w).1 && is_activated(w))
+        else {
+            return marked;
+        };
+        let output = self.window_output(fullscreen);
+        let (below, above): (Vec<Window>, Vec<Window>) = marked
+            .into_iter()
+            .partition(|w| output.is_some() && self.window_output(w) == output);
+        if below.is_empty() {
+            return above;
         }
-        self.raise_in_order(&marked);
-        self.raise_in_order(&menus);
+        let family = self.transient_family(fullscreen);
+        let family = managed
+            .iter()
+            .filter(|w| !is_always_on_top(w) && family.contains(w))
+            .cloned();
+        below.into_iter().chain(family).chain(above).collect()
     }
 
     /// Send `window` with its family below the other windows, which keep

@@ -109,9 +109,12 @@ impl Pila {
                 return;
             }
             self.apply_fill_state(window, false, fullscreen, output, true);
-            return;
+        } else {
+            self.apply_fill_state(window, maximized, fullscreen, output, true);
         }
-        self.apply_fill_state(window, maximized, fullscreen, output, true);
+        // The active window gone fullscreen goes above the windows kept on
+        // top of its output, and back below them as it leaves fullscreen.
+        self.keep_on_top();
     }
 
     /// `set_fill_state_on`, raising the window only with `raise` (a refit

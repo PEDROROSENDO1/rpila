@@ -51,6 +51,10 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Changed:** a window kept on top no longer covers a fullscreen window that has the focus (a
+  game, a video): on that monitor it goes below it until the fullscreen window loses the focus or
+  leaves fullscreen. Any X11 app can ask to be kept on top (`_NET_WM_STATE_ABOVE`), which put it
+  over a game.
 - **Added:** X11 apps learn what panels leave of the screen (`_NET_WORKAREA`), kept up to date as
   panels and monitors change: Wine, Qt and Java apps maximize and place their menus clear of a
   panel instead of under it.
