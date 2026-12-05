@@ -1253,7 +1253,9 @@ the window is marked urgent, as a Wayland app's request without user input is.
 (`xterm -geometry +100+50`), else centered like any window; an app moving its own floating window
 (Wine, a game going to the top-left corner) moves it. A window with Pila's title bar is kept low
 enough for the bar to stay on its monitor; a borderless window of the monitor's size covers it,
-panels included. Maximized, fullscreen and snapped windows stay where Pila put them.
+panels included. Maximized, fullscreen and snapped windows stay where Pila put them. X11 apps also
+learn what panels leave of the screen (`_NET_WORKAREA`), so Wine, Qt and Java apps maximize and
+open their menus clear of them.
 
 **Steam game rule example:** Disable window animations for Steam games:
 

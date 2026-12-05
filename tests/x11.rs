@@ -788,6 +788,69 @@ fn wait_x11_primary(pila: &mut TestPila, x11: &X11, name: &str) {
     }
 }
 
+/// The root window's `_NET_WORKAREA` (and whether `_NET_SUPPORTED` lists it).
+fn x11_workarea(x: &X11) -> (Vec<u32>, bool) {
+    let workarea = x.atom("_NET_WORKAREA");
+    let value = |property, kind: AtomEnum| -> Vec<u32> {
+        x.conn
+            .get_property(false, x.root, property, kind, 0, 1024)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .into_iter()
+            .flatten()
+            .collect()
+    };
+    let supported = value(x.atom("_NET_SUPPORTED"), AtomEnum::ATOM);
+    (
+        value(workarea, AtomEnum::CARDINAL),
+        supported.contains(&workarea),
+    )
+}
+
+/// X11 apps (Wine, Qt, Java) learn from `_NET_WORKAREA` what panels leave
+/// of the screen, and again as a panel comes and goes.
+#[test]
+fn x11_apps_see_the_work_area_panels_leave() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let wait_workarea = |want: [u32; 4]| {
+        let started = Instant::now();
+        loop {
+            let (area, supported) = x11_workarea(&x);
+            if area == want && supported {
+                return;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "_NET_WORKAREA {area:?} (supported: {supported}), not {want:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_workarea([0, 0, 1280, 800]);
+    let panel = pila.client();
+    let spec = common::protocols::LayerSpec {
+        layer: Layer::Top,
+        anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+        size: (0, 30),
+        exclusive_zone: 30,
+        ..Default::default()
+    };
+    let (bar, layer) = panel.layer_surface("bar", &spec, [255, 0, 0, 255]);
+    panel.wait_surface_configured(bar);
+    wait_workarea([0, 30, 1280, 770]);
+    layer.destroy();
+    panel.flush();
+    wait_workarea([0, 0, 1280, 800]);
+}
+
 /// X11 apps (Wine, games) learn from RandR which monitor is primary: the
 /// one an `[[output]]` section marks `primary`, else the one at the top left
 /// of the layout; one plugged in later becomes it once X knows it, and when

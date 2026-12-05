@@ -245,6 +245,9 @@ pub struct XwaylandState {
     /// latest ask, which supersedes a thread still waiting.
     pub primary_output: Option<String>,
     pub primary_ask: crate::x11_primary::Ask,
+    /// The work area X was last told (`x11_workarea.rs`), and the latest ask.
+    pub workarea: Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
+    pub workarea_ask: crate::x11_workarea::Ask,
 }
 
 impl XwaylandState {
@@ -263,6 +266,8 @@ impl XwaylandState {
             stopped_idle: false,
             primary_output: None,
             primary_ask: Default::default(),
+            workarea: None,
+            workarea_ask: Default::default(),
         }
     }
 
@@ -516,6 +521,7 @@ impl Pila {
                                 state.xwayland.wm = Some(wm);
                                 state.set_x11_default_cursor();
                                 state.update_x11_primary();
+                                state.update_x11_workarea();
                                 state.offer_selections_to_x11();
                                 state.arm_xwayland_idle_check();
                             }
@@ -568,6 +574,7 @@ impl Pila {
         self.xwayland.wm = None;
         // The next Xwayland is told again.
         self.xwayland.primary_output = None;
+        self.xwayland.workarea = None;
         self.xwayland.pid = None;
         self.xwayland.stopped_idle = false;
         if let Some(token) = self.xwayland.token.take() {

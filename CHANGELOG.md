@@ -51,6 +51,9 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Added:** X11 apps learn what panels leave of the screen (`_NET_WORKAREA`), kept up to date as
+  panels and monitors change: Wine, Qt and Java apps maximize and place their menus clear of a
+  panel instead of under it.
 - **Changed:** an X11 window opens where its app asks, if it gives a place (`xterm -geometry
   +100+50`), and an app moving its own floating window (Wine, a game going to the top-left corner)
   moves it: all X11 windows were centered and their own moves ignored, so a borderless game of

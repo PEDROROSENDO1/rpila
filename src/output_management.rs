@@ -415,6 +415,7 @@ impl Pila {
         // and X11 apps which is primary (x11_primary.rs).
         self.refresh_workspaces();
         self.update_x11_primary();
+        self.update_x11_workarea();
         let new = self.output_heads();
         let dh = self.display_handle.clone();
         let om = &mut self.outputs.management;

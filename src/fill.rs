@@ -36,8 +36,9 @@ impl Pila {
 
     /// Fit maximized, fullscreen and snapped windows to the usable area again
     /// after it changed (a panel appeared, resized or went away, or the
-    /// output was resized).
+    /// output was resized), and tell X11 apps the new work area.
     pub fn refit_to_usable_area(&mut self) {
+        self.update_x11_workarea();
         let windows: Vec<Window> = self
             .space
             .elements()

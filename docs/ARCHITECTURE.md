@@ -1949,6 +1949,14 @@ Key flows and invariants:
     made yet (Xwayland makes it once it has bound the `wl_output`) is waited for on RandR's
     events, no timer. A newer choice supersedes a waiting thread (`x11_primary::Ask`), which
     gives up at X's next RandR event; Xwayland stopping ends it too.
+  - *Work area* (`x11_workarea.rs`): the root window's `_NET_WORKAREA`, what panels leave of the
+    screen (Wine, Qt's `availableGeometry` and Java maximize and place menus by it): one rectangle,
+    the box around the outputs with each side brought in by the usable areas of the outputs along
+    it (`x11_workarea::workarea`), added to `_NET_SUPPORTED` (GTK reads it only then). Told when
+    the window manager starts, from `refit_to_usable_area` (an exclusive zone changed) and from
+    `refresh_output_heads`, when it changed (`xwayland.workarea`, reset with Xwayland), by an
+    `off_loop` thread connecting as Pila's own X client, as for the primary output; a newer area
+    supersedes a thread that hasn't written yet (`x11_workarea::Ask`).
   - *Windows, focus, and selections:* X11 windows live in the same `Space` (`Window::new_x11_window`),
     so generic window code must never assume `window.toplevel()` is `Some`—use `wl_surface()`,
     `fill_state`, `close_window`, `focus_target`, and branch on `x11_surface()`. A window may get
