@@ -447,9 +447,19 @@ fn mod_ctrl_arrows_resize_by_40() {
     }
 }
 
+/// Of a window drawing its own decorations: one with Pila's title bar stops
+/// at its buttons (`grabs::a_window_with_a_title_bar_is_no_narrower_than_its_buttons`).
 #[test]
 fn keyboard_resizes_stop_at_40() {
-    let (mut pila, _client, _, (x, y, _, _)) = one_window("");
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let _window = client
+        .window("a")
+        .size(400, 300)
+        .decorations(common::client::Decorations::Client)
+        .create();
+    pila.wait_focus("a");
+    let (x, y, _, _) = pila.geometry("a");
     for _ in 0..12 {
         pila.combo("Super+Ctrl+Left");
     }

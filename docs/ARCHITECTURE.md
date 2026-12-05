@@ -2157,7 +2157,10 @@ Key flows and invariants:
   (`handlers/xdg_shell.rs`); clients that don't bind xdg-decoration (GTK, weston) draw
   their own, and get Pila's bar too only by a `title-bar = true` rule. A decorated window's
   `Space` location is still its geometry origin; the title bar (`TITLE_BAR_HEIGHT`) sits
-  above it and an invisible resize border surrounds both.
+  above it and an invisible resize border surrounds both. Such a window (by the pending mode,
+  `layout_offset`) is resized no narrower than the bar's buttons and the title's padding, nor
+  lower than the bar (`decoration::min_size`, in `fill::within_limits`, which every resize goes
+  through): the buttons would be drawn left of it, and minimize couldn't be clicked.
   Hit testing goes through `Pila::under` (`scene.rs`), which for a window returns a `Hit` (client
   surface or `Decoration`) front to back; `surface_under` (pointer focus) ignores
   decorations. Layout (placement, maximize) uses the *pending* decoration mode via

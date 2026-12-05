@@ -286,6 +286,55 @@ fn a_resize_respects_the_minimum_size() {
     pila.key_release("Super");
 }
 
+/// A window with Pila's title bar is never resized narrower than the bar's
+/// buttons, with the pointer or the keyboard: they'd be drawn left of the
+/// window, and minimize couldn't be clicked. One drawing its own
+/// decorations has no such floor (`bindings::keyboard_resizes_stop_at_40`).
+#[test]
+fn a_window_with_a_title_bar_is_no_narrower_than_its_buttons() {
+    // The three buttons, 36 px each, and the title's padding on both sides.
+    const NARROWEST: i64 = 3 * 36 + 2 * 10;
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    let outside = pila.pixel((x - 3) as f64, (y - BAR / 2) as f64);
+    pila.move_to((x + w - 10) as f64, (y + h - 10) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a move or resize grab", |s| {
+        matches!(s["pointer"]["grab"].as_str(), Some("move" | "resize"))
+    });
+    pila.move_by(-(w as f64) + 5.0, -(h as f64) + 5.0);
+    client.wait_configure(window, "the narrowest", |c| {
+        c.size.0 == NARROWEST as i32 && c.has(states::RESIZING)
+    });
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("as narrow as the buttons", |s| {
+        window_in(s, "a").unwrap()["geometry"]["w"] == NARROWEST
+    });
+    assert!(
+        client
+            .configures(window)
+            .iter()
+            .all(|c| c.size.0 == 0 || c.size.0 >= NARROWEST as i32),
+        "{:?}",
+        client.configures(window)
+    );
+    pila.settle();
+    assert_eq!(
+        pila.pixel((x - 3) as f64, (y - BAR / 2) as f64),
+        outside,
+        "drawn left of the window"
+    );
+
+    // The keyboard stops there too.
+    pila.combo("Super+Ctrl+Left");
+    pila.stays(
+        "as narrow as the buttons",
+        std::time::Duration::from_millis(200),
+        |s| window_in(s, "a").unwrap()["geometry"]["w"] == NARROWEST,
+    );
+}
+
 #[test]
 fn the_invisible_border_resizes() {
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);

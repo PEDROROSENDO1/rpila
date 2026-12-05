@@ -26,6 +26,9 @@
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.
+- **Fixed:** a window with Pila's title bar can no longer be resized narrower than the bar's
+  buttons, with the pointer or the keyboard: they were drawn outside the window, and minimize
+  couldn't be clicked.
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.

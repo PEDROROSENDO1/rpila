@@ -328,16 +328,23 @@ fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
 }
 
 /// `size` within the window's minimum and maximum, as they are now (they
-/// may have changed while it was maximized), and at least a pixel: what
-/// every resize asks for (restoring from a fill, the pointer's and the
-/// keyboard's).
+/// may have changed while it was maximized), no smaller than Pila's title
+/// bar needs (`decoration::min_size`, unless the window's maximum is), and
+/// at least a pixel: what every resize asks for (restoring from a fill, the
+/// pointer's and the keyboard's).
 pub fn within_limits(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
     let (min, max) = size_limits(window);
-    let fit = |v: i32, min: i32, max: i32| {
+    let bar = crate::decoration::min_size(window);
+    let fit = |v: i32, min: i32, bar: i32, max: i32| {
+        let v = v.max(bar);
         let v = if max > 0 { v.min(max) } else { v };
         v.max(min).max(1)
     };
-    (fit(size.w, min.w, max.w), fit(size.h, min.h, max.h)).into()
+    (
+        fit(size.w, min.w, bar.w, max.w),
+        fit(size.h, min.h, bar.h, max.h),
+    )
+        .into()
 }
 
 /// `maximized` as it can be for `window`: false for one that can't change

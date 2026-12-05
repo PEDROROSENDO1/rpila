@@ -29,7 +29,7 @@ use smithay::{
         decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         shell::server::xdg_toplevel,
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 use tracing::warn;
 
@@ -132,6 +132,19 @@ pub fn layout_offset(window: &Window, fullscreen: bool) -> i32 {
         TITLE_BAR_HEIGHT
     } else {
         0
+    }
+}
+
+/// The smallest size a window laid out with Pila's title bar
+/// (`layout_offset`) is resized to: as wide as the bar's buttons and the
+/// title's padding (narrower, they'd be drawn left of the window, and
+/// minimize couldn't be clicked), as tall as the bar. Nothing for one
+/// without.
+pub fn min_size(window: &Window) -> Size<i32, Logical> {
+    if layout_offset(window, false) > 0 {
+        (BUTTONS * BUTTON_WIDTH + 2 * TITLE_PADDING, TITLE_BAR_HEIGHT).into()
+    } else {
+        Size::default()
     }
 }
 
