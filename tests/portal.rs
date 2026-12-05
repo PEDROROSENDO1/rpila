@@ -7,6 +7,7 @@ mod common;
 
 use common::client::Ev;
 use common::pipewire::{Daemon, Portal, Started};
+use common::protocols::Placement;
 use common::*;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -1304,6 +1305,35 @@ fn a_shared_window_follows_it_until_it_closes() {
     // Closed: the share is over.
     client.destroy(window);
     pila.wait("the share over", |s| s["screencast"]["casts"] == 0);
+}
+
+/// A menu opened in a shared window is in the next frame of its stream, and
+/// gone from it once closed.
+#[test]
+fn a_shared_windows_popup_is_in_its_stream_while_open() {
+    let (mut pila, bus, pipewire) = start_with("HEADLESS-1:1280x720");
+    let client = pila.client();
+    let window = client.window("shared").size(300, 200).color(GREEN).create();
+    pila.wait_focus("shared");
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let started = portal.request_sources("w9", "org.example.Browser", 1, 2);
+    wait_picker(&mut pila);
+    pila.key("Return");
+    let (response, nodes) = started.answer();
+    assert_eq!(response, 0, "Start");
+    let consumer = pipewire.consume(nodes[0]);
+    consumer.wait_frame("of the window", |f| f.rgba(50, 50) == rgba(GREEN));
+
+    // Placed at (10, 10) in the window, 100 x 80.
+    let (menu, popup) = client.popup("menu", Ok(window), &Placement::default(), false, BLUE);
+    client.wait_surface_configured(menu);
+    consumer.wait_frame("with the menu", |f| {
+        f.rgba(50, 50) == rgba(BLUE) && f.rgba(200, 150) == rgba(GREEN)
+    });
+    popup.destroy();
+    client.flush();
+    consumer.wait_frame("without it", |f| f.rgba(50, 50) == rgba(GREEN));
 }
 
 /// A shared window minimized, drawing on frame callbacks as a game does,
