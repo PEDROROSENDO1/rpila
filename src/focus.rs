@@ -4,7 +4,8 @@
 //! the X input focus (`XSetInputFocus` / `WM_TAKE_FOCUS`), so the keyboard
 //! focus is this enum rather than a bare `WlSurface`. The pointer focus is a
 //! surface too (Xwayland routes pointer events from it), in a type of Pila's
-//! (`PointerFocus`).
+//! (`PointerFocus`), but a drag over an X11 window goes to the window, as
+//! XDND (`DndOffer`).
 //!
 //! Both are where input reaches clients, whatever path sent it (Pila's or a
 //! Smithay grab's), so that's where the session lock is enforced: while
@@ -14,20 +15,26 @@
 //! builds, panics to show the path that tried: every such path is a bug).
 //! Leaving is always allowed.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use smithay::{
     backend::input::InputTime,
     backend::input::KeyState,
     desktop::PopupKind,
     input::{
+        dnd::{DndFocus, OfferData, Source},
         keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
         Seat,
     },
-    reexports::wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface},
-    utils::{IsAlive, Serial},
-    wayland::{input_method::InputMethodSeat, seat::WaylandFocus, text_input::TextInputSeat},
-    xwayland::X11Surface,
+    reexports::wayland_server::{
+        backend::ObjectId, protocol::wl_surface::WlSurface, DisplayHandle,
+    },
+    utils::{IsAlive, Logical, Point, Serial},
+    wayland::{
+        input_method::InputMethodSeat, seat::WaylandFocus, selection::data_device::WlOfferData,
+        text_input::TextInputSeat,
+    },
+    xwayland::{xwm::XwmOfferData, X11Surface},
 };
 
 use smithay::input::pointer::{
@@ -281,56 +288,140 @@ impl PointerTarget<Pila> for PointerFocus {
     }
 }
 
-/// A drag over a surface: refused like any pointer event while locked.
-impl smithay::input::dnd::DndFocus<Pila> for PointerFocus {
-    type OfferData<S: smithay::input::dnd::Source> =
-        <WlSurface as smithay::input::dnd::DndFocus<Pila>>::OfferData<S>;
+/// A drag's offer to what's under the pointer. An X11 window takes a drag
+/// through XDND, which Smithay's window manager speaks for it (`X11Surface`'s
+/// `DndFocus`), not through its surface: Xwayland passes no Wayland drag
+/// on to its apps. Its offer keeps the window, for the
+/// drag's leave and drop wherever the pointer is then. `None` for a drag it
+/// isn't offered: one from its own X server, which X carries between its
+/// windows itself (the window manager hides its proxy for Wayland windows
+/// while the pointer is over X's), or one it doesn't take (no `XdndAware`).
+#[derive(Debug)]
+pub enum DndOffer<S: Source> {
+    Wayland(WlOfferData<S>),
+    X11(Box<X11Surface>, Option<XwmOfferData<S>>),
+}
 
-    fn enter<S: smithay::input::dnd::Source>(
+impl<S: Source> OfferData for DndOffer<S> {
+    fn disable(&self) {
+        match self {
+            DndOffer::Wayland(offer) => offer.disable(),
+            DndOffer::X11(_, offer) => offer.iter().for_each(OfferData::disable),
+        }
+    }
+
+    fn drop(&self) {
+        match self {
+            DndOffer::Wayland(offer) => OfferData::drop(offer),
+            DndOffer::X11(_, offer) => offer.iter().for_each(OfferData::drop),
+        }
+    }
+
+    fn validated(&self) -> bool {
+        match self {
+            DndOffer::Wayland(offer) => offer.validated(),
+            DndOffer::X11(_, offer) => offer.as_ref().is_some_and(OfferData::validated),
+        }
+    }
+}
+
+impl PointerFocus {
+    /// The X11 window this is the surface of, if it is one's.
+    fn x11_window(&self, data: &Pila) -> Option<X11Surface> {
+        let window = data.window_for_surface(self.surface()?)?;
+        window.x11_surface().cloned()
+    }
+}
+
+/// A drag over a surface, or over an X11 window through XDND (`DndOffer`):
+/// refused like any pointer event while locked.
+impl DndFocus<Pila> for PointerFocus {
+    type OfferData<S: Source> = DndOffer<S>;
+
+    fn enter<S: Source>(
         &self,
         data: &mut Pila,
-        dh: &smithay::reexports::wayland_server::DisplayHandle,
-        source: std::sync::Arc<S>,
+        dh: &DisplayHandle,
+        source: Arc<S>,
         seat: &Seat<Pila>,
-        location: smithay::utils::Point<f64, smithay::utils::Logical>,
+        location: Point<f64, Logical>,
         serial: &Serial,
     ) -> Option<Self::OfferData<S>> {
         let surface = self.target(data)?;
-        smithay::input::dnd::DndFocus::enter(&surface, data, dh, source, seat, location, serial)
+        if let Some(window) = self.x11_window(data) {
+            let offer = DndFocus::enter(&window, data, dh, source, seat, location, serial);
+            return Some(DndOffer::X11(Box::new(window), offer));
+        }
+        DndFocus::enter(&surface, data, dh, source, seat, location, serial).map(DndOffer::Wayland)
     }
 
-    fn motion<S: smithay::input::dnd::Source>(
+    fn motion<S: Source>(
         &self,
         data: &mut Pila,
         offer: Option<&mut Self::OfferData<S>>,
         seat: &Seat<Pila>,
-        location: smithay::utils::Point<f64, smithay::utils::Logical>,
+        location: Point<f64, Logical>,
         time: InputTime,
     ) {
-        if let Some(surface) = self.target(data) {
-            smithay::input::dnd::DndFocus::motion(&surface, data, offer, seat, location, time);
+        let Some(surface) = self.target(data) else {
+            return;
+        };
+        match offer {
+            Some(DndOffer::X11(window, offer)) => {
+                DndFocus::motion(&**window, data, offer.as_mut(), seat, location, time);
+            }
+            Some(DndOffer::Wayland(offer)) => {
+                DndFocus::motion(&surface, data, Some(offer), seat, location, time);
+            }
+            None => DndFocus::motion(
+                &surface,
+                data,
+                None::<&mut WlOfferData<S>>,
+                seat,
+                location,
+                time,
+            ),
         }
     }
 
-    fn leave<S: smithay::input::dnd::Source>(
+    fn leave<S: Source>(
         &self,
         data: &mut Pila,
         offer: Option<&mut Self::OfferData<S>>,
         seat: &Seat<Pila>,
     ) {
-        if let Some(surface) = self.surface() {
-            smithay::input::dnd::DndFocus::leave(surface, data, offer, seat);
+        match offer {
+            Some(DndOffer::X11(window, offer)) => {
+                DndFocus::leave(&**window, data, offer.as_mut(), seat);
+            }
+            Some(DndOffer::Wayland(offer)) => {
+                if let Some(surface) = self.surface() {
+                    DndFocus::leave(surface, data, Some(offer), seat);
+                }
+            }
+            None => {
+                if let Some(surface) = self.surface() {
+                    DndFocus::leave(surface, data, None::<&mut WlOfferData<S>>, seat);
+                }
+            }
         }
     }
 
-    fn drop<S: smithay::input::dnd::Source>(
+    fn drop<S: Source>(
         &self,
         data: &mut Pila,
         offer: Option<&mut Self::OfferData<S>>,
         seat: &Seat<Pila>,
     ) {
-        if let Some(surface) = self.target(data) {
-            smithay::input::dnd::DndFocus::drop(&surface, data, offer, seat);
+        let Some(surface) = self.target(data) else {
+            return;
+        };
+        match offer {
+            Some(DndOffer::X11(window, offer)) => {
+                DndFocus::drop(&**window, data, offer.as_mut(), seat);
+            }
+            Some(DndOffer::Wayland(offer)) => DndFocus::drop(&surface, data, Some(offer), seat),
+            None => DndFocus::drop(&surface, data, None::<&mut WlOfferData<S>>, seat),
         }
     }
 }

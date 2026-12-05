@@ -3024,6 +3024,8 @@ struct XdndAtoms {
     finished: u32,
     copy: u32,
     targets: u32,
+    utf8: u32,
+    property: u32,
 }
 
 impl XdndAtoms {
@@ -3041,6 +3043,8 @@ impl XdndAtoms {
             finished: x.atom("XdndFinished"),
             copy: x.atom("XdndActionCopy"),
             targets: x.atom("TARGETS"),
+            utf8: x.atom("UTF8_STRING"),
+            property: x.atom("PILA_DND"),
         }
     }
 }
@@ -3344,6 +3348,104 @@ impl XdndApp {
         })
     }
 
+    /// An app whose `window` takes drops (`XdndAware`): it accepts a copy
+    /// of any drag over it and, dropped on, reads it as UTF8_STRING and
+    /// says it's done.
+    fn target(x: X11, window: u32) -> Self {
+        let aware = x.atom("XdndAware");
+        x.conn
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                aware,
+                AtomEnum::ATOM,
+                &[XDND_VERSION],
+            )
+            .unwrap();
+        x.conn.flush().unwrap();
+        Self::spawn(x, move |x, log, go_on| {
+            let a = XdndAtoms::new(&x);
+            let mut source: Option<u32> = None;
+            while go_on() {
+                let Ok(event) = x.conn.poll_for_event() else {
+                    return;
+                };
+                let Some(event) = event else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                match event {
+                    Event::ClientMessage(m) if m.window == window => {
+                        let data = m.data.as_data32();
+                        if m.type_ == a.enter {
+                            source = Some(data[0]);
+                            let mut types: Vec<u32> = data[2..].to_vec();
+                            if data[1] & 1 == 1 {
+                                let list = x
+                                    .conn
+                                    .get_property(
+                                        false,
+                                        data[0],
+                                        a.type_list,
+                                        AtomEnum::ATOM,
+                                        0,
+                                        1024,
+                                    )
+                                    .unwrap()
+                                    .reply()
+                                    .unwrap();
+                                types = list.value32().into_iter().flatten().collect();
+                            }
+                            let names: Vec<String> = types
+                                .into_iter()
+                                .filter(|&t| t != x11rb::NONE)
+                                .map(|t| atom_name(&x, t))
+                                .collect();
+                            let version = data[1] >> 24;
+                            log.push(format!("enter, version {version}, types {names:?}"));
+                        } else if source != Some(data[0]) {
+                            continue;
+                        } else if m.type_ == a.position {
+                            let (rx, ry) = (data[2] >> 16, data[2] & 0xffff);
+                            log.push(format!("position {rx},{ry}"));
+                            xdnd_send(&x, data[0], a.status, [window, 1, 0, 0, a.copy]);
+                        } else if m.type_ == a.leave {
+                            source = None;
+                            log.push("leave".into());
+                        } else if m.type_ == a.drop {
+                            log.push("drop".into());
+                            x.conn
+                                .convert_selection(window, a.selection, a.utf8, a.property, data[2])
+                                .unwrap();
+                            x.conn.flush().unwrap();
+                        }
+                    }
+                    Event::SelectionNotify(n) if n.selection == a.selection => {
+                        let Some(to) = source.take() else {
+                            continue;
+                        };
+                        let got = n.property != x11rb::NONE;
+                        if got {
+                            let reply = x
+                                .conn
+                                .get_property(true, window, a.property, AtomEnum::ANY, 0, 1024)
+                                .unwrap()
+                                .reply()
+                                .unwrap();
+                            let text = String::from_utf8_lossy(&reply.value).to_string();
+                            log.push(format!("data {text:?}"));
+                        } else {
+                            log.push("no data".into());
+                        }
+                        let action = if got { a.copy } else { x11rb::NONE };
+                        xdnd_send(&x, to, a.finished, [window, u32::from(got), action, 0, 0]);
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
     /// Stop answering and close the app's connection, as a crash would: X
     /// destroys its windows.
     fn kill(mut self) {
@@ -3482,6 +3584,73 @@ fn a_drag_from_an_x11_app_drops_on_a_wayland_window() {
     pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
 }
 
+/// Text dragged out of a Wayland app onto an X11 window that takes drops
+/// (`XdndAware`): the X11 app gets XdndEnter with the text's types, then
+/// XdndPosition where the pointer is; it accepts, and dropped on, reads the
+/// text and says so (XdndFinished), which the Wayland app hears.
+#[test]
+fn a_drag_from_a_wayland_app_drops_on_an_x11_window() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XTarget", (400, 300), 0x00ff00);
+    pila.wait_focus("XTarget");
+    let target = XdndApp::target(x, id);
+    // The source opens above it (and stays there, raised by the press).
+    let source_client = pila.client();
+    let source_window = source_client.window("source").size(300, 200).create();
+    pila.wait_focus("source");
+    let source_rect = rect(&pila.window("source")["geometry"]);
+    let over = uncovered_corner(rect(&pila.window("XTarget")["geometry"]), source_rect);
+
+    let (sx, sy, sw, sh) = source_rect;
+    pila.move_to((sx + sw / 2) as f64, (sy + sh / 2) as f64);
+    pila.press("left");
+    source_client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    // As GTK offers text.
+    let source = source_client.data_source("drag", "dragged to X");
+    source.offer("text/plain;charset=utf-8".into());
+    source.set_actions(DndAction::Copy);
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "src".into());
+    device.start_drag(
+        Some(&source),
+        &source_client.surface(source_window),
+        None,
+        source_client.last_serial(),
+    );
+    source_client.flush();
+    // Pila has the drag before the pointer moves (tests/CLAUDE.md).
+    source_client.roundtrip();
+
+    pila.move_to(over.0, over.1);
+    target.log.wait("enter");
+    assert!(
+        target.log.has(&format!("enter, version {XDND_VERSION}"))
+            && target.log.has("\"UTF8_STRING\""),
+        "X11 entered: {:?}",
+        target.log.entries()
+    );
+    // Where the pointer is, in X's coordinates (Xwayland's root is Pila's
+    // layout, at scale 1).
+    pila.move_by(5.0, 4.0);
+    target
+        .log
+        .wait(&format!("position {},{}", over.0 + 5.0, over.1 + 4.0));
+
+    pila.release("left");
+    target.log.wait("drop");
+    target.log.wait("data \"dragged to X\"");
+    source_client.wait_logged("drag", "DndFinished");
+    assert!(!source_client.has_logged("drag", "Cancelled"));
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+}
+
 /// The X11 app dragging dies halfway (its connection gone, its windows
 /// with it): the drag ends, the Wayland window it was over told it left,
 /// Pila goes on, and clicks reach windows again once the button is up.
@@ -3595,4 +3764,48 @@ fn an_x11_drag_released_where_nothing_accepts_drops_nothing() {
             .iter()
             .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
     });
+}
+
+/// A drag between two X11 apps stays X's: over an X11 window the window
+/// manager's proxy for Wayland windows gets out of the way, so the app
+/// dragging finds the other app's window and they speak XDND to each
+/// other, the drop and the text going straight between them; nothing
+/// holds the pointer after.
+#[test]
+fn a_drag_between_two_x11_apps_goes_on_in_x() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XTarget", (400, 300), 0x00ff00);
+    pila.wait_focus("XTarget");
+    let target = XdndApp::target(x, id);
+    let x = X11::connect(&mut pila).unwrap();
+    let source_id = x.window("XSource", (300, 200), 0xff0000);
+    pila.wait_focus("XSource");
+    x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
+    let source_rect = rect(&pila.window("XSource")["geometry"]);
+    let spot = uncovered_corner(rect(&pila.window("XTarget")["geometry"]), source_rect);
+    let source = XdndApp::source(x, source_id, "between X apps");
+
+    let (sx, sy, sw, sh) = source_rect;
+    pila.move_to((sx + sw / 2) as f64, (sy + sh / 2) as f64);
+    pila.press("left");
+    source.log.wait("pressed");
+    pila.move_by(10.0, 0.0);
+    source.log.wait("dragging");
+    let entered = format!("entered {id:#x}");
+    move_about_until(&mut pila, spot, "the drag over the other X11 app", || {
+        source.log.has(&entered)
+    });
+    target.log.wait("enter, version 5");
+    move_about_until(&mut pila, spot, "the X11 app told it's accepted", || {
+        source.log.has("accepted")
+    });
+
+    pila.release("left");
+    source.log.wait("dropped");
+    target.log.wait("data \"between X apps\"");
+    source.log.wait("finished, accepted: true");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
 }

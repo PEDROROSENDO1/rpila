@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed:** text or files dragged from a Wayland app can be dropped on an X11 app, and from one
+  X11 app on another: such drags went nowhere.
 - **Fixed:** a drag and drop whose app quits (or crashes) mid-drag ends there: the window under
   it no longer waits for data nobody can send, until the button is released.
 - **Fixed:** unplugging the monitor of a window being resized by its edge no longer makes it a

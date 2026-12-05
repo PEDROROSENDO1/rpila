@@ -215,6 +215,15 @@ Key flows and invariants:
   pointer drag's Wayland source is kept (`Pila::dnd_source`) and `after_frames` cancels the drag
   once it's gone (`cancel_orphaned_drag`): the target hears it leave instead of being offered
   data nobody can send until the release.
+  X11 apps drag through Smithay's window manager (XDND), which
+  speaks for them: a drag over an X11 window goes to its `X11Surface` (`focus::DndOffer`, the
+  pointer focus's `DndFocus`), not to its surface, Xwayland passing no Wayland drag on; and an
+  X11 app owning `XdndSelection` with the left button held starts a `DnDGrab` itself (not
+  through `dnd_requested`: no icon), its XDND messages answered by a proxy window over all of
+  X's, hidden while the pointer is over an X11 window so that X carries a drag between X11
+  apps itself. Smithay doesn't end that drag when the app sends `XdndLeave` (Escape): the
+  Wayland window under the pointer keeps the offer and the release drops there (a known bug,
+  `tests/FEATURES.md`).
 - **Windows carried by a drag** (`toplevel_drag.rs`, xdg-toplevel-drag-v1, Pila's own on the
   `wayland-protocols` bindings): a client makes a drag object for a data source and attaches
   one of its toplevels with the pointer's offset on it (a browser's tab dragged out as a new
