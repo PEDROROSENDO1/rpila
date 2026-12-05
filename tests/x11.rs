@@ -17,7 +17,7 @@ use x11rb::{
     protocol::{
         xproto::{
             AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateWindowAux,
-            EventMask, PropMode, WindowClass,
+            EventMask, PropMode, Property, WindowClass,
         },
         Event,
     },
@@ -2903,6 +2903,135 @@ fn clipboard_from_wayland_to_x11(x11_first: bool) {
     pila.wait_focus("XApp");
     x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
     assert_eq!(x11_reads(&x, id, "CLIPBOARD"), "to X");
+}
+
+/// An X11 app reads a Wayland clipboard larger than a chunk to its end, a
+/// chunk at a time (INCR: it deletes the property, Pila sets the next).
+#[test]
+fn an_x11_app_reads_a_large_wayland_clipboard_in_chunks() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let source_client = pila.client();
+    source_client.window("source").create();
+    pila.wait_focus("source");
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let text: String = (0..(4 << 20))
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let source = source_client.data_source("source", &text);
+    source.offer("text/plain;charset=utf-8".into());
+    device.set_selection(Some(&source), source_client.last_serial());
+    source_client.flush();
+    source_client.roundtrip();
+    let id = x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
+
+    let selection = x.atom("CLIPBOARD");
+    let utf8 = x.atom("UTF8_STRING");
+    let property = x.atom("PILA_TEST");
+    let incr = x.atom("INCR");
+    x.conn
+        .convert_selection(id, selection, utf8, property, x11rb::CURRENT_TIME)
+        .unwrap();
+    x.conn.flush().unwrap();
+    x.wait_event("SelectionNotify", |e| {
+        matches!(e, Event::SelectionNotify(_))
+    });
+    let take = |x: &X11| {
+        let reply = x
+            .conn
+            .get_property(true, id, property, AtomEnum::ANY, 0, u32::MAX / 4)
+            .unwrap()
+            .reply()
+            .unwrap();
+        x.conn.flush().unwrap();
+        reply
+    };
+    x.events.borrow_mut().clear();
+    assert_eq!(take(&x).type_, incr, "an INCR transfer");
+    let mut read = Vec::new();
+    loop {
+        x.wait_event("the next chunk", |e| {
+            matches!(e, Event::PropertyNotify(p) if p.atom == property && p.state == Property::NEW_VALUE)
+        });
+        x.events.borrow_mut().clear();
+        let chunk = take(&x);
+        if chunk.value.is_empty() {
+            break;
+        }
+        read.extend_from_slice(&chunk.value);
+    }
+    assert_eq!(read.len(), text.len());
+    assert!(
+        read == text.as_bytes(),
+        "the text read isn't the one copied"
+    );
+}
+
+/// The resident memory of process `pid`, in KiB.
+fn rss_kib(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap()
+}
+
+/// An X11 app that asks for a large Wayland clipboard and then never takes
+/// its chunks (INCR, never deleting the property) doesn't make Pila hold
+/// all of it: Pila stops reading from the source until it takes the one
+/// waiting.
+#[test]
+#[ignore = "bug: Smithay's window manager (xwm/mod.rs) reads a Wayland source to the end while an INCR chunk waits for the X11 requestor, holding all of it; fixed in the fork's next rev"]
+fn an_x11_app_that_stops_taking_a_large_clipboard_doesnt_grow_pilas_memory() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let source_client = pila.client();
+    source_client.window("source").create();
+    pila.wait_focus("source");
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let big = "x".repeat(64 << 20);
+    let source = source_client.data_source("source", &big);
+    source.offer("text/plain;charset=utf-8".into());
+    device.set_selection(Some(&source), source_client.last_serial());
+    source_client.flush();
+    source_client.roundtrip();
+    let id = x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    x.wait_event("focus in", |e| matches!(e, Event::FocusIn(_)));
+    let before = rss_kib(pila.pid());
+
+    let selection = x.atom("CLIPBOARD");
+    let utf8 = x.atom("UTF8_STRING");
+    let property = x.atom("PILA_TEST");
+    x.conn
+        .convert_selection(id, selection, utf8, property, x11rb::CURRENT_TIME)
+        .unwrap();
+    x.conn.flush().unwrap();
+    x.wait_event("SelectionNotify", |e| {
+        matches!(e, Event::SelectionNotify(_))
+    });
+    let incr = x.atom("INCR");
+    let reply = x
+        .conn
+        .get_property(false, id, property, AtomEnum::ANY, 0, 1)
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(reply.type_, incr, "an INCR transfer");
+    // The property never deleted: the source could write all of it by now.
+    std::thread::sleep(Duration::from_secs(2));
+    let grown = rss_kib(pila.pid()).saturating_sub(before);
+    assert!(grown < 16 << 10, "Pila grew by {grown} KiB");
+    pila.settle();
 }
 
 /// The text the X11 window `id` reads from `selection` (`CLIPBOARD` or

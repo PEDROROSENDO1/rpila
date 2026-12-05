@@ -431,6 +431,23 @@ pub struct SourceText {
 fn send_text(fd: OwnedFd, text: &str) {
     use std::io::Write;
     let mut file = std::fs::File::from(fd);
+    // A large one from a thread of its own, as the reader may take it
+    // slowly, or never: the client's thread goes on.
+    if text.len() > 1 << 20 {
+        let text = text.to_string();
+        // The pipe may come non-blocking (Smithay's to X11): a writer that
+        // waits, as an app's asynchronous one does.
+        use std::os::fd::AsRawFd;
+        // SAFETY: the fd is open, owned by `file`.
+        unsafe {
+            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+        std::thread::spawn(move || {
+            let _ = file.write_all(text.as_bytes());
+        });
+        return;
+    }
     let _ = file.write_all(text.as_bytes());
 }
 
@@ -1369,6 +1386,7 @@ logged!(
 logged!(
     wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
 );
 logged!(
     wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,

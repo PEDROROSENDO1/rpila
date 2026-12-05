@@ -927,6 +927,46 @@ fn a_dmabuf_buffer_ready_to_read_applies_at_once() {
     });
 }
 
+/// A surface's dmabuf feedback going between a plane's (scanout) and the
+/// renderer's, as on bare metal when it goes on and off the screen as it
+/// is, isn't sent the format table again when it's the same: each one is a
+/// new fd in the client, and apps that keep them run out.
+#[test]
+#[ignore = "bug: Smithay (dmabuf/mod.rs, DmabufFeedback::send) sends the format table, a new fd, with every feedback; fixed in the fork's next rev"]
+fn dmabuf_feedback_switching_planes_sends_the_format_table_once() {
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+        zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    };
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let manager: ZwpLinuxDmabufV1 = client.bind("zwp_linux_dmabuf_v1", 4);
+    let _feedback: ZwpLinuxDmabufFeedbackV1 =
+        manager.get_surface_feedback(&client.surface(window), &client.qh, "feedback".into());
+    client.flush();
+    client.wait_logged("feedback", "Done");
+    let count = |event: &str| {
+        client
+            .logged("feedback")
+            .iter()
+            .filter(|e| e.starts_with(event))
+            .count()
+    };
+    let answer = pila.try_request(json!({ "cmd": "dmabuf_feedback", "scanout": true }));
+    if answer["ok"] != true {
+        eprintln!("no render node: skipped ({answer})");
+        return;
+    }
+    for scanout in [false, true, false, true, false] {
+        pila.request(json!({ "cmd": "dmabuf_feedback", "scanout": scanout }));
+    }
+    client.roundtrip();
+    assert_eq!(count("Done"), 7, "each feedback sent");
+    assert_eq!(count("FormatTable"), 1, "format tables sent");
+}
+
 // --- wp-fifo (`commit_pacing.rs`) ---
 
 /// A window that draws only when told to, with a wp-fifo object.

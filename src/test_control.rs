@@ -382,6 +382,11 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
             state.wake.ping();
             json!({})
         }
+        "dmabuf_feedback" => {
+            let scanout = request["scanout"].as_bool().unwrap_or(false);
+            headless::set_surface_feedback(state, scanout)?;
+            json!({})
+        }
         "quit" => {
             state.loop_signal.stop();
             json!({})

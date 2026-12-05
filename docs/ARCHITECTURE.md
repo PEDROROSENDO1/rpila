@@ -264,7 +264,10 @@ Key flows and invariants:
   an `ImportMem::update_memory` subimage transfer so the driver's shm upload path starts warm),
   so the first frame or shm commit that needs them doesn't pay for it: a driver builds what a kind
   of draw needs when it's first made, not when its shader is compiled, which more than doubled the
-  first frame of the first window opened.
+  first frame of the first window opened. Headless keeps a render feedback and a scanout one, built
+  as udev's (`udev::outputs::scanout_feedback`), which the control socket's `dmabuf_feedback` tells
+  every window's surfaces (`headless::set_surface_feedback`), as bare metal does as they go on and
+  off a plane.
 - **Panics** (`sync.rs`, `main::log_panics`): past startup a panic ends the session, so the code has no
   `unwrap`/`expect` that rests on more than a local, stated invariant: mutexes go through
   `sync::Locked::locked` (a poisoned one only follows a panic that already ended Pila), user

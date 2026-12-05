@@ -34,6 +34,7 @@ use std::{
 };
 
 use crate::edid::Monitor;
+use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::DeviceFd;
@@ -68,7 +69,10 @@ use smithay::{
         wayland_server::backend::GlobalId,
     },
     utils::{Physical, Point, Rectangle, Size, Transform},
-    wayland::{dmabuf::DmabufFeedbackBuilder, presentation::Refresh},
+    wayland::{
+        dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, SurfaceDmabufFeedbackState},
+        presentation::Refresh,
+    },
 };
 use tracing::{error, info, warn};
 
@@ -211,6 +215,10 @@ pub struct HeadlessData {
     timer: Option<(RegistrationToken, Instant)>,
     /// `PILA_HEADLESS_CHECK_REDRAWS` is set (see the module docs).
     check_redraws: bool,
+    /// A render feedback and a scanout one, as bare metal tells a surface
+    /// as it goes on and off a plane (`set_surface_feedback`); `None`
+    /// without a render node.
+    feedbacks: Option<(DmabufFeedback, DmabufFeedback)>,
 }
 
 /// How often outputs not asked to redraw are checked for damage, and how long
@@ -490,6 +498,17 @@ pub fn init_headless(
             .build()
             .ok()
     });
+    // A scanout one as `udev::outputs::scanout_feedback` makes it.
+    let feedbacks = node
+        .as_ref()
+        .zip(feedback.clone())
+        .and_then(|((_, dev), render)| {
+            DmabufFeedbackBuilder::new(*dev, formats.clone())
+                .add_preference_tranche(*dev, TrancheFlags::Scanout, formats.iter().copied(), 4..=6)
+                .build()
+                .ok()
+                .map(|scanout| (render, scanout))
+        });
     match feedback {
         Some(feedback) => {
             state
@@ -526,6 +545,7 @@ pub fn init_headless(
         fail_next_apply: false,
         timer: None,
         check_redraws: checking,
+        feedbacks,
     })));
     if std::env::var_os("PILA_HEADLESS_CHECK_INVARIANTS").is_some_and(|v| v == "1") {
         info!("checking input invariants");
@@ -1477,6 +1497,28 @@ pub fn redraw_pending(data: &HeadlessData) -> bool {
             .outputs
             .iter()
             .any(|o| o.enabled() && o.power && o.redraw_needed)
+}
+
+/// Tell every window's surfaces the scanout feedback (`scanout`) or the
+/// render one, as bare metal does as they go on and off a plane
+/// (`frame::send_dmabuf_feedback`): the control socket's
+/// `dmabuf_feedback`. An error without a render node.
+pub fn set_surface_feedback(state: &mut Pila, scanout: bool) -> Result<(), String> {
+    let Some(Backend::Headless(data)) = &state.backend else {
+        return Err("not headless".into());
+    };
+    let Some((render, scanout_feedback)) = &data.feedbacks else {
+        return Err("no render node".into());
+    };
+    let feedback = if scanout { scanout_feedback } else { render };
+    for window in state.space.elements() {
+        window.with_surfaces(|_, states| {
+            if let Some(surface_feedback) = SurfaceDmabufFeedbackState::from_states(states) {
+                surface_feedback.set_feedback(feedback);
+            }
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
