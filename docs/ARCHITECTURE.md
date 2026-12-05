@@ -2016,7 +2016,8 @@ Key flows and invariants:
     Keyboard focus uses `focus::KeyboardFocus` (compare via `Pila::keyboard_focus()`). A window
     that takes no input (`xwayland::takes_no_input`: `WM_HINTS` input False and no `WM_TAKE_FOCUS`,
     xclock or conky, or a splash screen, `xwayland::is_splash`) is only raised by `focus_window`,
-    opening or clicked: the keyboard stays where it was, and `focus_recent_window` passes over it.
+    opening or clicked: the keyboard stays where it was, and `focus_recent_window` passes over it,
+    as `focus_after_closing` does when its dialog closes (the keyboard would stay on the dialog gone).
     A splash screen isn't in Mod+Tab either (`switch_order`); it and a window with
     `_NET_WM_STATE_SKIP_TASKBAR` are off taskbars (`xwayland::skips_taskbar`, "Toplevel
     management"), though not off ext-foreign-toplevel-list, which captures name windows by. Moving a

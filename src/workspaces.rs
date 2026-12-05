@@ -363,9 +363,14 @@ impl Pila {
 
     /// The focused window closed: the window it was set on (a dialog's,
     /// `transient_parent`, looked up before it went) if that's on the
-    /// screen, though another was focused since; else `focus_recent_window`.
+    /// screen and takes input, though another was focused since; else
+    /// `focus_recent_window` (`focus_window` only raises one that takes no
+    /// input, which would leave the keyboard on the window that closed).
     pub(crate) fn focus_after_closing(&mut self, parent: Option<Window>) {
-        match parent.filter(|p| self.space.elements().any(|w| w == p)) {
+        match parent
+            .filter(|p| self.space.elements().any(|w| w == p))
+            .filter(|p| !crate::xwayland::takes_no_input(p))
+        {
             Some(parent) => self.focus_window(Some(parent), SERIAL_COUNTER.next_serial()),
             None => self.focus_recent_window(),
         }

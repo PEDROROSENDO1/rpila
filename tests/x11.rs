@@ -1861,6 +1861,46 @@ fn a_closed_x11_dialog_gives_the_focus_to_its_window() {
     assert_eq!(stacking(&state).last().map(String::as_str), Some("XParent"));
 }
 
+/// An X11 dialog closed whose window takes no input (`WM_HINTS` input
+/// False, no `WM_TAKE_FOCUS`) gives the focus to the window focused before
+/// it, not to nothing.
+#[test]
+fn a_closed_x11_dialog_of_a_window_without_input_gives_the_focus_back() {
+    use x11rb::properties::WmHints;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let client = pila.client();
+    client.window("w").size(300, 300).create();
+    pila.wait_focus("w");
+    let parent = x.unmapped_window("XParent", (400, 300), 0xff0000, false);
+    let mut hints = WmHints::new();
+    hints.input = Some(false);
+    hints.set(&x.conn, parent).unwrap();
+    x.conn.map_window(parent).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("the parent mapped", |s| {
+        x11_window(s, "XParent").is_some_and(|w| w["mapped"] == true)
+    });
+    let dialog = x.unmapped_window("XDialog", (100, 100), 0x00ff00, false);
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            dialog,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[parent],
+        )
+        .unwrap();
+    x.conn.map_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XDialog");
+    x.conn.unmap_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("w");
+}
+
 /// A modal X11 dialog set on its group's leader, an unmapped window (as Qt
 /// does for a dialog without a parent, and Java with its shared owner frame),
 /// belongs to the group's main window: clicking that one focuses the dialog,
