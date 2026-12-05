@@ -1174,19 +1174,43 @@ impl Config {
         let defaults = example
             .bindings
             .iter()
-            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat, b.allow_when_locked))
+            .map(|(k, b)| {
+                (
+                    k.as_str(),
+                    b.action.as_str(),
+                    b.repeat,
+                    b.allow_when_locked,
+                    false,
+                )
+            })
             .chain(
                 workspace_bindings
                     .iter()
-                    .map(|(k, a)| (k.as_str(), a.as_str(), false, false)),
+                    .map(|(k, a)| (k.as_str(), a.as_str(), false, false, false)),
             )
             .filter(|_| with_defaults);
-        let user = file
-            .bindings
-            .iter()
-            .map(|(k, b)| (k.as_str(), b.action.as_str(), b.repeat, b.allow_when_locked));
-        for (written, action, repeat, when_locked) in defaults.chain(user) {
+        let user = file.bindings.iter().map(|(k, b)| {
+            let (action, repeat, locked) = (b.action.as_str(), b.repeat, b.allow_when_locked);
+            (k.as_str(), action, repeat, locked, true)
+        });
+        // The file's own combos so far: the same keys written another way
+        // ("Mod+L" and "Super+L") for something else would replace each
+        // other in the alphabetical order of the keys, with nothing said.
+        // The same action twice is meant ("Alt+Tab" next to "Mod+Tab").
+        let mut written_by_user: Vec<(KeyCombo, &str, &str)> = Vec::new();
+        let mut binding_warnings = Vec::new();
+        for (written, action, repeat, when_locked, own) in defaults.chain(user) {
             let combo = KeyCombo::parse(written, mod_key)?;
+            if own {
+                let other = |(c, _, a): &&(KeyCombo, &str, &str)| *c == combo && *a != action;
+                if let Some((_, first, _)) = written_by_user.iter().find(other) {
+                    binding_warnings.push(format!(
+                        "bindings {first:?} and {written:?} are the same keys: only {written:?} \
+                         is used, keep one"
+                    ));
+                }
+                written_by_user.push((combo, written, action));
+            }
             let action =
                 Action::parse(action).map_err(|err| format!("binding {written:?}: {err}"))?;
             let held_key = matches!(combo.trigger, Trigger::Key(sym) if tap_sym(sym).is_none());
@@ -1237,7 +1261,7 @@ impl Config {
             .into_iter()
             .map(OutputFile::validate)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut warnings = Vec::new();
+        let mut warnings = binding_warnings;
         // The example's, then the user's over them.
         let mut entries = example.environment;
         entries.extend(file.environment);

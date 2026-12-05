@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** the same keys bound twice in one file, written two ways (`"Mod+L"` and `"Super+L"`
+  with `mod = "Super"`) to do different things, are a config warning (and `pila --check-config`'s):
+  one replaced the other with nothing said, so editing the line that lost changed nothing.
 - **Improved:** the Noctalia preset's `Mod+L` starts Noctalia again first if it isn't running, so
   after a crash while locked (the session left black) `Mod+L` brings its lock screen back. A
   config copied from the preset keeps the old binding: copy the new `"Mod+L"` line from

@@ -576,8 +576,9 @@ cp /usr/share/doc/pila/config.example.toml ~/.config/pila/config.toml
 only runs at startup). If your saved file has a syntax or value error, Pila keeps the active config
 and shows a notification (and log entry) with the line number and reason. If the config is invalid
 at startup, Pila falls back to defaults and notifies you. Valid files with likely mistakes (such as
-two `[[output]]` blocks with the same `name`, where only the first applies) load with a warning
-notification.
+two `[[output]]` blocks with the same `name`, where only the first applies, or the same keys bound
+twice under different spellings, such as `"Mod+L"` and `"Super+L"` with `mod = "Super"`, where only
+one applies) load with a warning notification.
 
 Run `pila --check-config` to validate your config and XKB keymap without launching Pila; it
 shows the line of a mistake with a caret under where it is.

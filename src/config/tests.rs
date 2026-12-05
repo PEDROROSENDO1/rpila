@@ -668,6 +668,29 @@ fn an_output_named_twice_is_a_warning_once() {
 }
 
 #[test]
+fn a_binding_written_twice_another_way_is_a_warning() {
+    // With Super as Mod, "Mod+L" and "Super+L" are the same keys: the file's
+    // keys come in alphabetical order, so "Super+L" replaced "Mod+L" with
+    // nothing said, and an edited "Mod+L" line did nothing.
+    let config = Config::from_toml(
+        "mod = \"Super\"\n[bindings]\n\"Mod+L\" = \"spawn new\"\n\"Super+L\" = \"spawn old\"\n\
+         \"Mod+K\" = \"close\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+    let warning = &config.warnings[0];
+    assert!(
+        warning.contains("\"Mod+L\"") && warning.contains("\"Super+L\""),
+        "{warning}"
+    );
+    // A binding of one's own over the example's is no warning: that's how
+    // a default is changed.
+    let config = Config::from_toml("[bindings]\n\"Mod+L\" = \"spawn mine\"\n", &no_env).unwrap();
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+}
+
+#[test]
 fn modes_pick_size_then_refresh() {
     let modes = [
         ((2560, 1440), 59_951),
