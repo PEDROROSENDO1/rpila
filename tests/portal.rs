@@ -2962,6 +2962,33 @@ fn the_pickers_outputs_are_laid_out_at_their_scale() {
     assert_ne!(response, 0, "cancelled");
 }
 
+/// A shared screen unplugged ends its share; another unplugged meanwhile
+/// leaves it streaming.
+#[test]
+fn a_shared_output_unplugged_ends_its_share() {
+    let (mut pila, bus, pipewire) = start_with("A:1280x800,B:1280x800,C:1280x800");
+    pila.move_to(640.0, 400.0);
+    let client = pila.client();
+    let window = client.window("app").size(300, 200).color(GREEN).create();
+    pila.wait_focus("app");
+    let mut portal = Portal::connect(&bus.address);
+    let node = share(&mut pila, &mut portal, "unplug1");
+    let consumer = pipewire.consume(node);
+    consumer.wait_frame("of A", |f| f.width == 1280 && f.height == 800);
+
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "C" }));
+    pila.wait("C gone", |s| s["outputs"].as_array().unwrap().len() == 2);
+    client.with_window(window, |w| w.color = BLUE);
+    client.draw(window, None);
+    let (cx, cy) = window_center(&mut pila, "app");
+    consumer.wait_frame("still streaming A", |f| f.rgba(cx, cy) == rgba(BLUE));
+    assert_eq!(pila.state()["screencast"]["casts"], 1, "still sharing");
+
+    pila.request(serde_json::json!({ "cmd": "output_remove", "name": "A" }));
+    pila.wait("the share over", |s| s["screencast"]["casts"] == 0);
+    pila.settle();
+}
+
 /// An output unplugged while the picker is open leaves it: no longer
 /// offered (nor All screens, with one output left), so neither the arrows
 /// nor the wheel select it, its preview's textures go, and a selection on
