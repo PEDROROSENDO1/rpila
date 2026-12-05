@@ -328,12 +328,14 @@ fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
 }
 
 /// `size` within the window's minimum and maximum, as they are now (they
-/// may have changed while it was maximized).
-fn within_limits(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+/// may have changed while it was maximized), and at least a pixel: what
+/// every resize asks for (restoring from a fill, the pointer's and the
+/// keyboard's).
+pub fn within_limits(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
     let (min, max) = size_limits(window);
     let fit = |v: i32, min: i32, max: i32| {
         let v = if max > 0 { v.min(max) } else { v };
-        v.max(min)
+        v.max(min).max(1)
     };
     (fit(size.w, min.w, max.w), fit(size.h, min.h, max.h)).into()
 }

@@ -1988,7 +1988,11 @@ Key flows and invariants:
   `RESTORE_DISTANCE` (`restore_for_drag`; a click on its title bar or a Mod+click isn't a
   drag and leaves it as it is); a snapped one also goes down as far as the pointer did since
   the press, which a client's own drag (GTK's, after its own threshold) makes sizable. Keyboard
-  move/resize/center go through `apply_rect`, which also configures X11 windows.
+  move/resize/center go through `apply_rect`, which also configures X11 windows. A keyboard
+  resize asks for a size within the window's limits, as the pointer's does
+  (`fill::within_limits`, shared with restoring from a fill), and leaves a window of a fixed
+  size alone (`fill::resizable`): a size below the minimum would stay pending, and the next
+  grow show nothing.
   `Side` also names the top and bottom halves (`snap-top`, `snap-bottom`, from the keyboard
   only) and the four quarters (`snap-top-left`, ... or a drag near a corner: `edge_target`);
   each is tiled on the edges it touches. `snap <direction>` (the default Mod+arrows,

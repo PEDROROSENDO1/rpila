@@ -17,7 +17,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle, Size},
     wayland::{
         compositor,
-        shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
+        shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
 
@@ -213,37 +213,8 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
             new_window_height = (self.initial_rect.size.h as f64 + delta.y) as i32;
         }
 
-        let (min_size, max_size) = match (self.window.toplevel(), self.window.x11_surface()) {
-            (Some(toplevel), _) => compositor::with_states(toplevel.wl_surface(), |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            }),
-            (None, Some(x11)) => (
-                x11.min_size().unwrap_or_default(),
-                x11.max_size().unwrap_or_default(),
-            ),
-            (None, None) => return,
-        };
-
-        let min_width = min_size.w.max(1);
-        let min_height = min_size.h.max(1);
-
-        let max_width = if max_size.w == 0 {
-            i32::MAX
-        } else {
-            max_size.w
-        };
-        let max_height = if max_size.h == 0 {
-            i32::MAX
-        } else {
-            max_size.h
-        };
-
-        self.last_window_size = Size::from((
-            new_window_width.max(min_width).min(max_width),
-            new_window_height.max(min_height).min(max_height),
-        ));
+        self.last_window_size =
+            crate::fill::within_limits(&self.window, (new_window_width, new_window_height).into());
         self.apply_size(data);
     }
 

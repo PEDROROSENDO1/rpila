@@ -525,17 +525,23 @@ impl Pila {
 
     /// Mod+Ctrl+arrows: grow or shrink by `delta` (width, height; right and
     /// bottom edge). Not a `Size`: shrinking makes it negative.
+    /// Within the window's limits, as the pointer's resize
+    /// (`fill::within_limits`); one of a fixed size isn't resized.
     pub fn resize_window_by(&mut self, window: &Window, delta: (i32, i32)) {
-        if is_filled(window) || self.is_locked() {
+        if is_filled(window) || self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
         self.forget_snap(window);
         if let Some(rect) = self.window_rect(window) {
-            let size = (
-                (rect.size.w + delta.0).max(KEYBOARD_STEP),
-                (rect.size.h + delta.1).max(KEYBOARD_STEP),
+            let size = crate::fill::within_limits(
+                window,
+                (
+                    (rect.size.w + delta.0).max(KEYBOARD_STEP),
+                    (rect.size.h + delta.1).max(KEYBOARD_STEP),
+                )
+                    .into(),
             );
-            self.apply_rect(window, Rectangle::new(rect.loc, size.into()), None);
+            self.apply_rect(window, Rectangle::new(rect.loc, size), None);
         }
     }
 

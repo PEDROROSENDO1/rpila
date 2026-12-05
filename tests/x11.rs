@@ -1273,7 +1273,8 @@ fn net_wm_state_requests_maximize_and_fullscreen() {
 }
 
 /// An X11 window of a fixed size (`WM_NORMAL_HINTS` minimum = maximum) isn't
-/// maximized, by its own `_NET_WM_STATE` request or a binding.
+/// maximized, by its own `_NET_WM_STATE` request or a binding, nor resized
+/// from the keyboard.
 #[test]
 fn an_x11_window_of_a_fixed_size_isnt_maximized() {
     use x11rb::properties::WmSizeHints;
@@ -1301,9 +1302,12 @@ fn an_x11_window_of_a_fixed_size_isnt_maximized() {
         ],
     );
     pila.combo("Super+m");
-    pila.stays("not maximized", Duration::from_millis(300), |s| {
-        rect(&x11_window(s, "XApp").unwrap()["geometry"]) == before
-    });
+    pila.combo("Super+Ctrl+Right");
+    pila.stays(
+        "not maximized or resized",
+        Duration::from_millis(300),
+        |s| rect(&x11_window(s, "XApp").unwrap()["geometry"]) == before,
+    );
 }
 
 #[test]

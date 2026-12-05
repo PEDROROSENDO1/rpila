@@ -458,6 +458,80 @@ fn keyboard_resizes_stop_at_40() {
     });
 }
 
+/// Keyboard resizes keep within the window's minimum and maximum size, as
+/// the pointer's do: shrinking past the minimum asks for nothing smaller,
+/// so the next grow shows at once.
+#[test]
+fn keyboard_resizes_keep_within_the_size_limits() {
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .min_size(300, 200)
+        .max_size(480, 400)
+        .create();
+    pila.wait_focus("a");
+    let (x, y, _, _) = pila.geometry("a");
+    for _ in 0..10 {
+        pila.combo("Super+Ctrl+Left");
+    }
+    pila.wait("at its minimum width", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 300, 300)
+    });
+    pila.settle();
+    client.roundtrip();
+    let narrowest = client
+        .configures(window)
+        .iter()
+        .map(|c| c.size.0)
+        .filter(|w| *w > 0)
+        .min();
+    assert_eq!(narrowest, Some(300), "{:?}", client.configures(window));
+    pila.combo("Super+Ctrl+Right");
+    pila.wait("40 wider at once", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 300)
+    });
+    for _ in 0..5 {
+        pila.combo("Super+Ctrl+Down");
+    }
+    pila.wait("at its maximum height", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 400)
+    });
+    pila.settle();
+    client.roundtrip();
+    let tallest = client.configures(window).iter().map(|c| c.size.1).max();
+    assert_eq!(tallest, Some(400), "{:?}", client.configures(window));
+}
+
+/// A window of a fixed size (minimum = maximum) isn't resized from the
+/// keyboard: it gets no configure at all.
+#[test]
+fn keyboard_resizes_leave_a_fixed_size_window_alone() {
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    let before = pila.geometry("a");
+    pila.settle();
+    client.roundtrip();
+    let configures = client.configures(window).len();
+    pila.combo("Super+Ctrl+Right");
+    pila.combo("Super+Ctrl+Up");
+    pila.stays(
+        "the same size",
+        std::time::Duration::from_millis(200),
+        |s| rect(&window_in(s, "a").unwrap()["geometry"]) == before,
+    );
+    client.roundtrip();
+    assert_eq!(client.configures(window).len(), configures);
+}
+
 #[test]
 fn moving_or_resizing_a_filled_window_does_nothing() {
     let (mut pila, _client, _, _) = one_window("");
