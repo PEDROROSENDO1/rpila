@@ -367,6 +367,21 @@ impl Pila {
     /// such as mako (`notifications.rs`: the log says once if there isn't);
     /// also in the log. On the session bus Pila's programs get: an
     /// `[environment]` one first.
+    /// The output config would leave no output on (each turned off, or the
+    /// ones it turns on failing): `kept` stays on, as each backend's
+    /// `apply_output_config` does, and the user is told why.
+    pub(crate) fn no_output_left_on(&mut self, kept: &str) {
+        warn!(
+            output = kept,
+            "the output config leaves no output on: this one stays on"
+        );
+        let body = crate::i18n::tr_with(
+            "{output} stays on: the config would turn every screen off.",
+            &[("output", kept)],
+        );
+        self.send_notification(crate::i18n::tr("No screen would be on"), &body, 10_000);
+    }
+
     fn send_notification(&mut self, summary: &str, body: &str, milliseconds: u32) {
         info!(summary, body, "notification");
         let bus = self.session_bus_address();

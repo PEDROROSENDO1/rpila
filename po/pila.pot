@@ -192,6 +192,10 @@ msgstr ""
 msgid "Move the window there"
 msgstr ""
 
+#: src/config_reload.rs
+msgid "No screen would be on"
+msgstr ""
+
 #: src/app_shortcuts.rs
 msgid "Not set"
 msgstr ""
@@ -386,6 +390,10 @@ msgstr ""
 
 #: src/shortcuts_view.rs
 msgid "{key} (tap)"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "{output} stays on: the config would turn every screen off."
 msgstr ""
 
 #: src/missing_program.rs

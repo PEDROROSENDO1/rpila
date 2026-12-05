@@ -248,15 +248,43 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         })
         .collect();
 
-    // Enabling and disabling first: they change what the space holds.
+    // Enabling and disabling first: they change what the space holds. Never
+    // none on: with every output off in the config, the first (leftmost)
+    // stays on, and one isn't turned off while no other is on (those it
+    // turns on failed); the user is told (`Pila::no_output_left_on`).
+    let any_on = configs.iter().any(|(_, c)| c.enabled.unwrap_or(true));
+    let first = configs.first().map(|(id, _)| *id).filter(|_| !any_on);
+    let wanted_on =
+        |id: &OutputId, config: &OutputConfig| config.enabled.unwrap_or(true) || Some(*id) == first;
     for (id, config) in &configs {
-        if config.enabled.unwrap_or(true) {
+        if wanted_on(id, config) {
             applied &= enable_output(state, *id);
         }
     }
+    let mut kept = first;
     for (id, config) in &configs {
-        if !config.enabled.unwrap_or(true) {
+        if wanted_on(id, config) {
+            continue;
+        }
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return false;
+        };
+        let other_on = data
+            .outputs
+            .iter()
+            .any(|(other, s)| other != id && s.enabled());
+        if other_on || !data.outputs.get(id).is_some_and(|s| s.enabled()) {
             disable_output(state, *id);
+        } else {
+            kept = Some(*id);
+        }
+    }
+    if let Some(id) = kept {
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return false;
+        };
+        if let Some(name) = data.outputs.get(&id).map(|s| s.output.name()) {
+            state.no_output_left_on(&name);
         }
     }
 

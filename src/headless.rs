@@ -712,6 +712,11 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         .map(|o| state.effective_output_config(&o.output.name()))
         .collect();
     let any_on = configs.iter().any(|c| c.enabled.unwrap_or(true));
+    let kept = data
+        .outputs
+        .first()
+        .filter(|_| !any_on)
+        .map(|o| o.output.name());
     let display_handle = state.display_handle.clone();
     let loop_handle = state.loop_handle.clone();
     let Some(Backend::Headless(data)) = &mut state.backend else {
@@ -768,6 +773,9 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     for output in disabled {
         state.space.unmap_output(&output);
         state.output_removed(&output);
+    }
+    if let Some(name) = kept {
+        state.no_output_left_on(&name);
     }
     true
 }

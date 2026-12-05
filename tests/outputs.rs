@@ -1717,3 +1717,27 @@ fn a_title_bar_stays_inside_an_output_that_shrinks() {
         rect(&window_in(s, "b").unwrap()["geometry"]) == (1280 + 512 - 400, 100 + BAR, 400, 300)
     });
 }
+
+/// A config that turns every output off (`enabled = false` on the only
+/// one) keeps one on and says so: a black screen has no way back but
+/// another VT.
+#[test]
+fn a_config_that_turns_every_output_off_keeps_one_on_and_says_so() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.write_config(
+        "[[output]]\nname = \"A\"\nenabled = false\n\n[[output]]\nname = \"B\"\nenabled = false\n",
+    );
+    pila.wait_log("summary=\"No screen would be on\"");
+    let state = pila.settle();
+    let on: Vec<&str> = state["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["enabled"] == true)
+        .map(|o| o["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(on, ["A"], "{}", state["outputs"]);
+}
