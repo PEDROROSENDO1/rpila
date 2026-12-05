@@ -37,7 +37,8 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
     keyboard focus on a non-interactive layer surface, keyboard or pointer focus on anything other
     than a lock surface while locked, a window tracked in two places at once (space, parked,
     minimized, unmapped) or a focused window in none, or a regular window stacked above an
-    always-on-top window or X11 menu.
+    always-on-top window (but an active fullscreen window, above those on its output:
+    `Pila::kept_on_top`) or X11 menu.
 
 - **Random sequences (`random_sequences.rs`, `proptest`):** Random steps of window management
   (windows opened, some maximized or fullscreen from the start, closed, unmapped, minimized and
