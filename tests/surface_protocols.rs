@@ -1031,6 +1031,89 @@ fn a_fifo_client_going_away_with_commits_held_back_harms_nothing() {
     pila.wait_focus("b");
 }
 
+/// An unmapped window (a null buffer) committing with fifo barriers, as a
+/// client hiding its window with a frame loop still going: its commits
+/// aren't held forever (nothing presents them), and it maps again.
+#[test]
+fn fifo_commits_of_an_unmapped_window_go_on() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = fifo_window(&mut pila, &client);
+    let fifo = fifo_of(&client, window);
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    let surface = client.surface(window);
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        fifo.wait_barrier();
+        fifo.set_barrier();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+    client.flush();
+    client.remap(window);
+    pila.wait_window("a");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(6), "mapped again after {took:?}");
+}
+
+/// A subsurface committing with fifo barriers under a window that's
+/// unmapped: its commits go on, and the window shows the last once mapped
+/// again.
+#[test]
+fn fifo_commits_of_a_subsurface_of_an_unmapped_window_go_on() {
+    const SUB: [u8; 4] = [255, 255, 0, 255];
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let parent = client.surface(window);
+    let (sub, _subsurface) = client.subsurface(&parent, "sub", (20, 20), (10, 10), SUB);
+    parent.commit();
+    client.flush();
+    let manager: WpFifoManagerV1 = client.bind("wp_fifo_manager_v1", 1);
+    let fifo = manager.get_fifo(&client.wl_surface_of(sub), &client.qh, "fifo".to_string());
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    for size in [20, 30, 40] {
+        fifo.wait_barrier();
+        fifo.set_barrier();
+        client.repaint(sub, (size, size));
+    }
+    client.remap(window);
+    let state = pila.wait_window("a");
+    let (x, y, ..) = rect(&state["geometry"]);
+    pila.wait_pixel(
+        (x + 20 + 35) as f64,
+        (y + 20 + 35) as f64,
+        [255, 0, 255, 255],
+    );
+}
+
+/// A commit with no new buffer in between doesn't clear a barrier: the
+/// next one waiting for it still waits for a frame.
+#[test]
+fn an_empty_commit_doesnt_clear_a_fifo_barrier() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = fifo_window(&mut pila, &client);
+    let fifo = fifo_of(&client, window);
+    let surface = client.surface(window);
+    let before = frames(&pila.state());
+    const COMMITS: i32 = 6;
+    for i in 1..=COMMITS {
+        fifo_commit(&client, window, &fifo, (100 + i, 100));
+        surface.commit();
+    }
+    client.flush();
+    let state = pila.wait("the last commit", |s| width_is(s, 100 + COMMITS as i64));
+    let drawn = frames(&state) - before;
+    assert!(
+        drawn >= COMMITS as u64 - 1,
+        "{drawn} frames for {COMMITS} commits with a barrier"
+    );
+}
+
 // --- wp-commit-timing (`commit_pacing.rs`) ---
 
 fn commit_timer_of(client: &Client, window: common::client::Window) -> WpCommitTimerV1 {
