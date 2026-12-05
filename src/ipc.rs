@@ -48,7 +48,6 @@ use crate::{
     foreign_toplevel::{identifier, title_and_app_id},
     snap,
     stacking::{is_always_on_top, is_on_all_workspaces},
-    state::close_window,
     workspaces::is_override_redirect,
     Pila,
 };
@@ -448,7 +447,8 @@ fn handle(
             Ok(json!({}))
         }
         Request::Close(id) => {
-            close_window(&named_window(state, &id)?);
+            let window = named_window(state, &id)?;
+            state.request_close(&window);
             Ok(json!({}))
         }
         Request::Minimize(id) => {
@@ -862,6 +862,7 @@ impl Pila {
             "always_on_top": is_always_on_top(window),
             "all_workspaces": is_on_all_workspaces(window),
             "urgent": crate::urgency::is_urgent(window),
+            "not_responding": crate::not_responding::is_not_responding(window),
             "x11": window.x11_surface().is_some(),
         }))
     }

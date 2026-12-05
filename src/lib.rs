@@ -61,6 +61,7 @@ pub mod keyboard_layout;
 pub mod layers;
 pub mod minimize;
 pub mod missing_program;
+pub mod not_responding;
 pub mod notifications;
 pub mod off_loop;
 pub mod output_management;

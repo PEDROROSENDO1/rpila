@@ -460,7 +460,7 @@ pub fn title_bar_elements(
     // centered on the bar where it fits (see `title_x`).
     let title_width =
         (rect.size.w - BUTTONS * BUTTON_WIDTH - 2 * TITLE_PADDING).min(MAX_TITLE_WIDTH);
-    let text = crate::foreign_toplevel::title(window);
+    let text = crate::not_responding::title(window, crate::foreign_toplevel::title(window));
     if title_width >= MIN_TITLE_WIDTH && !text.is_empty() {
         let key = (text, icon_color, buffer_scale);
         let fits = |texture: &TitleTexture| texture.shows(&key, title_width);

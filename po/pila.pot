@@ -196,6 +196,10 @@ msgstr ""
 msgid "No screen would be on"
 msgstr ""
 
+#: src/not_responding.rs
+msgid "Not responding"
+msgstr ""
+
 #: src/app_shortcuts.rs
 msgid "Not set"
 msgstr ""
@@ -406,4 +410,8 @@ msgstr ""
 
 #: src/share_region.rs
 msgid "{size}: let go to take it"
+msgstr ""
+
+#: src/not_responding.rs
+msgid "{title} (not responding)"
 msgstr ""

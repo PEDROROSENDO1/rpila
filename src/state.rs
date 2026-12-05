@@ -314,6 +314,10 @@ pub struct InputState {
     /// A virtual keyboard's keymap the seat has now, in place of the
     /// configured one (`virtual_keyboard.rs`).
     pub virtual_keymap: Option<crate::virtual_keyboard::ActiveKeymap>,
+    /// The last ping sent to a window's app, and the last timestamp an X11
+    /// one got (`not_responding.rs`).
+    pub next_ping: u64,
+    pub next_x11_ping: u32,
     /// The held modifiers the input method's keyboard set last, and those of
     /// them no physical key holds (`virtual_keyboard.rs`).
     pub echoed_modifiers: crate::virtual_keyboard::EchoedModifiers,
@@ -966,6 +970,7 @@ impl Pila {
                 self.touch_focus_history(&window);
                 self.remember_parent(&window);
                 self.raise_family(&window);
+                self.ping_window(&window);
                 let target = focus_target(&window);
                 self.set_keyboard_focus(exclusive.or(target), serial);
             }
@@ -1127,7 +1132,7 @@ impl Pila {
 
     pub fn close_focused(&mut self) {
         if let Some(window) = self.focused_window() {
-            close_window(&window);
+            self.request_close(&window);
         }
     }
 
@@ -1597,6 +1602,15 @@ pub fn close_window(window: &Window) {
         toplevel.send_close();
     } else if let Some(x11) = window.x11_surface() {
         let _ = x11.close();
+    }
+}
+
+impl Pila {
+    /// Ask `window` to close, and its app whether it's still there: one
+    /// that doesn't answer is marked not responding (`not_responding.rs`).
+    pub fn request_close(&mut self, window: &Window) {
+        close_window(window);
+        self.ping_window(window);
     }
 }
 

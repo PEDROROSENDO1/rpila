@@ -32,6 +32,10 @@ use smithay::output::Output;
 use crate::{fill::fill_state, state::has_buffer, Pila};
 
 impl XdgShellHandler for Pila {
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.shell_client_answered(&client);
+    }
+
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.protocols.xdg_shell
     }

@@ -176,6 +176,7 @@ fn window_line(window: &Value) -> String {
         ("always_on_top", "on-top"),
         ("all_workspaces", "all-workspaces"),
         ("urgent", "urgent"),
+        ("not_responding", "not-responding"),
         ("x11", "x11"),
     ] {
         if window[field] == true {

@@ -401,7 +401,7 @@ impl Pila {
             Item::AlwaysOnTop => self.toggle_always_on_top(&window),
             Item::AllWorkspaces => self.toggle_all_workspaces(&window),
             Item::ForceClose => self.force_close_window(&window),
-            Item::Close => crate::state::close_window(&window),
+            Item::Close => self.request_close(&window),
         }
         self.queue_redraw();
     }

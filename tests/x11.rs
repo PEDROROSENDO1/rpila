@@ -1424,6 +1424,68 @@ fn mod_shift_q_asks_an_x11_window_to_close() {
     );
 }
 
+/// An X11 app that takes `_NET_WM_PING` and doesn't answer is marked not
+/// responding until it answers, and asked again on a close request; one
+/// that doesn't take it isn't asked.
+#[test]
+fn an_x11_app_that_doesnt_answer_a_ping_is_marked_not_responding() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.unmapped_window("Hung", (300, 200), 0xff0000, false);
+    let protocols = [x.atom("WM_DELETE_WINDOW"), x.atom("_NET_WM_PING")];
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            id,
+            x.atom("WM_PROTOCOLS"),
+            AtomEnum::ATOM,
+            &protocols,
+        )
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Hung");
+    let ping = x.atom("_NET_WM_PING");
+    let is_ping = |e: &Event| matches!(e, Event::ClientMessage(m) if m.data.as_data32()[0] == ping);
+    // The ping of the focus, not answered.
+    x.wait_event("the focus ping", is_ping);
+    pila.wait("not responding", |s| {
+        x11_window(s, "Hung").is_some_and(|w| w["not_responding"] == true)
+    });
+    let answer = |x: &X11| {
+        let data = x
+            .events
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::ClientMessage(m) if m.data.as_data32()[0] == ping => {
+                    Some(m.data.as_data32())
+                }
+                _ => None,
+            })
+            .expect("a ping");
+        x.root_message(x.root, "WM_PROTOCOLS", data);
+    };
+    answer(&x);
+    pila.wait("responding again", |s| {
+        x11_window(s, "Hung").is_some_and(|w| w["not_responding"] == false)
+    });
+    // Answered: a close request asks again.
+    x.events.borrow_mut().clear();
+    pila.combo("Super+Shift+q");
+    x.wait_event("the close ping", is_ping);
+
+    // Without `_NET_WM_PING`: never marked.
+    x.window("Plain", (300, 200), 0x00ff00);
+    pila.wait_focus("Plain");
+    pila.stays("never marked", Duration::from_secs(6), |s| {
+        x11_window(s, "Plain").is_some_and(|w| w["not_responding"] == false)
+    });
+}
+
 #[test]
 fn net_wm_state_requests_maximize_and_fullscreen() {
     let mut pila = TestPila::start();

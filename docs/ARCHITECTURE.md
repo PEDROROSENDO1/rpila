@@ -2083,6 +2083,18 @@ Key flows and invariants:
   So the `Display` is shared (`Rc<RefCell>`) between its event source and a ping's,
   `force_close::KilledClients`, which dispatches each client killed meanwhile at once
   (`finish_killed_clients`, `dispatch_single_client`: it cleans up even with nothing to read).
+- **Not responding** (`not_responding.rs`): Pila pings a window's app when the window is asked to
+  close (`Pila::request_close`, every close path but the app's own) and when it's focused
+  (`focus_window`): xdg_wm_base's ping, or X11's `_NET_WM_PING` for a window that takes it
+  (`X11Surface::send_ping`, with a timestamp of Pila's own that's never `CurrentTime`). A window
+  waits for one answer at a time (`PingState`, in its user data); a timer of `ANSWER_WITHIN` (5 s)
+  marks it not responding if that ping is still unanswered, and redraws it. The mark shows in its
+  title bar (`not_responding::title`, used by `decoration.rs`; the app's own title elsewhere, in
+  foreign-toplevel and `title`), in `pila msg windows` and the state (`not_responding`). An answer,
+  however late, clears it (`XdgShellHandler::client_pong` for every window of the app, as a
+  Wayland app has one ping for them all, Smithay's `ShellClient`, so a second window asking while
+  one is out takes `PingAlreadyPending` as sent; `XwmHandler::ping_acked`). Pila never ends an
+  app itself: Force close does, when the user asks.
 - **Urgency** (`urgency.rs`): a mark in a window's user data (`set_urgent`, `is_urgent`), set by
   an activation whose token had no serial (`UrgentOnlyToken`, accepted for any client in
   `token_created`) or X11's `WM_HINTS` urgency hint (`property_notify` `Hints`), never

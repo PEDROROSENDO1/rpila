@@ -199,6 +199,7 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     - nested, the wait for the window's size to settle before making room for uploads
       (`winit.rs`, `RESIZE_SETTLE`).
     - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`);
+    - an app's 5 s to answer a ping (`not_responding.rs`);
     - the cursor hidden after `[cursor] hide-after-inactive-ms` without pointer input
       (`cursor_hide.rs`).
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).
@@ -216,8 +217,7 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
 
 Pila prefers **standard protocols**: Wayland core and the official `wayland-protocols`
 (stable, staging, and unstable where nothing newer exists). Where both exist, prefer the
-`ext-`/staging protocol over an older unstable or vendor one (e.g. `ext-data-control`, not
-`zwlr_data_control`). A standard protocol that Smithay doesn't implement (e.g.
+`ext-`/staging protocol over an older unstable or vendor one. A standard protocol that Smithay doesn't implement (e.g.
 `ext-workspace`) is implemented in Pila on the bindings from the
 `wayland-protocols` crate, not swapped for a vendor one. (One temporary exception:
 xdg-session-management's XML is in that crate's release but no module yet, so

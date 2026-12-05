@@ -1043,7 +1043,7 @@ impl Pila {
                 let (maximized, fullscreen) = fill_state(window);
                 self.set_fill_state(window, !maximized, fullscreen);
             }
-            TitleBarPart::Close => crate::state::close_window(window),
+            TitleBarPart::Close => self.request_close(window),
             TitleBarPart::Minimize => self.minimize_window(window),
             TitleBarPart::Drag => {}
         }

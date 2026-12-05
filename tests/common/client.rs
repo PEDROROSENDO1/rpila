@@ -207,6 +207,11 @@ pub struct Shared {
     pub keymap: Option<(u32, String)>,
     /// The serial of the last pointer enter (for set_cursor).
     pub pointer_enter_serial: u32,
+    /// While `Some`, pings are kept here instead of answered, as a hung app
+    /// (`Client::hold_pings`).
+    pub held_pings: Option<Vec<u32>>,
+    /// How many pings came.
+    pub pings: usize,
     /// How many `wl_pointer.frame`s came (they end each group of events).
     pub pointer_frames: usize,
     /// The window under the pointer and where, surface-local.
@@ -731,6 +736,23 @@ impl Client {
         self.last_configure(window)
     }
 
+    /// Stop answering pings, as a hung app (`answer_pings` answers them).
+    pub fn hold_pings(&self) {
+        self.lock().held_pings.get_or_insert_with(Vec::new);
+    }
+
+    /// Answer the pings held since `hold_pings`, and those to come.
+    pub fn answer_pings(&self) {
+        let mut s = self.lock();
+        let held = s.held_pings.take().unwrap_or_default();
+        let wm_base = s.wm_base.clone().expect("xdg_wm_base");
+        drop(s);
+        for serial in held {
+            wm_base.pong(serial);
+        }
+        self.flush();
+    }
+
     /// Stop drawing on configures (the test draws with `draw`).
     pub fn set_auto_draw(&self, window: Window, on: bool) {
         self.with_window(window, |w| w.auto_draw = on);
@@ -1221,7 +1243,7 @@ impl Dispatch<WlOutput, ()> for Handler {
 
 impl Dispatch<XdgWmBase, ()> for Handler {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         wm_base: &XdgWmBase,
         event: xdg_wm_base::Event,
         _: &(),
@@ -1229,7 +1251,12 @@ impl Dispatch<XdgWmBase, ()> for Handler {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_wm_base::Event::Ping { serial } = event {
-            wm_base.pong(serial);
+            let mut s = state.lock();
+            s.pings += 1;
+            match &mut s.held_pings {
+                Some(held) => held.push(serial),
+                None => wm_base.pong(serial),
+            }
         }
     }
 }

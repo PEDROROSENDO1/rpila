@@ -175,6 +175,7 @@ const WINDOW: &[&str] = &[
     "always_on_top",
     "all_workspaces",
     "urgent",
+    "not_responding",
     "x11",
 ];
 const OUTPUT: &[&str] = &[

@@ -671,7 +671,7 @@ impl Pila {
         // ask first), and it stays open.
         if let Some((window, rect)) = self.overview_close_button() {
             if rect.to_f64().contains(location) {
-                crate::state::close_window(&window);
+                self.request_close(&window);
                 return true;
             }
         }

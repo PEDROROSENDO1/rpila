@@ -984,6 +984,12 @@ impl XWaylandShellHandler for Pila {
 }
 
 impl XwmHandler for Pila {
+    fn ping_acked(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32) {
+        if let Some(window) = self.window_for_x11(&window) {
+            self.window_answered(&window);
+        }
+    }
+
     // Smithay asks only from the window manager's own event sources, which
     // `stop_xwayland`/`xwayland_gone` end with it; and it takes a reference,
     // so it can't be told there's none. (A clipboard transfer's source that

@@ -33,7 +33,6 @@ use tracing::debug;
 use crate::{
     fill::fill_state,
     foreign_toplevel::{identifier, title_and_app_id},
-    state::close_window,
     Pila,
 };
 
@@ -357,7 +356,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, String> for Pila {
         debug!(?request, identifier, "toplevel management request");
         match request {
             handle::Request::Activate { .. } => state.activate_toplevel(&window),
-            handle::Request::Close => close_window(&window),
+            handle::Request::Close => state.request_close(&window),
             handle::Request::SetMinimized => state.minimize_window(&window),
             // Restored as when activated: on its own workspace, shown, with
             // the focus, as an X11 unminimize or `pila msg focus` does.

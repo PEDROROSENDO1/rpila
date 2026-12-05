@@ -236,6 +236,7 @@ ipc window height
 ipc window id
 ipc window maximized
 ipc window minimized
+ipc window not_responding
 ipc window output
 ipc window snapped
 ipc window title

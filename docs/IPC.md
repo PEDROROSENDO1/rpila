@@ -113,8 +113,8 @@ commands as your user, which any process running under your account can already 
 - `focused`: boolean
 - `x`, `y`, `width`, `height`: logical pixels excluding the title bar (for off-screen windows, the
   geometry they will restore to)
-- `minimized`, `maximized`, `fullscreen`, `always_on_top`, `all_workspaces`, `urgent`, `x11`:
-  booleans
+- `minimized`, `maximized`, `fullscreen`, `always_on_top`, `all_workspaces`, `urgent`,
+  `not_responding` (its app didn't answer a ping within 5 s), `x11`: booleans
 - `snapped`: `"left"`, `"right"`, `"top"`, `"bottom"`, `"top-left"`, `"top-right"`,
   `"bottom-left"`, `"bottom-right"`, or `null`
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Added:** a window whose app doesn't answer says "(not responding)" in its title bar (and in
+  `pila msg windows`, a new `not_responding` field): Pila asks the app when you close or focus
+  one of its windows (xdg_wm_base's ping, X11's `_NET_WM_PING`), and an app that doesn't answer
+  within 5 seconds is marked until it does. Force close ends it; Pila never does by itself.
 - **Fixed:** an app can no longer freeze the desktop with a surface tree no app needs: more than
   32 levels of subsurfaces, or more than 256 in a window, is now a protocol error (a thousand
   levels used to stop Pila for seconds).
