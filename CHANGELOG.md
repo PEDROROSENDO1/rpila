@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an IPC client (`pila msg`) turned away when Pila is out of file descriptors is
+  always logged: one taken with the very last descriptor used to be closed without a word.
+
 - **Fixed:** an app opening a menu while another app's menu is open is no longer disconnected
   (a protocol error that wasn't its own): its menu is dismissed. A window its app hides while
   it's being resized no longer comes back by itself when the resize ends.

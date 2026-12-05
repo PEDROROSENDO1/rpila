@@ -51,7 +51,7 @@ impl Spare {
         // pending; nothing more can be done without descriptors.
         let Some(spare) = self.fd.take() else {
             self.fd = open_spare();
-            self.refused(err);
+            self.turned_away(err);
             return false;
         };
         drop(spare);
@@ -59,7 +59,7 @@ impl Spare {
         self.fd = open_spare();
         match taken {
             Ok(true) => {
-                self.refused(err);
+                self.turned_away(err);
                 true
             }
             Ok(false) => false,
@@ -72,7 +72,9 @@ impl Spare {
         }
     }
 
-    fn refused(&mut self, err: &std::io::Error) {
+    /// A connection closed for lack of descriptors: logged on the 1st, 2nd,
+    /// 4th, ... time. Also for one taken whose setup then ran out of them.
+    pub fn turned_away(&mut self, err: &std::io::Error) {
         self.refused += 1;
         if self.refused.is_power_of_two() {
             warn!(

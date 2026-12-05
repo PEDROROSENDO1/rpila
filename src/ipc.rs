@@ -144,7 +144,7 @@ fn open(state: &mut Pila) -> std::io::Result<()> {
                             debug!("IPC: too many clients");
                             drop(stream);
                         }
-                        Ok((stream, _)) => add_client(state, stream, &clients),
+                        Ok((stream, _)) => add_client(state, stream, &clients, &mut spare),
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(err) => {
                             if !spare.failed(&err, || listener.accept().map(|_| true)) {
@@ -169,13 +169,24 @@ pub fn close(state: &Pila) {
     }
 }
 
-fn add_client(state: &mut Pila, stream: UnixStream, clients: &Rc<Cell<usize>>) {
+fn add_client(
+    state: &mut Pila,
+    stream: UnixStream,
+    clients: &Rc<Cell<usize>>,
+    spare: &mut crate::accept::Spare,
+) {
     if let Err(err) = stream.set_nonblocking(true) {
         warn!(?err, "IPC: client setup failed");
         return;
     }
-    let Ok(source) = stream.try_clone() else {
-        return;
+    // Taken with the last free descriptor, there's none left for the copy
+    // its source reads: turned away as if `accept` had failed.
+    let source = match stream.try_clone() {
+        Ok(source) => source,
+        Err(err) => {
+            spare.turned_away(&err);
+            return;
+        }
     };
     clients.set(clients.get() + 1);
     let client = Rc::new(RefCell::new(Client {

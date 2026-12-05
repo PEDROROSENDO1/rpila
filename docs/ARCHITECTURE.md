@@ -1786,7 +1786,9 @@ Key flows and invariants:
     error ends the event loop) turn new connections away with a spare descriptor
     (`accept::Spare`): given up to take the pending connection and close it, then reopened, so the
     level-triggered source goes quiet with no timer. Linux fails `accept` with `EMFILE` before it
-    looks at the queue, so a second `accept` finding nothing ends the loop.
+    looks at the queue, so a second `accept` finding nothing ends the loop. An IPC client taken
+    with the last descriptor, leaving none for the copy its source reads, is turned away the same
+    way and counted in the same log (`Spare::turned_away`).
 - **Activation** (`handlers/xdg_activation.rs`, xdg-activation): a token that activates
   is issued only for a serial newer than the keyboard focus's enter to the client holding it, or
   no older than the last button press (`InputState::last_press`) to the client under the pointer,
