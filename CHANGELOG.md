@@ -15,6 +15,9 @@
 - **Fixed:** a config that turns every monitor off, or a closed lid while the external monitor
   fails to come on, no longer leaves the screen black with no way back but another VT: the
   leftmost monitor (or the one that was on) stays on, and a notification says why.
+- **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
+  whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
+  100 ms or more (longer each time it happened again).
 - **Fixed:** an IPC client (`pila msg`) turned away when Pila is out of file descriptors is
   always logged: one taken with the very last descriptor used to be closed without a word.
 

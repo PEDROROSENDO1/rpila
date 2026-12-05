@@ -12,6 +12,7 @@ use smithay::{
                 RenderElementStates, RenderingReason, UnderlyingStorage,
             },
             gles::GlesTarget,
+            utils::CommitCounter,
             PresentationMode,
         },
     },
@@ -107,6 +108,26 @@ fn refused_scanout(
             _ => None,
         }
     })
+}
+
+/// The client's buffer of a direct scanout frame whose commit failed
+/// (`CrtcState::failed_scanout`): its element, and the element's commit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FailedScanout {
+    id: Id,
+    commit: CommitCounter,
+}
+
+/// Whether the buffer of a direct scanout frame whose commit failed is still
+/// what its element shows among `elements` (each one's id and commit): the
+/// output's frames stay composited until it isn't (the client attached
+/// another, or the element is gone), as Smithay would try it again, failing
+/// again, unless the kernel said EINVAL (not on ENOSPC or ENOMEM, say).
+fn scanout_still_failed<'a>(
+    failed: &FailedScanout,
+    mut elements: impl Iterator<Item = (&'a Id, CommitCounter)>,
+) -> bool {
+    elements.any(|(id, commit)| *id == failed.id && commit == failed.commit)
 }
 
 /// An output about to be drawn (`prepare`).
@@ -325,7 +346,6 @@ fn draw(
     let scale = crate::scale::output_scale(&output);
 
     let direct_scanout = state.config.direct_scanout;
-    let flags = frame_flags(direct_scanout);
     let Pila {
         backend,
         blur,
@@ -394,13 +414,23 @@ fn draw(
         pointer_here,
     );
     crate::debug_damage::add(&output, output_geo.size, scale, &mut elements);
+    // A client's buffer whose direct scanout failed in the commit is drawn
+    // until the client attaches another.
+    surface.crtc_state.failed_scanout = surface.crtc_state.failed_scanout.take().filter(|failed| {
+        let shown = elements.iter().map(|e| (e.id(), e.current_commit()));
+        scanout_still_failed(failed, shown)
+    });
+    let scanout_allowed = direct_scanout && surface.crtc_state.failed_scanout.is_none();
+    let flags = frame_flags(scanout_allowed);
 
     let cursor_wl_surface = input.cursor_wl_surface();
     // Captures filled from this frame, and the time they took.
     let mut composited = Vec::new();
     let mut capture_cpu = Duration::ZERO;
-    // The frame is a client's buffer as it is, on the primary plane.
+    // The frame is a client's buffer as it is, on the primary plane, and
+    // which (`CrtcState::failed_scanout`, if its commit fails).
     let mut direct = false;
+    let mut scanout = None;
     // What the GPU drew, to measure its time (`frame_stats.rs`).
     let mut gpu = None;
     // The render to wait for before queueing, where KMS can't (`wait_for_render`).
@@ -428,17 +458,22 @@ fn draw(
                             surface.swapchain_format = Some(element.buffer().format());
                             gpu = GpuFrame::new(&element.sync, now, clock.now().into());
                         }
-                        // Looked up only when the plane changes to it.
-                        PrimaryPlaneElement::Element(element) if !surface.direct => {
-                            surface.client_format = dmabuf_format(element, renderer);
+                        PrimaryPlaneElement::Element(element) => {
+                            scanout = Some(FailedScanout {
+                                id: element.id().clone(),
+                                commit: element.current_commit(),
+                            });
+                            // Looked up only when the plane changes to it.
+                            if !surface.direct {
+                                surface.client_format = dmabuf_format(element, renderer);
+                            }
                         }
-                        PrimaryPlaneElement::Element(_) => {}
                     }
                     // Why a client's buffer wasn't shown as it is: its format
                     // and modifier, once per change (a buffer the plane
                     // refuses, before and after its client is told the
                     // plane's formats).
-                    let refused = if direct_scanout && !direct {
+                    let refused = if scanout_allowed && !direct {
                         refused_scanout(&elements, &result.states, renderer)
                     } else {
                         None
@@ -609,6 +644,9 @@ fn draw(
                         // marked shown that never was). Drawn whole instead.
                         drm_output.with_compositor(|c| c.reset_buffer_ages());
                         surface.needs_redraw();
+                        // A client's buffer the commit didn't take: drawn
+                        // until the client attaches another.
+                        surface.crtc_state.failed_scanout = scanout.take();
                         Outcome::Failed("queue", format!("{err:?}"))
                     }
                 }
@@ -646,7 +684,25 @@ fn draw(
         let period = crate::frame_stats::refresh_period(&output);
         idle_until(surface.last_vblank_time, now, period)
     });
+    // A direct scanout frame the commit refused: drawn again at once,
+    // composited, rather than after a wait that would freeze a game
+    // (`CrtcState::failed_scanout`). If that fails too, it waits.
+    let retry_now = direct && matches!(outcome, Outcome::Failed(..));
     match &outcome {
+        Outcome::Failed(_, err) if retry_now => {
+            surface.crtc_state.scanout_failures =
+                surface.crtc_state.scanout_failures.saturating_add(1);
+            if surface.crtc_state.scanout_failures.is_power_of_two() {
+                warn!(
+                    output = output.name(),
+                    err,
+                    failures = surface.crtc_state.scanout_failures,
+                    client = ?surface.client_format,
+                    "direct scanout frame failed; drawing it composited at once"
+                );
+            }
+            data.schedule_render();
+        }
         Outcome::Failed(stage, err) => {
             let retry = surface.crtc_state.recovery.failed();
             if surface.crtc_state.recovery.should_log() {
@@ -672,6 +728,10 @@ fn draw(
         Outcome::NothingNew => {}
     }
 
+    if retry_now {
+        // The idle callback runs after the next event otherwise.
+        state.wake.ping();
+    }
     if lock_pending {
         maybe_confirm_lock(state);
     }
@@ -1118,6 +1178,33 @@ mod tests {
             assert!(flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT));
             assert!(!flags.contains(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT));
         }
+    }
+
+    /// A client's buffer whose direct scanout failed in the commit keeps the
+    /// output composited while its element shows it, and only then: the
+    /// client's next buffer, or the element gone, tries scanout again.
+    #[test]
+    fn a_buffer_whose_scanout_failed_is_drawn_until_the_client_attaches_another() {
+        let (game, cursor) = (Id::new(), Id::new());
+        let mut commit = CommitCounter::default();
+        let failed = FailedScanout {
+            id: game.clone(),
+            commit,
+        };
+        let other = CommitCounter::default();
+        assert!(scanout_still_failed(
+            &failed,
+            [(&cursor, other), (&game, commit)].into_iter()
+        ));
+        commit.increment();
+        assert!(
+            !scanout_still_failed(&failed, [(&cursor, other), (&game, commit)].into_iter()),
+            "the client attached another buffer"
+        );
+        assert!(
+            !scanout_still_failed(&failed, [(&cursor, other)].into_iter()),
+            "the window is gone"
+        );
     }
 
     #[test]

@@ -437,7 +437,8 @@ Key flows and invariants:
     backs off late rendering on that output for 2 s. Held frames count as in-flight for
     `back_to_back` missed-refresh checks.
   - *Failure recovery, CRTC lifecycle, and link retraining:* DRM render/queue failures isolate only
-    the failing output with exponential backoff (`recovery.rs`: 100 ms doubling to 10 s, logged at
+    the failing output with exponential backoff (but a direct scanout frame's commit, drawn again
+    at once composited: *Direct scanout*) (`recovery.rs`: 100 ms doubling to 10 s, logged at
     1st/2nd/4th… failure, acquiring DRM master before retry; reset on success, `ActivateSession`, or
     power-on; a failed render or queue resets the swapchain's buffer ages, as Smithay already
     counted the frame in, its damage tracker or its swapchain, so the retry draws whole). Per-CRTC runtime state (`CrtcState`) always resets wholesale via `CrtcState::default`
@@ -642,6 +643,13 @@ Key flows and invariants:
   feedback`, `scanout`). With Mesa 26.3 (radeonsi) EGL clients (kitty, weston-simple-egl) keep
   their render-only DCC modifier after a scanout tranche, so they're drawn, not shown as they
   are.
+  A direct scanout frame whose commit fails (ENOSPC, ENOMEM: Smithay marks the buffer as refused
+  for the plane only on EINVAL, and would try it again) isn't left to the failure backoff
+  (`recovery.rs`), which froze a game 100 ms and more: the output is drawn again at once,
+  composited, and stays composited until the element that was scanned out shows another commit
+  (`CrtcState::failed_scanout`, `draw::scanout_still_failed`; the client's next buffer, or the
+  window gone); a composited frame that fails too waits as usual. Logged at the 1st, 2nd, 4th…
+  (`direct scanout frame failed; drawing it composited at once`).
   The swapchain is opaque (`COLOR_FORMATS`: XRGB8888 first) because Smithay adds a client's buffer
   shown on the primary plane as the opaque variant of its format (ARGB8888 as XRGB8888): with an
   ARGB8888 swapchain the plane's framebuffer changed format at every switch between the two, and

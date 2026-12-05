@@ -405,6 +405,15 @@ struct CrtcState {
     /// The last frame shown was torn (`tearing.rs`): not held, a game that
     /// tears wants its frames at once.
     torn: bool,
+    /// The client's buffer of a direct scanout frame whose commit failed:
+    /// frames are composited until its element shows another
+    /// (`draw::scanout_still_failed`), drawn at once rather than after a
+    /// wait (`recovery.rs`), since Smithay tries the same buffer again
+    /// unless the kernel said EINVAL.
+    failed_scanout: Option<draw::FailedScanout>,
+    /// Direct scanout frames whose commit failed, logged at the 1st, 2nd,
+    /// 4th… so a game whose every buffer fails doesn't flood the log.
+    scanout_failures: u32,
 }
 
 impl Default for CrtcState {
@@ -427,6 +436,8 @@ impl Default for CrtcState {
             render_at: None,
             queued_held: false,
             torn: false,
+            failed_scanout: None,
+            scanout_failures: 0,
         }
     }
 }
