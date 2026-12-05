@@ -51,6 +51,9 @@
 - **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
   maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
   do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Fixed:** a window title (or app id) of several kilobytes, which X11 apps may set, no longer
+  disconnects a taskbar built on an older libwayland (waybar): Pila cuts titles and app ids to
+  1 KiB everywhere it shows or sends them.
 - **Fixed:** an X11 window's always on top, on all workspaces and urgency now go back to the app:
   a toggle (`wmctrl -b toggle,above`, a player's "always on top" button) turns them off again
   instead of only on, and the app shows what Pila's window menu or binding set. Set before the

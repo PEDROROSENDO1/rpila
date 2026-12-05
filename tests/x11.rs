@@ -2030,6 +2030,59 @@ fn an_x11_urgency_hint_makes_the_window_urgent() {
     });
 }
 
+/// An X11 title (which X lets be 8 KiB) and class are cut to 1 KiB, on a
+/// character's boundary, where Pila reads them: a taskbar's message stays
+/// short enough for an old libwayland (4 KiB), and the title bar doesn't
+/// measure kilobytes each frame.
+#[test]
+fn a_long_x11_title_and_class_are_cut_for_taskbars() {
+    use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
+    use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let taskbar = pila.client();
+    let _list: ExtForeignToplevelListV1 = taskbar.bind("ext_foreign_toplevel_list_v1", 1);
+    let _manager: ZwlrForeignToplevelManagerV1 =
+        taskbar.bind("zwlr_foreign_toplevel_manager_v1", 3);
+    taskbar.roundtrip();
+    // 6001 bytes: a byte, then two-byte characters, so 1024 falls inside one.
+    let title = format!("a{}", "é".repeat(3000));
+    let class = "C".repeat(6000);
+    let id = x.unmapped_window("XApp", (200, 200), 0xff0000, false);
+    let utf8 = x.atom("UTF8_STRING");
+    x.conn
+        .change_property8(
+            PropMode::REPLACE,
+            id,
+            x.atom("_NET_WM_NAME"),
+            utf8,
+            title.as_bytes(),
+        )
+        .unwrap();
+    x.conn
+        .change_property8(
+            PropMode::REPLACE,
+            id,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            format!("{class}\0{class}\0").as_bytes(),
+        )
+        .unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    let cut = format!("a{}", "é".repeat(511));
+    for tag in ["ext_toplevel", "wlr_toplevel"] {
+        taskbar.wait_logged(tag, &format!("Title {{ title: \"{cut}\" }}"));
+        taskbar.wait_logged(tag, &format!("AppId {{ app_id: \"{}\" }}", &class[..1024]));
+    }
+    assert_eq!(taskbar.error(), None);
+    let state = pila.state();
+    let window = &state["windows"][0];
+    assert_eq!(window["title"], cut.as_str(), "{window}");
+}
+
 /// A rule on an X11 window's title follows its `WM_NAME`.
 #[test]
 fn rules_follow_an_x11_title() {

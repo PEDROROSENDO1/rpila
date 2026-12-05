@@ -43,6 +43,28 @@ fn the_list_announces_windows_their_changes_and_their_end() {
     taskbar.wait_logged("ext_toplevel", "Closed");
 }
 
+/// A Wayland title and app id longer than 1 KiB are cut there, on a
+/// character's boundary, as an X11 one is
+/// (`x11::a_long_x11_title_and_class_are_cut_for_taskbars`).
+#[test]
+fn a_long_title_and_app_id_are_cut_for_taskbars() {
+    let pila = TestPila::start();
+    let taskbar = pila.client();
+    let _list: ExtForeignToplevelListV1 = taskbar.bind("ext_foreign_toplevel_list_v1", 1);
+    taskbar.roundtrip();
+    let app_id = "b".repeat(2000);
+    let app = pila.client();
+    app.window(&app_id)
+        .title(&format!("a{}", "é".repeat(1000)))
+        .create();
+    let cut = format!("a{}", "é".repeat(511));
+    taskbar.wait_logged("ext_toplevel", &format!("Title {{ title: \"{cut}\" }}"));
+    taskbar.wait_logged(
+        "ext_toplevel",
+        &format!("AppId {{ app_id: \"{}\" }}", &app_id[..1024]),
+    );
+}
+
 #[test]
 fn windows_opened_later_are_announced() {
     let mut pila = TestPila::start();

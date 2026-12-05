@@ -19,16 +19,32 @@ use smithay::{
 
 use crate::Pila;
 
-/// The window's (title, app id), empty if unset.
+/// The longest title or app id Pila takes, in bytes. X lets a title be
+/// 8 KiB: passed on to a taskbar as it is, the message goes past the 4 KiB
+/// an older libwayland reads, which disconnects the taskbar (waybar), and
+/// the title bar would measure all of it on every frame.
+const MAX_NAME_BYTES: usize = 1024;
+
+/// `name` cut to `MAX_NAME_BYTES`, on a character's boundary.
+fn capped(name: &str) -> String {
+    let mut end = name.len().min(MAX_NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
+}
+
+/// The window's (title, app id), empty if unset, each cut to
+/// `MAX_NAME_BYTES`: Pila reads them only here and in `title` and `app_id`.
 pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     // X11: the title, and WM_CLASS's class as the app id.
     if let Some(x11) = window.x11_surface() {
-        return (x11.title(), x11.class());
+        return (capped(&x11.title()), capped(&x11.class()));
     }
     xdg_attributes(window, |data| {
         (
-            data.title.clone().unwrap_or_default(),
-            data.app_id.clone().unwrap_or_default(),
+            capped(data.title.as_deref().unwrap_or_default()),
+            capped(data.app_id.as_deref().unwrap_or_default()),
         )
     })
     .unwrap_or_default()
@@ -38,18 +54,24 @@ pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
 /// id: the title bar asks for it each time it's drawn).
 pub(crate) fn title(window: &Window) -> String {
     if let Some(x11) = window.x11_surface() {
-        return x11.title();
+        return capped(&x11.title());
     }
-    xdg_attributes(window, |data| data.title.clone().unwrap_or_default()).unwrap_or_default()
+    xdg_attributes(window, |data| {
+        capped(data.title.as_deref().unwrap_or_default())
+    })
+    .unwrap_or_default()
 }
 
 /// The window's app id (an X11 window's: WM_CLASS's class), empty if unset
 /// (`title_and_app_id` without the title).
 pub(crate) fn app_id(window: &Window) -> String {
     if let Some(x11) = window.x11_surface() {
-        return x11.class();
+        return capped(&x11.class());
     }
-    xdg_attributes(window, |data| data.app_id.clone().unwrap_or_default()).unwrap_or_default()
+    xdg_attributes(window, |data| {
+        capped(data.app_id.as_deref().unwrap_or_default())
+    })
+    .unwrap_or_default()
 }
 
 /// What `read` takes from an xdg toplevel's attributes; `None` for an X11

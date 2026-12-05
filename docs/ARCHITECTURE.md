@@ -1824,7 +1824,10 @@ Key flows and invariants:
   commit and as its title or app id is set (`title_changed`, `app_id_changed`: a window off the
   screen may not commit for a while; X11: `property_notify`), on the screen or off it
   (`window_for_surface`), and closed in `forget_window` (a toplevel destroyed, an X11
-  window unmapped, Xwayland gone).
+  window unmapped, Xwayland gone). Pila reads a window's title and app id only through
+  `foreign_toplevel::title_and_app_id` (and its `title`, `app_id`), which cut them to 1 KiB on a
+  character boundary (`MAX_NAME_BYTES`): X allows an 8 KiB title, and passed on whole a taskbar's
+  message would outgrow an older libwayland's 4 KiB and disconnect it.
 - **Session lock** (`session_lock.rs`, ext-session-lock): guaranteed where input reaches
   clients, not by each path. While `is_locked()`, `scene()` (`scene.rs`) holds only lock surfaces (on
   black); `Pila::under` gives only `Under::Lock` (and so `surface_under`); and the
