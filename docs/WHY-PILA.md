@@ -270,6 +270,8 @@ crashes, and bridges clipboards in both directions.
 - **Fuzzing (`cargo-fuzz`):** Targets for the config, IPC request, EDID, gamma-ramp, saved
   app-shortcut, and saved-session parsers, plus arbitrary protocol request sequences against a live
   Pila instance.
+- **AddressSanitizer:** Every week, the screen sharing and capture tests run on a build
+  instrumented for memory errors, covering the `unsafe` code that handles PipeWire's buffers.
 - **DRM backend in CI:** A workflow tests the udev backend on the Linux kernel's `vkms` virtual
   display driver, with atomic KMS and with the legacy API, covering frames, gamma, output
   configuration, power, output hotplug, and hotplugging a second `vkms` GPU.

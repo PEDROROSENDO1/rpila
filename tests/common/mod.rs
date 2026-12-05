@@ -679,8 +679,10 @@ impl Drop for TestPila {
                 tail(&log, 120)
             );
         }
-        // A crash fails the test even if its checks passed.
-        let panicked = log.contains("panicked") && !self.crash_expected;
+        // A crash fails the test even if its checks passed, and so does a
+        // sanitizer's report (the weekly AddressSanitizer run, fuzz.yml).
+        let panicked = (log.contains("panicked") && !self.crash_expected)
+            || log.contains("ERROR: AddressSanitizer");
         if !std::thread::panicking() || std::env::var_os("PILA_TEST_KEEP").is_none() {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
