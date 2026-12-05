@@ -261,6 +261,7 @@ impl Pila {
             Some(device) => device.source(),
             None => {
                 self.restore_configured_keymap();
+                self.release_echoed_modifiers();
                 smithay::input::keyboard::KeyboardSource::MAIN
             }
         };

@@ -314,6 +314,9 @@ pub struct InputState {
     /// A virtual keyboard's keymap the seat has now, in place of the
     /// configured one (`virtual_keyboard.rs`).
     pub virtual_keymap: Option<crate::virtual_keyboard::ActiveKeymap>,
+    /// The held modifiers the input method's keyboard set last, and those of
+    /// them no physical key holds (`virtual_keyboard.rs`).
+    pub echoed_modifiers: crate::virtual_keyboard::EchoedModifiers,
     /// The configured keymap as text, kept while a virtual keyboard's is in
     /// place; reset when the keyboard config is applied.
     pub configured_keymap: Option<smithay::input::keyboard::KeymapFile>,
