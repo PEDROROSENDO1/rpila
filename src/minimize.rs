@@ -29,6 +29,17 @@ fn went_with_parent(window: &Window) -> &Cell<bool> {
     &window.user_data().get_or_insert(WentWithParent::default).0
 }
 
+/// In a window's user data: it asked to be minimized before it mapped (an
+/// app started minimized, Qt's `showMinimized()`): it maps minimized
+/// (`placement.rs`), as an X11 one in IconicState does.
+#[derive(Default)]
+struct MinimizeAtMap(Cell<bool>);
+
+/// Taken by `placement.rs` as the window maps.
+pub(crate) fn minimize_at_map(window: &Window) -> &Cell<bool> {
+    &window.user_data().get_or_insert(MinimizeAtMap::default).0
+}
+
 /// What `show-desktop` took off screen, to bring back on that workspace.
 pub struct DesktopShown {
     workspace: usize,
@@ -95,6 +106,11 @@ impl Pila {
     pub fn minimize_window(&mut self, window: &Window) {
         let focused = self.focused_window();
         if !self.hide_window(window) {
+            // Not mapped yet: minimized as it maps.
+            if self.windows.unmapped.contains(window) {
+                debug!("minimized before mapping");
+                minimize_at_map(window).set(true);
+            }
             return;
         }
         // It, or a child that went with it.

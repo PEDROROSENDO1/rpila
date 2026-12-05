@@ -216,8 +216,11 @@ impl Pila {
             return;
         }
         // An X11 app that asked to start minimized (`WM_HINTS` IconicState,
-        // which Smithay turns into hidden): no focus, straight to minimized.
-        if window.x11_surface().is_some_and(|x11| x11.is_hidden()) {
+        // which Smithay turns into hidden), or a Wayland one that asked
+        // before mapping: no focus, straight to minimized.
+        if window.x11_surface().is_some_and(|x11| x11.is_hidden())
+            || crate::minimize::minimize_at_map(&window).take()
+        {
             debug!(app_id, "starts minimized");
             self.minimize_window(&window);
             self.refresh_pointer_focus();

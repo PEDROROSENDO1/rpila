@@ -949,7 +949,8 @@ Key flows and invariants:
   (`forget_off_space`). The switch order includes minimized windows: a minimized pick is shown
   (`show_window`) while selected, hidden again (`hide_window`) when the switch moves on, and stays
   when the switch ends. Taskbars, xdg-activation, `pila msg focus` and show desktop bring them
-  back too.
+  back too. A window that asks to be minimized before it maps is marked (`minimize::minimize_at_map`)
+  and maps minimized, without the focus, as an X11 one in IconicState does (`placement.rs`).
 - **Workspaces** (`workspaces.rs`, `config.workspaces` of them, spanning all outputs): the
   `Space` holds only the active workspace's windows, those on all workspaces (`stacking.rs`) and
   X11 override-redirect ones;

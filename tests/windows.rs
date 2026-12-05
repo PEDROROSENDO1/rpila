@@ -965,6 +965,30 @@ fn the_parent_gets_the_focus_again_when_its_modal_dialog_closes() {
 
 /// A dialog closed gives the focus back to its window, though another one
 /// was focused in between (Save As, a look at a terminal, back to confirm).
+/// A window that asks to be minimized before it maps (an app started
+/// minimized, Qt's `showMinimized()`) opens minimized, and the focused
+/// window keeps the focus.
+#[test]
+fn a_window_minimized_before_it_maps_opens_minimized() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    client
+        .window("b")
+        .before_commit(|t| t.set_minimized())
+        .create();
+    let state = pila.wait("b mapped minimized", |s| {
+        window_in(s, "b").is_some_and(|w| w["minimized"] == true)
+    });
+    assert_eq!(state["focused"], "a");
+    pila.stays(
+        "a keeps the focus",
+        std::time::Duration::from_millis(300),
+        |s| s["focused"] == "a",
+    );
+}
+
 #[test]
 fn a_closed_dialog_gives_the_focus_to_its_window() {
     let mut pila = TestPila::start();

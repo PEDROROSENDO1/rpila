@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
+  start minimized, as a torrent client or an editor can be) opens minimized, without taking the
+  focus; it used to open normally.
 - **Fixed:** a display tool that sends every monitor's adaptive sync as it is (wlr-randr 0.3,
   as Debian and Ubuntu package it, with `--scale` or `--mode`) had every change refused on a
   monitor without adaptive sync ("no adaptive sync"): turning it off there is now no refusal,
