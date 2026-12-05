@@ -1387,6 +1387,12 @@ fn a_client_that_stops_reading_a_while_keeps_its_connection() {
     }
     client.roundtrip();
     assert!(client.lock().error.is_none(), "{:?}", client.lock().error);
+    // And it gets what comes after.
+    client.clear_events();
+    pila.move_to(x as f64 + 20.0, y as f64 + 20.0);
+    client.wait("a motion after", |s| {
+        s.events.iter().any(|e| matches!(e, Ev::Motion { .. }))
+    });
 }
 
 /// A move asked for with the serial of the press that started a drag (as

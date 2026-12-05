@@ -562,3 +562,45 @@ fn a_window_restored_after_its_minimum_grew_gets_that_minimum() {
         "{x},{y} {w}x{h}"
     );
 }
+
+/// A maximized window that answers every configure with a buffer a little
+/// larger than asked (Chromium does, by a pixel or two): each configure,
+/// one per focus change, still asks for the maximized size, not for what it
+/// last drew, so it never grows a step at a time.
+#[test]
+fn a_maximized_window_drawing_a_little_larger_each_time_doesnt_grow() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("other").create();
+    pila.wait_focus("other");
+    let a = client.window("a").maximized().create();
+    pila.wait_focus("a");
+    let full = client
+        .wait_configure(a, "maximized", |c| c.has(states::MAXIMIZED))
+        .size;
+    client.set_auto_draw(a, false);
+    client.draw(a, Some((full.0 + 2, full.1 + 2)));
+    for _ in 0..10 {
+        let before = client.configures(a).len();
+        pila.combo("Super+Tab");
+        client.wait("a configure for the focus change", |s| {
+            s.windows[a.0].configures.len() > before
+        });
+        let (w, h) = client.last_configure(a).size;
+        client.draw(a, Some((w + 2, h + 2)));
+    }
+    client.roundtrip();
+    pila.settle();
+    for configure in client.configures(a) {
+        assert!(
+            !configure.has(states::MAXIMIZED) || configure.size == full,
+            "{:?} instead of {full:?}",
+            configure.size
+        );
+    }
+    let (_, _, w, h) = pila.geometry("a");
+    assert!(
+        w <= i64::from(full.0) + 2 && h <= i64::from(full.1) + 2,
+        "grew to {w}x{h} from {full:?}"
+    );
+}

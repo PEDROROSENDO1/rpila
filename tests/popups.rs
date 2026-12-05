@@ -658,3 +658,75 @@ fn a_menu_open_gets_the_scroll_and_gestures_over_it() {
         "the menu is still open"
     );
 }
+
+/// A context menu used in one gesture: the right button pressed in the
+/// window opens a menu grabbing on that press, the pointer goes to an item
+/// with the button held, and the release there picks it. The menu gets the
+/// motion and the release, the window none of them, and closing the menu
+/// leaves no grab.
+#[test]
+fn a_context_menu_opened_by_a_press_takes_the_drag_and_the_release() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    let (from_x, from_y) = ((x + 200) as f64, (y + 200) as f64);
+    pila.move_to(from_x, from_y);
+    pila.press("right");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let (menu, popup) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    let state = pila.wait("the menu's grab", |s| {
+        s["pointer"]["grab"] == "popup" && mapped_popup(s, "a")
+    });
+    let (mx, my, mw, mh) = rect(&popup_of(&state, "a").unwrap()["geometry"]);
+    client.clear_events();
+    // Up and left to the menu's middle, in steps, the button held.
+    let (to_x, to_y) = ((mx + mw / 2) as f64, (my + mh / 2) as f64);
+    for step in 1..=5 {
+        let t = f64::from(step) / 5.0;
+        pila.move_to(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
+    }
+    client.wait("the pointer on the menu", |s| {
+        s.pointer_name.as_deref() == Some("menu")
+    });
+    pila.release("right");
+    client.wait("the release", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
+    });
+    assert_eq!(client.lock().pointer_name.as_deref(), Some("menu"));
+    let events = client.events();
+    let on_menu = events
+        .iter()
+        .position(|e| matches!(e, Ev::PointerEnter { window: None, .. }))
+        .expect("the menu entered");
+    // Over the window on the way (its own app's surface, as a menu grab
+    // allows), then the menu's from the enter on: motion and release, and
+    // the window entered no more.
+    let on_menu = &events[on_menu..];
+    assert!(
+        on_menu.iter().any(|e| matches!(e, Ev::Motion { .. }))
+            && on_menu
+                .iter()
+                .any(|e| matches!(e, Ev::Button { pressed: false, .. })),
+        "{events:?}"
+    );
+    assert!(
+        !on_menu.iter().any(|e| matches!(
+            e,
+            Ev::PointerEnter {
+                window: Some(_),
+                ..
+            } | Ev::PointerLeave(None)
+        )),
+        "{events:?}"
+    );
+    // The item picked, the app closes its menu.
+    client.hide_popup_keeping_surface(menu, &popup);
+    pila.wait("no grab left", |s| {
+        s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false && !mapped_popup(s, "a")
+    });
+}
