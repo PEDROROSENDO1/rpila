@@ -3,9 +3,14 @@
 # the runner's own kernel (a VM): a session from seatd, the device opened,
 # modesetting, vblank-paced frames and their statistics, a client drawing,
 # a night light's gamma change (a GAMMA_LUT commit that doesn't wait), a
-# second monitor plugged in and out, and a second device as a second GPU
-# whose monitor is drawn on the first and copied, removed and added again
-# (vkms through configfs, kernel 7.0 and later), without real hardware. It
+# client's scale and mode change (wlr-randr), a second monitor plugged in,
+# the monitors turned off (power-off-monitors), the second unplugged while
+# off and plugged back (staying off), all turned on again and it unplugged,
+# and a second device as a second GPU whose monitor is drawn on the first
+# and copied, removed and added again (vkms through configfs, kernel 7.0 and
+# later), without real hardware. Twice: with atomic KMS, and with the legacy
+# API (SMITHAY_USE_LEGACY=1, as drivers without atomic modesetting get:
+# legacy page flips and gamma, the render waited for before queueing). It
 # fails early, saying why, if the runner's kernel has no vkms or no configfs
 # for it. Actions are pinned by commit, as in ci.yml.
 name: KMS on vkms
@@ -27,8 +32,12 @@ permissions:
 
 jobs:
   vkms:
-    name: udev backend on vkms
+    name: udev backend on vkms (${{ matrix.kms }} KMS)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kms: [atomic, legacy]
     steps:
       # No default device: one made through configfs, with two connectors,
       # the second unplugged, to plug in and out while pila runs. The VM's
@@ -81,26 +90,30 @@ jobs:
           echo "VKMS_SECOND=$second/enabled" >>"$GITHUB_ENV"
       # docs/INSTALL.md's build packages for Ubuntu, plus seatd to start the session,
       # Mesa's software drivers (vkms has no GPU to render with), a client and
-      # a gamma client (wlr-gamma-control).
+      # a gamma client (wlr-gamma-control) and an output configuration one
+# (wlr-output-management).
       - name: Packages
         run: |
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libseat-dev libinput-dev libudev-dev libgbm-dev \
             libxkbcommon-dev libpipewire-0.3-dev libclang-dev libegl1 libegl-mesa0 libgl1-mesa-dri \
-            xwayland seatd weston gammastep gdb
+            xwayland seatd weston gammastep wlr-randr gdb
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release --locked
       # As root through seatd, as a TTY session would get the devices: the
-      # seatd the package started, else one of its own. Meanwhile the second
-      # monitor is plugged in (8 s) and out (13 s), and the second device
-      # removed (15 s) and added again (18 s). It's still running when its
-      # time is up: SIGTERM, which pila quits on, logging its last frame
-      # statistics.
+      # seatd the package started, else one of its own. Its startup command
+      # sets the first monitor's scale (4 s) and mode (5 s), turns every
+      # monitor off (10 s) and on again (16 s); meanwhile the second monitor
+      # is plugged in (8 s), out while off (12 s), in again, staying off
+      # (14 s), and out (18 s), and the second device removed (20 s) and added
+      # again (23 s). It's still running when its time is up: SIGTERM, which
+      # pila quits on, logging its last frame statistics.
       - name: Run pila on vkms
         env:
           EXTRA_ENV: ${{ inputs.env }}
+          KMS: ${{ matrix.kms }}
         run: |
           read -ra extra <<<"$EXTRA_ENV"
           runtime="$(mktemp -d)"
@@ -112,24 +125,40 @@ jobs:
           (
             sleep 8
             echo 1 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "plugged in at $(date +%T.%N)"
-            sleep 5
+            sleep 4
+            echo 2 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "unplugged while off at $(date +%T.%N)"
+            sleep 2
+            echo 1 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "plugged in while off at $(date +%T.%N)"
+            sleep 4
             echo 2 | sudo tee "$VKMS_CONNECTOR" >/dev/null && echo "unplugged at $(date +%T.%N)"
             sleep 2
             echo 0 | sudo tee "$VKMS_SECOND" >/dev/null && echo "second GPU removed at $(date +%T.%N)"
             sleep 3
             echo 1 | sudo tee "$VKMS_SECOND" >/dev/null && echo "second GPU added at $(date +%T.%N)"
           ) &
+          log=info,pila::frames=debug,pila::output_power=debug
+          kms=()
+          if [ "$KMS" = legacy ]; then
+            # The frames' trace says when a render was waited for.
+            log=info,pila::frames=trace,pila::output_power=debug
+            kms=(SMITHAY_USE_LEGACY=1)
+          fi
           # The second device is a second GPU: used only when asked for.
           echo 'other-gpus = true' >vkms-config.toml
           status=0
           # A crash leaves a core for the next step's backtrace.
           echo '/tmp/pila-core.%p' | sudo tee /proc/sys/kernel/core_pattern >/dev/null
           sudo bash -c 'ulimit -c unlimited && exec "$@"' bash \
-            env XDG_RUNTIME_DIR="$runtime" LIBSEAT_BACKEND=seatd "${extra[@]}" \
-            RUST_LOG=info,pila::frames=debug \
-            "${launch[@]}" timeout -s TERM 24 \
+            env XDG_RUNTIME_DIR="$runtime" LIBSEAT_BACKEND=seatd "${extra[@]}" "${kms[@]}" \
+            PATH="$PWD/target/release:$PATH" RUST_LOG="$log" \
+            "${launch[@]}" timeout -s TERM 30 \
             target/release/pila --backend udev --config vkms-config.toml \
-            -c 'weston-simple-egl & sleep 3; gammastep -m wayland -O 4000 & wait' \
+            -c 'weston-simple-egl & sleep 3; gammastep -m wayland -O 4000 & sleep 1
+                first=$(wlr-randr | head -n 1 | cut -d" " -f1)
+                wlr-randr --output "$first" --scale 2; sleep 1
+                wlr-randr --output "$first" --mode 800x600; sleep 5
+                pila msg action power-off-monitors; sleep 6
+                pila msg action power-on-monitors; wait' \
             >pila-vkms.log 2>&1 || status=$?
           wait || true
           tail -n 40 pila-vkms.log
@@ -145,6 +174,8 @@ jobs:
               | tee -a pila-vkms-backtrace.txt
           done
       - name: Judge the log
+        env:
+          KMS: ${{ matrix.kms }}
         run: |
           fail=0
           verdict() {
@@ -158,7 +189,19 @@ jobs:
           check "an output came on" 'output connected'
           check "frames were drawn and measured" 'pila::frames: frames .*frames=[1-9]'
           check "the client connected" 'weston-simple-egl|app_id="weston-simple-egl"|mapping window'
-          check "a gamma change went out without blocking" 'pila::frames: gamma ms=[0-3]\.[0-9]* how="commit"'
+          if [ "$KMS" = legacy ]; then
+            check "legacy KMS was used" 'SMITHAY_USE_LEGACY is set'
+            check "a gamma change went out (the legacy ioctl)" 'pila::frames: gamma ms=[0-9.]+ how="ioctl"'
+            waited=$( (grep -c 'waited for the render to queue it' pila-vkms.log || true))
+            echo "INFO  renders waited for before queueing: $waited"
+          else
+            check "a gamma change went out without blocking" 'pila::frames: gamma ms=[0-3]\.[0-9]* how="commit"'
+          fi
+          check "a client's scale went on" 'output configured by a client .*scale: Some\(2\.0\)'
+          check "a client's mode went on" 'output mode changed .*800.*600'
+          check "the monitors went off" 'output powered off'
+          check "the monitor plugged in again while off stayed off" 'back while off until input: off'
+          check "they came back on" 'output powered on'
           outputs=$( (grep -oE 'output connected name="[^"]+"' pila-vkms.log || true) | sort -u | wc -l)
           verdict "a monitor plugged in came on ($outputs outputs)" [ "$outputs" -ge 2 ]
           check "the monitor unplugged went away" 'output disconnected name='
@@ -188,12 +231,12 @@ jobs:
           opened=$( (grep -c 'using another GPU for its monitors' pila-vkms.log || true))
           verdict "it was opened again when added ($opened times)" [ "$opened" -ge 2 ]
           if grep -q 'panicked' pila-vkms.log; then echo "FAIL  no panic"; fail=1; else echo "PASS  no panic"; fi
-          grep -E 'pila::frames: (frames|gamma)|output (dis)?connected|GPU' pila-vkms.log || true
+          grep -E 'pila::frames: (frames|gamma)|output (dis)?connected|output powered|GPU' pila-vkms.log || true
           exit "$fail"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: pila-vkms-log
+          name: pila-vkms-log-${{ matrix.kms }}
           path: |
             pila-vkms.log
             pila-vkms-backtrace.txt

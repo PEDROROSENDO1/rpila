@@ -271,7 +271,8 @@ crashes, and bridges clipboards in both directions.
   app-shortcut, and saved-session parsers, plus arbitrary protocol request sequences against a live
   Pila instance.
 - **DRM backend in CI:** A workflow tests the udev backend on the Linux kernel's `vkms` virtual
-  display driver, covering frames, gamma, output hotplug, and hotplugging a second `vkms` GPU.
+  display driver, with atomic KMS and with the legacy API, covering frames, gamma, output
+  configuration, power, output hotplug, and hotplugging a second `vkms` GPU.
 - **No unexpected panics:** After startup, the code avoids unchecked `unwrap`/`expect` calls;
   poisoned mutexes and missing user data are handled gracefully, and any crash logs a backtrace.
 

@@ -47,7 +47,8 @@ far, and by whom, is in [TESTERS.md](TESTERS.md).
   nouveau with NVK), on real monitors, as well as hybrid-graphics laptops.
 - **Built but never run on hardware that takes these paths** (the development machine's doesn't):
   waiting for the render where KMS can't take its fence (NVIDIA drivers before 560.35.03,
-  legacy KMS; asked for on [issue #1](https://github.com/igalmarino/pila/issues/1)), the reset
+  legacy KMS; asked for on [issue #1](https://github.com/igalmarino/pila/issues/1); legacy KMS
+  runs weekly on `vkms` in CI, with a software renderer), the reset
   of a monitor another session left in HDR, a panel mounted sideways or upside down turned
   upright, and the `[input.trackpoint]` settings.
 - **Touchscreens** (`wl_touch`): Currently, touch events only count as idle-resetting activity.
