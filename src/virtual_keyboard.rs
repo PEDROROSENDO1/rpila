@@ -17,6 +17,10 @@
 //! - Modifiers set with `modifiers` apply to the shared state and aren't undone
 //!   when the device goes: the masks are absolute, so which bits were the
 //!   device's can't be told apart from other keyboards' (niri's reasoning).
+//!   But the held ones from the input method's keyboard: it echoes those of
+//!   the physical keys it got, maybe after their release, and an echo late
+//!   would hold down a modifier let go (Mod+Tab not ending, a stuck Ctrl), so
+//!   only its latched and locked ones apply.
 
 use crate::sync::Locked;
 use std::any::Any;
@@ -80,9 +84,15 @@ impl VirtualKeyboardHandler for Pila {
             }) => {
                 // The masks are relative to the device's keymap.
                 self.activate_virtual_keymap(&device);
+                // The input method's echo the keys it got, maybe late: what's
+                // held down is the physical keyboard's, only latched and
+                // locked ones (and the layout) are its own.
+                let echo = self.is_input_method_keyboard(&device);
                 if let Some(keyboard) = self.seat.get_keyboard() {
+                    let held = keyboard.modifier_state().serialized.depressed;
+                    let depressed = if echo { held } else { mods_depressed };
                     keyboard.with_xkb_state(self, |mut context| {
-                        context.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group)
+                        context.set_modifier_mask(depressed, mods_latched, mods_locked, group)
                     });
                 }
             }

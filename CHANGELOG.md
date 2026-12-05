@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an input method (fcitx5) echoing a modifier after it was let go can no longer leave
+  it held: a Super echoed late made the next key a Super binding (`Mod+Tab` that wouldn't end,
+  a stuck Ctrl). Only the modifiers it latches or locks apply; held ones are the keyboard's.
 - **Fixed:** minimizing a modal dialog minimizes the window it belongs to with it, and they come
   back together: the window used to stay on screen, taking the focus while the app ignored it
   (a dialog that isn't modal is still minimized alone). Bringing back a dialog that was minimized

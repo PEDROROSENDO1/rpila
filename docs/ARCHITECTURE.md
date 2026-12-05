@@ -157,7 +157,9 @@ Key flows and invariants:
   drops both. The input method's own (the client holding the keyboard grab,
   `InputMethodHandle::keyboard_grab_client`) is the exception: what it types are keys it
   hands back, and they go straight to the focus (`forward_input_method_key`; see "Input
-  methods"). Pila's modal panels that answer a program (the capture permission prompt, the
+  methods"), and of the modifiers it sends only the latched and locked ones apply: the held
+  ones stay the physical keyboard's, as it echoes those of the keys it got, maybe after their
+  release (an echo of Super late would leave Super held, and Mod+Tab not ending). Pila's modal panels that answer a program (the capture permission prompt, the
   share picker, the global shortcuts panel, the color picker) take a virtual keyboard's keys and
   do nothing with them (`on_keyboard`'s `from_program`): a program mustn't allow its own
   capture or confirm its own shortcuts. The pointer still answers them.

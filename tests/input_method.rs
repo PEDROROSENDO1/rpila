@@ -195,6 +195,34 @@ fn bindings_run_before_the_input_method_sees_the_keys() {
     assert_eq!(count(&ime, "ime_grab", &format!("key: {KEY_N},")), 0);
 }
 
+/// The modifiers an input method's virtual keyboard sends after the keys
+/// they came with (fcitx5 echoes them) don't hold a modifier down that was
+/// let go: a Super it echoes late, after Super's release, doesn't make the
+/// next key a Super binding (a Mod+Tab that wouldn't end, a stuck Ctrl).
+#[test]
+fn modifiers_an_input_method_echoes_late_dont_stick() {
+    let (mut pila, app, _text_input, ime, input_method) = typing_in_a((10, 10, 2, 20));
+    let _grab = ime.grab_keyboard(&input_method);
+    pila.wait("the input method's grab", |s| {
+        s["keyboard_grab"] == "input_method"
+    });
+    let keyboard = virtual_keyboard(&ime, &keymap_of(&app));
+    ime.roundtrip();
+    pila.key_press("Super_L");
+    pila.key_release("Super_L");
+    pila.settle();
+    // Mod4, Super in every xkb keymap.
+    keyboard.modifiers(0x40, 0, 0, 0);
+    ime.roundtrip();
+    pila.settle();
+    pila.key("n");
+    pila.stays(
+        "a not minimized",
+        std::time::Duration::from_millis(300),
+        |s| window_in(s, "a").unwrap()["minimized"] == false,
+    );
+}
+
 #[test]
 fn the_candidate_window_goes_below_the_text_cursor() {
     let (mut pila, _app, _text_input, ime, input_method) = typing_in_a((20, 30, 2, 20));
