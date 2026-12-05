@@ -11,20 +11,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-fn socket(pila: &TestPila) -> std::path::PathBuf {
-    pila.dir.join(format!("pila-{}.sock", pila.display))
-}
-
 /// `pila msg <args>` as a program in this session would run it.
 fn msg(pila: &TestPila, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pila"))
-        .arg("msg")
-        .args(args)
-        .env_remove("PILA_SOCKET")
-        .env("WAYLAND_DISPLAY", &pila.display)
-        .env("XDG_RUNTIME_DIR", &pila.dir)
-        .output()
-        .expect("run pila msg")
+    pila.msg(args)
 }
 
 fn text(out: &Output) -> String {
@@ -73,11 +62,7 @@ struct Raw {
 
 impl Raw {
     fn connect(pila: &TestPila) -> Self {
-        let writer = UnixStream::connect(socket(pila)).unwrap();
-        writer
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let reader = BufReader::new(writer.try_clone().unwrap());
+        let (writer, reader) = pila.ipc_connect();
         Self { writer, reader }
     }
 
@@ -134,7 +119,7 @@ fn windows_are_listed_wherever_they_are() {
     let (x, y, w, h) = rect(&real["geometry"]);
 
     let answer = query(&pila, &["windows"]);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     assert_eq!(answer["windows"].as_array().unwrap().len(), 3);
     let shown = named(&answer, "shown");
     assert_eq!(shown["title"], "A title");
@@ -209,7 +194,7 @@ fn focused_says_which_window_or_none() {
 fn version_says_pilas() {
     let pila = TestPila::start();
     let answer = query(&pila, &["version"]);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     assert!(answer["version"]
         .as_str()
         .unwrap()
@@ -443,6 +428,30 @@ fn too_many_clients_are_turned_away_until_one_leaves() {
     }
 }
 
+/// Out of file descriptors, a connection to the IPC socket is turned away
+/// without spinning on it; `pila msg` works again once descriptors are free.
+#[test]
+fn running_out_of_file_descriptors_turns_ipc_clients_away_without_spinning() {
+    // A client takes two descriptors (its socket and the copy its source
+    // reads): with an odd number left, `accept` takes the last one and the
+    // copy fails, which must count as turning it away too.
+    for room in [4, 5] {
+        let mut pila = TestPila::start();
+        pila.limit_open_files(room);
+        let clients: Vec<Raw> = (0..12).map(|_| Raw::connect(&pila)).collect();
+        pila.wait_log("out of file descriptors: an IPC client was turned away");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(pila.alive(), "{}", pila.log_tail());
+        let warnings = pila.log().matches("out of file descriptors").count();
+        assert!(warnings < 10, "{warnings} warnings: {}", pila.log_tail());
+        drop(clients);
+        let started = Instant::now();
+        while !msg(&pila, &["version"]).status.success() {
+            assert!(started.elapsed() < TIMEOUT, "pila msg never worked again");
+        }
+    }
+}
+
 #[test]
 fn a_client_that_doesnt_read_doesnt_hold_pila_back() {
     let mut pila = TestPila::start();
@@ -527,12 +536,26 @@ fn an_answer_is_written_before_a_quit_ends_pila() {
 }
 
 #[test]
+fn a_hangup_or_a_termination_quits_cleanly() {
+    // A login session that ends without systemd hangs up its processes.
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        let mut pila = TestPila::start();
+        let path = pila.ipc_socket();
+        // SAFETY: a signal to our own child.
+        unsafe { libc::kill(pila.pid() as i32, signal) };
+        assert!(pila.wait_exit().success(), "signal {signal}");
+        // The cleanup after the event loop ran.
+        assert!(!path.exists(), "signal {signal}");
+    }
+}
+
+#[test]
 fn the_socket_is_private_given_to_programs_and_gone_at_the_end() {
     let mut pila = TestPila::start_with(Options {
         command: Some("printf %s \"$PILA_SOCKET\" > \"$XDG_RUNTIME_DIR/its-socket\"".into()),
         ..Options::default()
     });
-    let path = socket(&pila);
+    let path = pila.ipc_socket();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(pila.wait_file("its-socket"), path.to_str().unwrap());
@@ -684,6 +707,24 @@ fn a_title_cant_reach_the_terminal_as_it_is() {
     );
 }
 
+/// The C1 controls (U+0080 to U+009F, CSI among them, which some terminals
+/// take as ESC [) and DEL aren't escaped by JSON's rules: `--json` escapes
+/// them too, so the JSON printed holds none, and says the same.
+#[test]
+fn a_title_cant_reach_the_terminal_through_json() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").title("evil\u{9b}2J\u{7f}title").create();
+    pila.wait_focus("a");
+    let out = msg(&pila, &["--json", "windows"]);
+    let printed = text(&out);
+    assert!(!printed.contains(['\u{9b}', '\u{7f}']), "{printed:?}");
+    assert_eq!(
+        named(&query(&pila, &["windows"]), "a")["title"],
+        "evil\u{9b}2J\u{7f}title"
+    );
+}
+
 // --- Events ------------------------------------------------------------------
 
 /// A raw subscription: the answer, then events, one per line.
@@ -693,7 +734,7 @@ struct Subscription {
 
 impl Subscription {
     fn new(pila: &TestPila, events: Option<&[&str]>) -> (Subscription, Value) {
-        let mut stream = UnixStream::connect(socket(pila)).unwrap();
+        let mut stream = UnixStream::connect(pila.ipc_socket()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -756,7 +797,7 @@ fn a_subscriber_gets_the_state_then_each_change() {
     let pila = TestPila::start();
     let (mut events, answer) = Subscription::new(&pila, None);
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["protocol"], 1);
+    assert_eq!(answer["protocol"], 2);
     // First, each kind as it is.
     let first: Vec<Value> = (0..3).map(|_| events.line().unwrap()).collect();
     let kinds: Vec<&str> = first.iter().map(|e| e["event"].as_str().unwrap()).collect();
@@ -1041,6 +1082,41 @@ fn the_layout_can_be_switched_while_locked() {
     pila.wait("locked", |s| s["locked"] == true);
     action(&pila, &["switch-layout", "next"]);
     assert_eq!(query(&pila, &["keyboard"])["layouts"][1]["active"], true);
+}
+
+/// Whether the config file is in use, and why not: for a bar to show with
+/// no notification daemon to tell it.
+#[test]
+fn a_subscriber_hears_the_config_fail_and_come_back() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    let config = query(&pila, &["config"]);
+    assert_eq!(config["config"]["error"], Value::Null, "{config}");
+    assert_eq!(
+        config["config"]["warnings"],
+        serde_json::json!([]),
+        "{config}"
+    );
+    assert!(text(&msg(&pila, &["config"])).contains("in use"));
+    let (mut events, _) = Subscription::new(&pila, Some(&["config"]));
+    let first = events.line().unwrap();
+    assert_eq!(first["config"]["error"], Value::Null, "{first}");
+    pila.wait_log("watching the config for changes");
+    pila.write_config("workspaces = \"two\"\n");
+    let failed = events.wait("config", "the error", |e| e["config"]["error"].is_string());
+    let error = failed["config"]["error"].as_str().unwrap();
+    assert!(error.contains("invalid type"), "{failed}");
+    assert!(text(&msg(&pila, &["config"])).contains("invalid type"));
+    pila.write_config("workspaces = 3\n");
+    events.wait("config", "fixed", |e| e["config"]["error"].is_null());
+}
+
+/// A config that can't be read at startup is told the same way: Pila runs
+/// on the defaults.
+#[test]
+fn an_invalid_config_at_startup_is_listed() {
+    let pila = TestPila::with_config("workspaces = \"two\"\n");
+    let config = query(&pila, &["config"]);
+    assert!(config["config"]["error"].is_string(), "{config}");
 }
 
 /// With every monitor off nothing is drawn, and events go out after frames:

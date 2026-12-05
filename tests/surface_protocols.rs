@@ -45,6 +45,7 @@ const PUBLIC: &[&str] = &[
     "wp_alpha_modifier_v1",
     "wl_compositor",
     "wl_data_device_manager",
+    "wl_fixes",
     "wl_output",
     "wl_seat",
     "wl_shm",
@@ -74,12 +75,13 @@ const PUBLIC: &[&str] = &[
     "wp_commit_timing_manager_v1",
     "wp_fifo_manager_v1",
     "xdg_session_manager_v1",
+    "xdg_toplevel_drag_manager_v1",
     "xdg_toplevel_tag_manager_v1",
     "xdg_wm_dialog_v1",
     "zwp_text_input_manager_v3",
 ];
 
-/// Hidden from sandboxed clients (`state::is_privileged`).
+/// Hidden from sandboxed clients (`clients::is_privileged`).
 const PRIVILEGED: &[&str] = &[
     "ext_data_control_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -301,6 +303,39 @@ fn the_clipboard_goes_from_one_client_to_another() {
     let offer = reader.lock().data_offer.clone().unwrap();
     let text = reader.receive(|fd| offer.receive("text/plain".into(), fd));
     assert_eq!(text, "copied text");
+}
+
+/// A clipboard whose source is destroyed (the app that copied quit, or
+/// cleared it): the focused app hears there's none; an offer it kept, read
+/// then, gives nothing and harms nothing.
+#[test]
+fn a_destroyed_selection_is_gone_and_its_old_offer_reads_nothing() {
+    let mut pila = TestPila::start();
+    let source_client = pila.client();
+    source_client.window("source").create();
+    pila.wait_focus("source");
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let source = source_client.data_source("source", "copied text");
+    source_client.roundtrip();
+    device.set_selection(Some(&source), source_client.last_serial());
+    source_client.flush();
+    source_client.roundtrip();
+
+    let reader = pila.client();
+    let reader_manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
+    let _reader_device =
+        reader_manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
+    reader.window("reader").create();
+    pila.wait_focus("reader");
+    reader.wait("a selection offer", |s| s.data_offer.is_some());
+    let offer = reader.lock().data_offer.clone().unwrap();
+
+    source.destroy();
+    source_client.flush();
+    reader.wait("the selection cleared", |s| s.data_offer.is_none());
+    let text = reader.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "", "the old offer gave something");
 }
 
 #[test]
@@ -892,6 +927,46 @@ fn a_dmabuf_buffer_ready_to_read_applies_at_once() {
     });
 }
 
+/// A surface's dmabuf feedback going between a plane's (scanout) and the
+/// renderer's, as on bare metal when it goes on and off the screen as it
+/// is, isn't sent the format table again when it's the same: each one is a
+/// new fd in the client, and apps that keep them run out.
+#[test]
+#[ignore = "bug: Smithay (dmabuf/mod.rs, DmabufFeedback::send) sends the format table, a new fd, with every feedback; fixed in the fork's next rev"]
+fn dmabuf_feedback_switching_planes_sends_the_format_table_once() {
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+        zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    };
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let manager: ZwpLinuxDmabufV1 = client.bind("zwp_linux_dmabuf_v1", 4);
+    let _feedback: ZwpLinuxDmabufFeedbackV1 =
+        manager.get_surface_feedback(&client.surface(window), &client.qh, "feedback".into());
+    client.flush();
+    client.wait_logged("feedback", "Done");
+    let count = |event: &str| {
+        client
+            .logged("feedback")
+            .iter()
+            .filter(|e| e.starts_with(event))
+            .count()
+    };
+    let answer = pila.try_request(json!({ "cmd": "dmabuf_feedback", "scanout": true }));
+    if answer["ok"] != true {
+        eprintln!("no render node: skipped ({answer})");
+        return;
+    }
+    for scanout in [false, true, false, true, false] {
+        pila.request(json!({ "cmd": "dmabuf_feedback", "scanout": scanout }));
+    }
+    client.roundtrip();
+    assert_eq!(count("Done"), 7, "each feedback sent");
+    assert_eq!(count("FormatTable"), 1, "format tables sent");
+}
+
 // --- wp-fifo (`commit_pacing.rs`) ---
 
 /// A window that draws only when told to, with a wp-fifo object.
@@ -1029,6 +1104,89 @@ fn a_fifo_client_going_away_with_commits_held_back_harms_nothing() {
     pila.wait_focus("b");
 }
 
+/// An unmapped window (a null buffer) committing with fifo barriers, as a
+/// client hiding its window with a frame loop still going: its commits
+/// aren't held forever (nothing presents them), and it maps again.
+#[test]
+fn fifo_commits_of_an_unmapped_window_go_on() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = fifo_window(&mut pila, &client);
+    let fifo = fifo_of(&client, window);
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    let surface = client.surface(window);
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        fifo.wait_barrier();
+        fifo.set_barrier();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+    client.flush();
+    client.remap(window);
+    pila.wait_window("a");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(6), "mapped again after {took:?}");
+}
+
+/// A subsurface committing with fifo barriers under a window that's
+/// unmapped: its commits go on, and the window shows the last once mapped
+/// again.
+#[test]
+fn fifo_commits_of_a_subsurface_of_an_unmapped_window_go_on() {
+    const SUB: [u8; 4] = [255, 255, 0, 255];
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let parent = client.surface(window);
+    let (sub, _subsurface) = client.subsurface(&parent, "sub", (20, 20), (10, 10), SUB);
+    parent.commit();
+    client.flush();
+    let manager: WpFifoManagerV1 = client.bind("wp_fifo_manager_v1", 1);
+    let fifo = manager.get_fifo(&client.wl_surface_of(sub), &client.qh, "fifo".to_string());
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    for size in [20, 30, 40] {
+        fifo.wait_barrier();
+        fifo.set_barrier();
+        client.repaint(sub, (size, size));
+    }
+    client.remap(window);
+    let state = pila.wait_window("a");
+    let (x, y, ..) = rect(&state["geometry"]);
+    pila.wait_pixel(
+        (x + 20 + 35) as f64,
+        (y + 20 + 35) as f64,
+        [255, 0, 255, 255],
+    );
+}
+
+/// A commit with no new buffer in between doesn't clear a barrier: the
+/// next one waiting for it still waits for a frame.
+#[test]
+fn an_empty_commit_doesnt_clear_a_fifo_barrier() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = fifo_window(&mut pila, &client);
+    let fifo = fifo_of(&client, window);
+    let surface = client.surface(window);
+    let before = frames(&pila.state());
+    const COMMITS: i32 = 6;
+    for i in 1..=COMMITS {
+        fifo_commit(&client, window, &fifo, (100 + i, 100));
+        surface.commit();
+    }
+    client.flush();
+    let state = pila.wait("the last commit", |s| width_is(s, 100 + COMMITS as i64));
+    let drawn = frames(&state) - before;
+    assert!(
+        drawn >= COMMITS as u64 - 1,
+        "{drawn} frames for {COMMITS} commits with a barrier"
+    );
+}
+
 // --- wp-commit-timing (`commit_pacing.rs`) ---
 
 fn commit_timer_of(client: &Client, window: common::client::Window) -> WpCommitTimerV1 {
@@ -1058,6 +1216,43 @@ fn a_commit_with_a_timestamp_waits_for_it_on_an_idle_screen() {
     // Applied for the frame that shows it: at most a refresh ahead.
     let period = Duration::from_micros(16_667);
     assert!(monotonic_now() + period >= target, "applied too early");
+}
+
+#[test]
+fn a_commit_due_just_before_a_refresh_is_drawn_ahead_for_it() {
+    // 2 Hz: a refresh every 500 ms, wide enough to tell when a frame is drawn.
+    let period = Duration::from_millis(500);
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("SLOW:1280x800@2".into()),
+        ..Default::default()
+    });
+    let client = pila.client();
+    let window = fifo_window(&mut pila, &client);
+    let presentation: WpPresentation = client.bind("wp_presentation", 2);
+    let surface = client.surface(window);
+    // A redraw to count the refreshes from: headless redraws are its vblanks.
+    let _first = presentation.feedback(&surface, &client.qh, "first".into());
+    client.draw(window, Some((140, 100)));
+    client.flush();
+    client.wait_logged("first", "Presented");
+    let vblank = event_time(&client, "first", "Presented");
+    // Due a little before the second refresh from it: the frame for that
+    // refresh is drawn ahead (headless: drawn is presented), not once the
+    // timestamp has passed.
+    let target = vblank + 2 * period - Duration::from_millis(100);
+    let timer = commit_timer_of(&client, window);
+    set_timestamp(&timer, target);
+    let _timed = presentation.feedback(&surface, &client.qh, "timed".into());
+    client.draw(window, Some((150, 100)));
+    client.flush();
+    client.wait_logged("timed", "Presented");
+    let shown = event_time(&client, "timed", "Presented");
+    assert!(
+        shown < target,
+        "drawn {:?} after its timestamp",
+        shown - target
+    );
+    assert!(shown + period >= target, "drawn more than a refresh early");
 }
 
 #[test]

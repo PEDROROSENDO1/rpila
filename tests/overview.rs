@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Windows `names` opened in order (the last one focused).
 fn windows(pila: &mut TestPila, names: &[&str]) -> (Client, Vec<common::client::Window>) {
@@ -656,6 +656,129 @@ fn the_hot_corner_can_be_turned_off() {
     });
 }
 
+/// Whether the top-left corner of the screen shows the accent (the default
+/// `snap-preview`, #4477cc, made opaque): the hot corner's ripple.
+fn ripple_shown(pila: &mut TestPila) -> bool {
+    let r =
+        pila.request(serde_json::json!({ "cmd": "pixels", "x": 0, "y": 0, "w": 110, "h": 110 }));
+    let rgba: Vec<i64> = r["rgba"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    rgba.chunks(4).any(|p| p[2] > p[0] + 60 && p[2] > p[1] + 20)
+}
+
+/// Waits until `ripple_shown` is `shown`.
+fn wait_ripple(pila: &mut TestPila, shown: bool) {
+    let end = Instant::now() + TIMEOUT;
+    while ripple_shown(pila) != shown {
+        assert!(
+            Instant::now() < end,
+            "the ripple never became shown = {shown}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Checks the corner doesn't show the ripple for `duration`.
+fn no_ripple_for(pila: &mut TestPila, duration: Duration) {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        assert!(!ripple_shown(pila), "a ripple in the corner");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_hot_corner_leaves_a_ripple_that_fades_when_it_opens_or_closes_it() {
+    // Slowed down to be seen: a 4 s ripple.
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    // Opened and closed by the shortcut: no ripple either way.
+    pila.combo("Super+w");
+    pila.wait("opened", |s| s["overview"]["open"] == true);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.combo("Super+w");
+    pila.wait("closed", |s| s["overview"]["open"] == false);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.wait("glided back", |s| s["overview"]["shown"] == 0.0);
+    for open in [true, false] {
+        pila.move_to(0.0, 0.0);
+        pila.wait("toggled", |s| s["overview"]["open"] == open);
+        wait_ripple(&mut pila, true);
+        // It fades, and ends with a frame without it: the redraw check,
+        // back on once nothing animates, holds it to asking for that frame.
+        wait_ripple(&mut pila, false);
+        pila.wait("the ripple over", |s| s["animations"]["running"] == false);
+        pila.settle();
+        assert!(!ripple_shown(&mut pila));
+        // Still, before the next input redraws the corner anyway: time for
+        // the redraw check to see a frame missing.
+        pila.stays("still", Duration::from_millis(200), |s| {
+            s["animations"]["running"] == false
+        });
+        pila.move_to(100.0, 100.0);
+    }
+}
+
+#[test]
+fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = false\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.move_to(0.0, 0.0);
+    pila.wait("opened", |s| s["overview"]["open"] == true);
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+
+    // On, but refused (a button held): no ripple either.
+    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.press("left");
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.release("left");
+
+    // Fired behind a modal panel, which refuses the overview: no ripple
+    // for a toggle that didn't happen.
+    pila.move_to(100.0, 100.0);
+    pila.combo("Super+Shift+e");
+    pila.wait("the quit dialog", |s| {
+        s["quit_dialog"]["shown"]["text"] == true
+    });
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    no_ripple_for(&mut pila, Duration::from_millis(300));
+    pila.key("Escape");
+    pila.wait("no quit dialog", |s| s["quit_dialog"]["shown"].is_null());
+}
+
+#[test]
+fn a_ripple_on_an_output_unplugged_meanwhile_ends() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: "[overview]\nhot-corner-position = \"top-right\"\n\
+                 [animations]\nspeed = 4.0\nhot-corner = 1000\n"
+            .into(),
+        ..Options::default()
+    });
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(2000.0, 100.0);
+    pila.move_to(2303.0, 0.0);
+    pila.wait("opened from B's corner", |s| s["overview"]["open"] == true);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    // Its 4 s are up well within the wait: nothing is left running.
+    pila.wait("no animation left", |s| s["animations"]["running"] == false);
+}
+
 #[test]
 fn the_hot_corner_does_nothing_over_a_fullscreen_window_or_with_a_button_held() {
     let mut pila = TestPila::start();
@@ -704,6 +827,116 @@ fn only_a_corner_of_the_whole_layout_is_hot() {
     pila.wait("A's corner opens it", |s| s["overview"]["open"] == true);
 }
 
+#[test]
+fn the_hot_corner_can_be_another_corner() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: "[overview]\nhot-corner-position = \"top-right\"\n".into(),
+        ..Options::default()
+    });
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed: top-left", Duration::from_millis(300), |s| {
+        s["overview"]["open"] == false
+    });
+    // A's top-right touches B: the pointer goes through it.
+    pila.move_to(1200.0, 100.0);
+    pila.move_to(1279.0, 0.0);
+    pila.stays("closed: A's top-right", Duration::from_millis(300), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.move_to(2000.0, 100.0);
+    pila.move_to(2303.0, 0.0);
+    pila.wait("B's top-right opens it", |s| s["overview"]["open"] == true);
+}
+
+#[test]
+fn with_pressure_the_pointer_must_be_pushed_past_the_corner() {
+    let mut pila = TestPila::with_config("[overview]\nhot-corner-pressure = 100\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed: reached", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.move_by(-30.0, -30.0);
+    pila.stays("closed: pushed 60", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.move_by(-30.0, -10.0);
+    pila.wait("pushed 100", |s| s["overview"]["open"] == true);
+    pila.key("Escape");
+    pila.wait("closed", |s| s["overview"]["open"] == false);
+    // Leaving starts over.
+    pila.move_to(60.0, 60.0);
+    pila.move_to(0.0, 0.0);
+    pila.move_by(-40.0, -40.0);
+    pila.move_to(60.0, 60.0);
+    pila.move_to(0.0, 0.0);
+    pila.move_by(-40.0, -40.0);
+    pila.stays(
+        "closed: pushed 80 each time",
+        Duration::from_millis(200),
+        |s| s["overview"]["open"] == false,
+    );
+}
+
+#[test]
+fn with_a_delay_the_pointer_must_stay_in_the_corner() {
+    let mut pila = TestPila::with_config("[overview]\nhot-corner-delay = 400\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    // Through the corner and out again before the delay: nothing.
+    pila.move_to(0.0, 0.0);
+    pila.move_to(60.0, 60.0);
+    pila.stays("closed: left", Duration::from_millis(700), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.move_to(0.0, 0.0);
+    pila.stays("closed: not yet", Duration::from_millis(150), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.wait("opened after the delay", |s| s["overview"]["open"] == true);
+    // Once per visit.
+    pila.stays("still open", Duration::from_millis(600), |s| {
+        s["overview"]["open"] == true
+    });
+}
+
+/// The delay counts from reaching the corner, not from the push: pushed
+/// past the pressure once it's over, the overview opens at once.
+#[test]
+fn with_pressure_and_a_delay_the_delay_counts_from_reaching_the_corner() {
+    let mut pila =
+        TestPila::with_config("[overview]\nhot-corner-pressure = 100\nhot-corner-delay = 1000\n");
+    let _client = windows(&mut pila, &["a"]);
+    pila.move_to(100.0, 100.0);
+    pila.move_to(0.0, 0.0);
+    // The delay goes by with no push: nothing.
+    pila.stays("closed: not pushed", Duration::from_millis(1200), |s| {
+        s["overview"]["open"] == false
+    });
+    let pushed = Instant::now();
+    pila.move_by(-60.0, -60.0);
+    pila.wait("pushed 120", |s| s["overview"]["open"] == true);
+    assert!(
+        pushed.elapsed() < Duration::from_millis(1000),
+        "the delay started over at the push ({:?})",
+        pushed.elapsed()
+    );
+    pila.key("Escape");
+    pila.wait("closed", |s| s["overview"]["open"] == false);
+    // Pushed at once, it still waits for the delay.
+    pila.move_to(60.0, 60.0);
+    pila.move_to(0.0, 0.0);
+    pila.move_by(-60.0, -60.0);
+    pila.stays("closed: delay running", Duration::from_millis(400), |s| {
+        s["overview"]["open"] == false
+    });
+    pila.wait("opened after the delay", |s| s["overview"]["open"] == true);
+}
+
 fn swipe(pila: &mut TestPila, fingers: u32, steps: &[(f64, f64)]) {
     pila.gesture(json!({ "kind": "swipe", "phase": "begin", "fingers": fingers }));
     for (dx, dy) in steps {
@@ -725,4 +958,331 @@ fn a_four_finger_swipe_up_opens_it_and_down_closes_it() {
     });
     swipe(&mut pila, 4, &[(0.0, 40.0), (0.0, 40.0)]);
     pila.wait("closed", |s| s["overview"]["open"] == false);
+}
+
+/// A window held in it (pressed, or dragged) that closes meanwhile is let
+/// go: nothing is dragged, and the release picks nothing and moves nothing.
+#[test]
+fn a_window_closing_while_held_in_it_is_let_go() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").create();
+    pila.wait_focus("a");
+    client.window("b").create();
+    pila.wait_focus("b");
+    let state = open(&mut pila);
+    let (to_x, to_y) = thumb_center(&state, 3);
+    drag(&mut pila, center(slot(&state, "a")), (to_x, to_y));
+    pila.wait("a dragged", |s| s["overview"]["dragging"] == "a");
+    client.destroy(a);
+    client.flush();
+    let state = pila.wait("a gone and let go", |s| {
+        window_in(s, "a").is_none() && s["overview"]["dragging"].is_null()
+    });
+    assert_eq!(state["overview"]["open"], true);
+    pila.release("left");
+    pila.settle();
+    let state = pila.state();
+    assert_eq!(state["overview"]["open"], true, "still open");
+    assert_eq!(state["workspace"], 1);
+    assert!(pila.alive());
+}
+
+/// The delay runs out where the pointer is then: moved out of the corner by
+/// something other than motion (`focus-output`'s warp, its monitor
+/// unplugged), it doesn't open the overview.
+#[test]
+fn the_hot_corner_delay_ends_with_the_pointer_moved_away() {
+    for moved in ["warped", "unplugged"] {
+        let mut pila = TestPila::start_with(Options {
+            config: "[overview]\nhot-corner-delay = 400\n\
+                     [bindings]\n\"Mod+F8\" = \"focus-output next\"\n"
+                .into(),
+            outputs: Some("A:640x480,B:640x480".into()),
+            ..Default::default()
+        });
+        let _client = windows(&mut pila, &["a"]);
+        pila.move_to(100.0, 100.0);
+        pila.move_to(0.0, 0.0);
+        match moved {
+            "warped" => pila.combo("Super+F8"),
+            _ => {
+                pila.request(json!({ "cmd": "output_remove", "name": "A" }));
+            }
+        }
+        pila.stays(moved, Duration::from_millis(700), |s| {
+            s["overview"]["open"] == false
+        });
+    }
+}
+
+/// Found by `random_sequences`: every thumbnail's background was one buffer,
+/// sized to each output's in turn, so with outputs of different sizes each
+/// pass changed it: every thumbnail was drawn again on every frame, and a
+/// change redrawing one output changed the other's thumbnails unasked
+/// (`PILA_HEADLESS_CHECK_REDRAWS` panics).
+#[test]
+fn a_change_on_one_output_leaves_the_other_outputs_thumbnails_alone() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client.window("a").size(100, 100).create();
+    pila.wait_focus("a");
+    open(&mut pila);
+    pila.settle();
+    // A redraw of A alone.
+    client.request(window, |toplevel| toplevel.set_maximized());
+    pila.wait("maximized", |s| {
+        window_in(s, "a").unwrap()["maximized"] == true
+    });
+    pila.settle();
+    // Long enough for the check to look at B (`headless.rs`, `CHECK_EVERY`).
+    pila.stays("open", Duration::from_millis(200), |s| {
+        s["overview"]["open"] == true
+    });
+}
+
+/// A window on another workspace unmapped by its app, or closed, while the
+/// overview is open leaves that workspace's thumbnail, which is drawn
+/// again: asked for, not found changed by the harness's redraw check
+/// (`PILA_HEADLESS_CHECK_REDRAWS`). Found by the random sequences.
+#[test]
+fn a_window_unmapped_on_another_workspace_leaves_its_thumbnail() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let gone = client.window("gone").size(743, 280).create();
+    pila.wait_focus("gone");
+    let closed = client.window("closed").size(296, 335).create();
+    pila.wait_focus("closed");
+    client.window("stays").size(400, 200).create();
+    pila.wait_focus("stays");
+    pila.combo("Super+2");
+    pila.combo("Super+w");
+    pila.wait("the overview", |s| s["overview"]["open"] == true);
+    pila.settle();
+    client.unmap(gone);
+    client.roundtrip();
+    pila.wait("it unmapped", |s| {
+        s["windows"]
+            .as_array()
+            .is_some_and(|w| !w.iter().any(|w| w["app_id"] == "gone"))
+    });
+    pila.settle();
+    client.destroy(closed);
+    pila.wait("it closed", |s| {
+        s["windows"]
+            .as_array()
+            .is_some_and(|w| !w.iter().any(|w| w["app_id"] == "closed"))
+    });
+    pila.settle();
+    // The harness's check runs every 50 ms; a crash fails the test.
+    std::thread::sleep(Duration::from_millis(300));
+    pila.settle();
+}
+
+/// The selected window's outline takes the window's own corners: square
+/// around a maximized one, which is (not the config's rounding, its square
+/// corners poking out past the outline's), rounded around a rounded one.
+#[test]
+fn the_selected_windows_outline_takes_its_corners() {
+    let mut pila = TestPila::with_config("corner-radius = 16\nrounded-corners = \"all\"\n");
+    let client = pila.client();
+    client.window("round").size(600, 400).create();
+    pila.wait_focus("round");
+    client.window("max").maximized().create();
+    pila.wait_focus("max");
+    pila.settle();
+    let state = open(&mut pila);
+    pila.settle();
+    assert_eq!(state["overview"]["selected"], "max");
+    // Just inside the outline's corner, and on its side.
+    let corner = |(x, y, ..): (i64, i64, i64, i64)| ((x - 3) as f64, (y - 3) as f64);
+    let side = |(x, y, _, h): (i64, i64, i64, i64)| ((x - 2) as f64, (y + h / 2) as f64);
+    let max = slot(&state, "max");
+    let (cx, cy) = corner(max);
+    assert!(
+        near(pila.pixel(cx, cy), ACCENT),
+        "a square corner around it"
+    );
+    let (sx, sy) = side(max);
+    assert!(near(pila.pixel(sx, sy), ACCENT), "its side");
+
+    let round = slot(&state, "round");
+    let (x, y) = center(round);
+    pila.move_to(x, y);
+    pila.wait("it selected", |s| s["overview"]["selected"] == "round");
+    pila.settle();
+    let (sx, sy) = side(round);
+    assert!(near(pila.pixel(sx, sy), ACCENT), "its side");
+    let (cx, cy) = corner(round);
+    assert!(
+        !near(pila.pixel(cx, cy), ACCENT),
+        "a rounded corner around it"
+    );
+}
+
+/// A workspace's thumbnail shows the part of the output panels leave, of
+/// its shape: a maximized window fills it, as it fills that part of the
+/// screen, with no strip of wallpaper where the bar is (which thumbnails
+/// don't draw).
+#[test]
+fn a_thumbnail_shows_what_panels_leave_a_maximized_window_filling_it() {
+    use common::protocols::LayerSpec;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let (bar, _) = client.layer_surface(
+        "bar",
+        &LayerSpec {
+            layer: Layer::Top,
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            size: (0, 60),
+            exclusive_zone: 60,
+            ..LayerSpec::default()
+        },
+        [255, 30, 30, 30],
+    );
+    client.wait_surface_configured(bar);
+    const GREEN: [u8; 4] = [255, 40, 200, 60];
+    client.window("max").maximized().color(GREEN).create();
+    pila.wait_focus("max");
+    pila.settle();
+    let state = open(&mut pila);
+    pila.settle();
+    let thumb = strip(&state)
+        .into_iter()
+        .find(|t| t["active"] == true)
+        .unwrap();
+    let (x, y, w, h) = rect(&thumb["rect"]);
+    // The usable area is 1280x740.
+    let shape = w as f64 / h as f64;
+    assert!((shape - 1280.0 / 740.0).abs() < 0.03, "{w}x{h}");
+    // Its bottom row is the window's, not the wallpaper's.
+    let px = pila.pixel((x + w / 2) as f64, (y + h - 2) as f64);
+    assert!(
+        (0..3).all(|i| (px[i] as i32 - [40, 200, 60][i]).abs() < 40),
+        "the window at the thumbnail's bottom: {px:?}"
+    );
+}
+
+/// The window under the pointer shows a close button on its top-right
+/// corner (any window, not only the selected), in the title bar's colors,
+/// its close button's while the pointer is on it; a click there asks the
+/// app to close it, and the overview stays open. None while a window is
+/// dragged, nor once the pointer leaves the windows.
+#[test]
+fn the_window_under_the_pointer_has_a_close_button() {
+    const BAR: [u8; 3] = [0x2f, 0x31, 0x36];
+    const CLOSE_HOVER: [u8; 3] = [0xc4, 0x2b, 0x1c];
+    let close =
+        |px: [u8; 4], color: [u8; 3]| (0..3).all(|i| (px[i] as i32 - color[i] as i32).abs() <= 3);
+    let mut pila = TestPila::start();
+    let (client, handles) = windows(&mut pila, &["a", "b"]);
+    let state = open(&mut pila);
+    pila.settle();
+    assert_eq!(state["overview"]["close_button"], Value::Null, "none yet");
+    let (x, y) = center(slot(&state, "a"));
+    pila.move_to(x, y);
+    let state = pila.wait("a's close button", |s| {
+        s["overview"]["close_button"]["app_id"] == "a"
+    });
+    pila.settle();
+    let (bx, by, bw, bh) = rect(&state["overview"]["close_button"]["rect"]);
+    let (ax, ay, aw, _) = slot(&state, "a");
+    assert_eq!(
+        (bx + bw / 2, by + bh / 2),
+        (ax + aw, ay),
+        "on its top-right corner"
+    );
+    // On the disc, beside the cross.
+    let disc = ((bx + bw / 2) as f64, (by + 4) as f64);
+    assert!(
+        close(pila.pixel(disc.0, disc.1), BAR),
+        "the title bar's color"
+    );
+
+    // On the button: the close button's colors, still a's.
+    pila.move_to((bx + bw / 2) as f64, (by + bh / 2) as f64);
+    pila.wait("on it", |s| s["overview"]["close_button"]["hot"] == true);
+    pila.settle();
+    assert!(close(pila.pixel(disc.0, disc.1), CLOSE_HOVER), "hovered");
+    pila.click("left");
+    client.wait("a asked to close", |s| {
+        s.windows[handles[0].0].close_requested
+    });
+    assert!(
+        !client.with_window(handles[1], |w| w.close_requested),
+        "b left alone"
+    );
+    pila.settle();
+    assert_eq!(pila.state()["overview"]["open"], true, "still open");
+
+    // Another window (not selected first) gets it too.
+    let state = pila.state();
+    let (x, y) = center(slot(&state, "b"));
+    pila.move_to(x, y);
+    pila.wait("b's close button", |s| {
+        s["overview"]["close_button"]["app_id"] == "b"
+    });
+    // Beside the windows: none.
+    pila.move_to(5.0, 790.0);
+    pila.wait("no close button", |s| {
+        s["overview"]["close_button"].is_null()
+    });
+    pila.settle();
+    assert!(!close(pila.pixel(disc.0, disc.1), BAR), "a's gone");
+
+    // Dragging b: none.
+    pila.move_to(x, y);
+    pila.wait("b's close button again", |s| {
+        s["overview"]["close_button"]["app_id"] == "b"
+    });
+    pila.press("left");
+    pila.move_by(40.0, 40.0);
+    pila.wait("b dragged", |s| s["overview"]["dragging"] == "b");
+    assert_eq!(pila.state()["overview"]["close_button"], Value::Null);
+    pila.release("left");
+    pila.settle();
+}
+
+/// `[overview] close-button-position` puts the close button on the window's
+/// top-left corner, or above the middle of its top edge (touching it, clear
+/// of a title centered there), and a press there closes it as well.
+#[test]
+fn the_close_button_goes_where_the_config_says() {
+    for (position, expected) in [
+        (
+            "top-left",
+            (|x, y, _w| (x, y)) as fn(i64, i64, i64) -> (i64, i64),
+        ),
+        ("top-center", |x, y, w| (x + w / 2, y - 14)),
+    ] {
+        let mut pila = TestPila::with_config(&format!(
+            "[overview]
+close-button-position = {position:?}
+"
+        ));
+        let (client, handles) = windows(&mut pila, &["a"]);
+        let state = open(&mut pila);
+        let (x, y, w, h) = slot(&state, "a");
+        pila.move_to(center((x, y, w, h)).0, center((x, y, w, h)).1);
+        let state = pila.wait("its close button", |s| {
+            s["overview"]["close_button"]["app_id"] == "a"
+        });
+        let (bx, by, bw, bh) = rect(&state["overview"]["close_button"]["rect"]);
+        assert_eq!((bx + bw / 2, by + bh / 2), expected(x, y, w), "{position}");
+        pila.move_to((bx + bw / 2) as f64, (by + bh / 2) as f64);
+        pila.wait("on it", |s| s["overview"]["close_button"]["hot"] == true);
+        pila.click("left");
+        client.wait("a asked to close", |s| {
+            s.windows[handles[0].0].close_requested
+        });
+    }
 }

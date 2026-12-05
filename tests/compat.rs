@@ -1,8 +1,9 @@
-//! What users and other programs rely on keeps working: a config with every
-//! key Pila takes (`tests/fixtures/every-key.toml`), every action's name and
-//! every field of `pila msg --json`'s answers and events (`docs/IPC.md`,
-//! "What's guaranteed"). Adding is free; these fail when something is taken
-//! away or renamed.
+//! What users and other programs rely on breaks only on purpose: a config
+//! with every key Pila takes (`tests/fixtures/every-key.toml`), every
+//! action's name and every field of `pila msg --json`'s answers and events
+//! (`docs/IPC.md`, "Stability guarantees"). These fail when something is
+//! taken away or renamed; a break meant (CONTRIBUTING.md, "Compatibility")
+//! takes its line out here.
 
 mod common;
 
@@ -100,7 +101,13 @@ fn the_config_with_every_key_has_every_key() {
         ("input", "[input]"),
         ("input.touchpad", "[input.touchpad]"),
         ("input.mouse", "[input.mouse]"),
+        ("input.trackpoint", "[input.trackpoint]"),
         ("output", "[[output]]\nname = \"X\""),
+        ("permissions", "[permissions]"),
+        (
+            "permission",
+            "[[permission]]\nexecutable = \"/usr/bin/grim\"\naccess = \"allow\"",
+        ),
         ("window-rule", "[[window-rule]]"),
         ("layer-rule", "[[layer-rule]]"),
     ];
@@ -148,8 +155,8 @@ fn the_config_with_every_key_binds_every_action() {
     }
 }
 
-/// The fields each kind of object has had since `protocol` 1, as
-/// `docs/IPC.md` lists them. Only ever add to these.
+/// The fields each kind of object has, as `docs/IPC.md` lists them. A field
+/// goes from here only on purpose, as a break (`compat-snapshot.txt`).
 const WINDOW: &[&str] = &[
     "id",
     "app_id",
@@ -168,6 +175,7 @@ const WINDOW: &[&str] = &[
     "always_on_top",
     "all_workspaces",
     "urgent",
+    "not_responding",
     "x11",
 ];
 const OUTPUT: &[&str] = &[
@@ -188,6 +196,7 @@ const WORKSPACE: &[&str] = &["index", "active", "windows"];
 const LAYOUT: &[&str] = &["index", "name", "active"];
 /// A window switch in progress (null when there's none).
 const SWITCH: &[&str] = &["windows", "selected", "output"];
+const CONFIG: &[&str] = &["error", "warnings"];
 const COLORS: &[&str] = &[
     "bar",
     "bar_inactive",
@@ -230,12 +239,7 @@ struct Ipc {
 
 impl Ipc {
     fn connect(pila: &TestPila) -> Self {
-        let path = pila.dir.join(format!("pila-{}.sock", pila.display));
-        let writer = UnixStream::connect(path).unwrap();
-        writer
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let reader = BufReader::new(writer.try_clone().unwrap());
+        let (writer, reader) = pila.ipc_connect();
         Ipc { writer, reader }
     }
 
@@ -245,7 +249,8 @@ impl Ipc {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("bad line: {line:?}"))
     }
 
-    /// The answer to `request`, which must succeed with `protocol` 1.
+    /// The answer to `request`, which must succeed with `protocol` 2 (2
+    /// since `capture-permissions` and `forget-capture-permission` went).
     #[track_caller]
     fn ask(&mut self, request: Value) -> Value {
         let mut text = request.to_string();
@@ -253,7 +258,7 @@ impl Ipc {
         self.writer.write_all(text.as_bytes()).unwrap();
         let answer = self.line();
         assert_eq!(answer["ok"], true, "{request}: {answer}");
-        assert_eq!(answer["protocol"], 1, "{request}: {answer}");
+        assert_eq!(answer["protocol"], 2, "{request}: {answer}");
         answer
     }
 }
@@ -292,6 +297,18 @@ fn ipc_answers_and_events_keep_their_fields() {
         LAYOUT,
     );
     has_fields("the colors", &ask(&mut ipc, "colors")["colors"], COLORS);
+    has_fields("the config", &ask(&mut ipc, "config")["config"], CONFIG);
+    // Its objects' fields need the portal: `portal::a_share_remembered_is_shared_again_without_asking`.
+    assert!(ask(&mut ipc, "screen-shares")["screen_shares"].is_array());
+    // Its objects' fields need a prompt answered:
+    // `permissions::prompt_allows_and_denies_capture_and_blocks_app_input`.
+    // Its objects' fields: `input_protocols::pila_msg_lists_what_keeps_the_screen_on`.
+    assert!(ask(&mut ipc, "idle-inhibitors")["idle_inhibitors"].is_array());
+    // Its objects' fields need a capture:
+    // `capture::an_output_being_captured_is_listed_and_lit_on_the_screen_alone`.
+    assert!(ask(&mut ipc, "captures")["captures"].is_array());
+    // `null` until a capture ends: `capture::the_last_capture_is_named_after_it_ends`.
+    assert!(ask(&mut ipc, "captures").get("last").is_some());
     assert!(ask(&mut ipc, "switch")["switch"].is_null());
     pila.key_press("Alt");
     pila.key("Tab");
@@ -307,6 +324,8 @@ fn ipc_answers_and_events_keep_their_fields() {
         "keyboard",
         "colors",
         "switch",
+        "captures",
+        "config",
     ];
     ipc.ask(serde_json::json!({ "request": "subscribe", "events": kinds }));
     let mut seen = BTreeSet::new();
@@ -321,6 +340,11 @@ fn ipc_answers_and_events_keep_their_fields() {
             "outputs" => all_have("an outputs event", &event["outputs"], OUTPUT),
             "keyboard" => all_have("a keyboard event", &event["layouts"], LAYOUT),
             "colors" => has_fields("a colors event", &event["colors"], COLORS),
+            "config" => has_fields("a config event", &event["config"], CONFIG),
+            "captures" => {
+                assert!(event["captures"].is_array(), "{event}");
+                assert!(event.get("last").is_some(), "{event}");
+            }
             "switch" => {
                 let switch = &event["switch"];
                 if !switch.is_null() {
@@ -331,4 +355,133 @@ fn ipc_answers_and_events_keep_their_fields() {
         }
         seen.insert(kind);
     }
+}
+
+// --- Breaks on purpose only ----------------------------------------------------
+
+const SNAPSHOT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/compat-snapshot.txt"
+);
+
+/// What users' configs and scripts rely on, one per line: every key of
+/// every-key.toml (`config input.mouse.accel-speed`), every action it binds
+/// (`action maximize`) and every IPC field listed above (`ipc window
+/// app_id`).
+fn relied_on() -> BTreeSet<String> {
+    fn walk(path: &str, table: &toml::Table, out: &mut BTreeSet<String>) {
+        for (key, value) in table {
+            let at = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            match value {
+                // Their keys are the user's (key combos, gestures); their
+                // values, actions.
+                // Its keys are variables' names, the user's.
+                toml::Value::Table(_) if path.is_empty() && key == "environment" => {
+                    out.insert(format!("config {key}"));
+                }
+                toml::Value::Table(t)
+                    if path.is_empty() && ["bindings", "gestures"].contains(&key.as_str()) =>
+                {
+                    for action in t.values().filter_map(|v| v.as_str()) {
+                        let name = action.split_whitespace().next().unwrap_or(action);
+                        out.insert(format!("action {name}"));
+                    }
+                }
+                toml::Value::Table(t) => walk(&at, t, out),
+                toml::Value::Array(items)
+                    if items.iter().all(|i| i.is_table()) && !items.is_empty() =>
+                {
+                    for item in items.iter().filter_map(|i| i.as_table()) {
+                        walk(&at, item, out);
+                    }
+                }
+                _ => {
+                    out.insert(format!("config {at}"));
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk("", &every_key(), &mut out);
+    let lists: [(&str, &[&str]); 7] = [
+        ("window", WINDOW),
+        ("output", OUTPUT),
+        ("workspace", WORKSPACE),
+        ("layout", LAYOUT),
+        ("switch", SWITCH),
+        ("config", CONFIG),
+        ("colors", COLORS),
+    ];
+    for (kind, fields) in lists {
+        for field in fields {
+            out.insert(format!("ipc {kind} {field}"));
+        }
+    }
+    out
+}
+
+/// The text of CHANGELOG.md's `(breaking)` entries under Unreleased.
+fn breaking_notes() -> String {
+    let changelog =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CHANGELOG.md")).unwrap();
+    let unreleased = changelog
+        .split("\n## ")
+        .find(|section| section.starts_with("Unreleased"))
+        .unwrap_or("");
+    unreleased
+        .split("\n- ")
+        .filter(|entry| entry.contains("(breaking)"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Nothing users rely on goes without a `(breaking)` entry under Unreleased
+/// in CHANGELOG.md naming it (CONTRIBUTING.md, "Compatibility"):
+/// `compat-snapshot.txt` holds what they relied on last, and
+/// `PILA_UPDATE_COMPAT=1 cargo test --test compat` writes it again (for an
+/// addition, or a removal noted).
+#[test]
+fn nothing_relied_on_goes_without_a_breaking_note() {
+    let now = relied_on();
+    let before: BTreeSet<String> = std::fs::read_to_string(SNAPSHOT)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let notes = breaking_notes();
+    let unnoted: Vec<&String> = before
+        .difference(&now)
+        .filter(|entry| {
+            let name = entry.rsplit([' ', '.']).next().unwrap_or(entry);
+            !notes.contains(name)
+        })
+        .collect();
+    assert!(
+        unnoted.is_empty(),
+        "gone with no (breaking) entry under Unreleased in CHANGELOG.md naming them: \
+         {unnoted:?} (CONTRIBUTING.md, \"Compatibility\")"
+    );
+    if now == before {
+        return;
+    }
+    if std::env::var("PILA_UPDATE_COMPAT").is_ok_and(|v| v == "1") {
+        let mut text: String = now.iter().map(|line| format!("{line}\n")).collect();
+        text.insert_str(
+            0,
+            "# What users' configs and scripts rely on (tests/compat.rs).\n",
+        );
+        std::fs::write(SNAPSHOT, text).unwrap();
+        return;
+    }
+    let added: Vec<_> = now.difference(&before).collect();
+    let gone: Vec<_> = before.difference(&now).collect();
+    panic!(
+        "tests/fixtures/compat-snapshot.txt is out of date (added {added:?}, gone {gone:?}): \
+         PILA_UPDATE_COMPAT=1 cargo test --test compat"
+    );
 }

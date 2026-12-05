@@ -19,6 +19,8 @@ contents:
       mode: 0755
   - src: stage/usr/share/pila/check/*
     dst: /usr/share/pila/check/
+  - src: stage/usr/share/pila/noctalia-template.toml
+    dst: /usr/share/pila/noctalia-template.toml
   - src: stage/usr/share/wayland-sessions/*
     dst: /usr/share/wayland-sessions/
   - src: stage/usr/lib/systemd/user/*
@@ -29,11 +31,10 @@ contents:
     dst: /usr/share/man/man1/
   - src: stage/usr/share/doc/pila/*
     dst: /usr/share/doc/pila/
+  - src: stage/usr/share/xdg-desktop-portal/portals/*
+    dst: /usr/share/xdg-desktop-portal/portals/
   - src: stage/etc/xdg/xdg-desktop-portal/*
     dst: /etc/xdg/xdg-desktop-portal/
-    type: config
-  - src: stage/etc/xdg/xdg-desktop-portal-wlr/*
-    dst: /etc/xdg/xdg-desktop-portal-wlr/
     type: config
 
 overrides:
@@ -46,14 +47,17 @@ overrides:
       - libegl1
       - libgbm1
       - libinput10
+      - libpipewire-0.3-0t64
       - libseat1
       - libudev1
       - libxkbcommon0
     # X11 apps: Pila runs without (and with [xwayland] enabled = false).
-    # The rest is how apps work with any compositor: portals and xdg-open.
+    # The rest is how apps work with any compositor: portals (screen sharing
+    # and screenshots through Pila's own backend, over PipeWire) and xdg-open.
     recommends:
       - xwayland
-      - xdg-desktop-portal-wlr
+      - xdg-desktop-portal
+      - pipewire
       - xdg-desktop-portal-gtk
       - xdg-utils
     # The desktop's tools (bar, launcher, notifications, lock, the keys'
@@ -70,11 +74,13 @@ overrides:
       - mesa-libgbm
       - libinput
       - libseat
+      - pipewire-libs
       - systemd-libs
       - libxkbcommon
     recommends:
       - xorg-x11-server-Xwayland
-      - xdg-desktop-portal-wlr
+      - xdg-desktop-portal
+      - pipewire
       - xdg-desktop-portal-gtk
       - xdg-utils
     suggests:

@@ -1,6 +1,6 @@
 //! A configuration of Pila's own for the standard tools its defaults start
-//! (waybar, mako, the launcher fuzzel, swaylock from the swayidle line, and
-//! swaybg, which gets Pila's wallpaper: `wallpaper.rs`),
+//! (waybar, mako, the launcher fuzzel, swaylock from the swayidle line and
+//! the lock key, and swaybg, which gets Pila's wallpaper: `wallpaper.rs`),
 //! so that a session looks like one desktop: the user's `[colors]` (the
 //! templates in `resources/tools/` name them `@key@`, `fill`), the title
 //! bars' sans-serif at their size (`text::FONT_SIZE`), the windows' 8 px
@@ -16,7 +16,7 @@
 //! is left behind: the files go to `$XDG_RUNTIME_DIR/pila-tools` (`prepare`),
 //! and the example's own commands (`config::is_example_command`, as written)
 //! name them on their command line (`with_configs`: `waybar -c ... -s ...`,
-//! `swaylock -C ...` inside the swayidle line, `swaybg -i ... -m fit -c ...`). Only
+//! `swaylock -C ...` inside the swayidle line and the lock key's, `swaybg -i ... -m fit -c ...`). Only
 //! for a tool with no
 //! configuration of the user's (`user_has_config`: any file it reads, a
 //! broken link too; swaybg reads none), checked at each start of it, so one
@@ -122,24 +122,6 @@ pub fn dir_in(runtime: &Path) -> PathBuf {
     runtime.join("pila-tools")
 }
 
-/// Each `[colors]` key, as the templates name it (`@key@`), and its color.
-fn palette(colors: &Colors) -> [(&'static str, [f32; 4]); 11] {
-    let rgb = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
-    [
-        ("bar", colors.bar),
-        ("bar-inactive", colors.bar_inactive),
-        ("bar-urgent", colors.bar_urgent),
-        ("icon", rgb(colors.icon)),
-        ("icon-inactive", rgb(colors.icon_inactive)),
-        ("hover", rgb(colors.hover)),
-        ("hover-icon", rgb(colors.hover_icon)),
-        ("close-hover", rgb(colors.close_hover)),
-        ("close-hover-icon", rgb(colors.close_hover_icon)),
-        ("background", colors.background),
-        ("snap-preview", colors.snap_preview),
-    ]
-}
-
 /// A premultiplied color's `rrggbb`, its alpha left out (the tools draw
 /// these opaque: `snap-preview` is the accent).
 fn rgb_hex(color: [f32; 4]) -> String {
@@ -175,7 +157,7 @@ fn partial_path(path: &Path) -> PathBuf {
 /// `template` with each `@key@` of `[colors]` replaced by its `rrggbb`.
 pub fn fill(template: &str, colors: &Colors) -> String {
     let mut text = template.to_string();
-    for (key, color) in palette(colors) {
+    for (key, color) in colors.named() {
         text = text.replace(&format!("@{key}@"), &rgb_hex(color));
     }
     text
@@ -407,7 +389,7 @@ mod tests {
     #[test]
     fn every_color_is_a_colors_key() {
         let keys: Vec<String> = example_hex().into_iter().map(|(k, _)| k).collect();
-        assert_eq!(keys.len(), palette(&colors("")).len());
+        assert_eq!(keys.len(), colors("").named().len());
         for (path, text) in templates() {
             let used = keys_in(text);
             assert!(

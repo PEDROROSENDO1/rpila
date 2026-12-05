@@ -1,0 +1,38 @@
+# cargo-mutants (CONTRIBUTING.md, "Mutation testing"):
+# `cargo mutants --config .cargo/mutants/lock.toml` changes the code below one
+# way at a time and runs its tests; each change must make one fail. Run weekly
+# by the Mutants job (.github/workflows/fuzz.yml).
+
+# The session lock and the focus types, where it's enforced: nothing but a
+# lock surface gets input while locked (CLAUDE.md: a feature that refuses
+# something). The focus types carry every input to clients, so the tests of
+# each kind of input come too.
+examine_globs = ["src/session_lock.rs", "src/focus.rs"]
+additional_cargo_test_args = [
+    "--test", "lock",
+    "--test", "grabs",
+    "--test", "popups",
+    "--test", "windows",
+    "--test", "cursor",
+    "--test", "config_reload",
+    "--test", "input_method",
+    "--test", "input_protocols",
+    "--test", "surface_protocols",
+    "--test", "toplevel_drag",
+    # A drag onto an X11 window goes through the focus types (`DndOffer`).
+    "--test", "x11",
+]
+# A change that breaks locking hangs a test's waits (10 s each) rather than
+# failing at once: room for them to fail.
+minimum_test_timeout = 300
+
+exclude_re = [
+    # Only logs: in debug builds, as tests run, the refusal's panic right
+    # after it puts the message in the log anyway.
+    "Pila::log_refusal",
+    # Smithay reads it only to drop a keyboard grab whose surface died (a
+    # menu's, rooted at its window); Pila ends that grab itself when the
+    # window goes (popups::a_window_destroyed_under_its_grabbing_popup_ends_the_grab
+    # passes with it always true).
+    "<impl IsAlive for KeyboardFocus>::alive",
+]

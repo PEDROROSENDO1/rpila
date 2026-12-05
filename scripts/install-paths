@@ -37,8 +37,10 @@ install_files=(
     "resources/session/pila.service:$SYSTEMDUSERUNITDIR/pila.service:644"
     "resources/session/pila-shutdown.target:$SYSTEMDUSERUNITDIR/pila-shutdown.target:644"
     "resources/icons/pila.svg:$DATADIR/icons/hicolor/scalable/apps/pila.svg:644"
+    "resources/portals/pila.portal:$DATADIR/xdg-desktop-portal/portals/pila.portal:644"
     "resources/xdg/xdg-desktop-portal/pila-portals.conf:$SYSCONFDIR/xdg/xdg-desktop-portal/pila-portals.conf:644"
-    "resources/xdg/xdg-desktop-portal-wlr/pila:$SYSCONFDIR/xdg/xdg-desktop-portal-wlr/pila:644"
+    # Noctalia's template for [colors] (`include` in resources/noctalia.toml).
+    "resources/noctalia-template.toml:$DATADIR/pila/noctalia-template.toml:644"
 )
 
 # What an older install put there and Pila no longer has: scripts/install and
@@ -50,16 +52,22 @@ removed_files=(
     "$BINDIR/pila-shot"
     "$BINDIR/pila-switcher"
     "$BINDIR/pila-wallpaper"
+    # xdg-desktop-portal-wlr's settings: Pila serves screen sharing and
+    # screenshots itself.
+    "$SYSCONFDIR/xdg/xdg-desktop-portal-wlr/pila"
 )
 
 # Directories that may be left empty by an uninstall.
 install_dirs=(
     "$CHECKDIR"
     "$(dirname "$CHECKDIR")"
+    "$DATADIR/pila"
     "$DATADIR/wayland-sessions"
     "$SYSTEMDUSERUNITDIR"
     "$SYSCONFDIR/xdg/xdg-desktop-portal"
     "$SYSCONFDIR/xdg/xdg-desktop-portal-wlr"
+    "$DATADIR/xdg-desktop-portal/portals"
+    "$DATADIR/xdg-desktop-portal"
 )
 
 # Runs a command with sudo only if $1's directory (or its nearest existing

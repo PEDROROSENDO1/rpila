@@ -66,10 +66,22 @@ pub struct FrameState {
 /// A frame's user data; `None` for one that failed at creation.
 pub type FrameData = Mutex<Option<FrameState>>;
 
+/// What a frame copies, as a capture target: its region of its output
+/// (the whole output is one too: `capture_indicator.rs` tells).
+pub(crate) fn frame_target(frame: &ZwlrScreencopyFrameV1) -> Option<capture::Target> {
+    let data = frame.data::<FrameData>()?.locked();
+    let state = data.as_ref()?;
+    Some(capture::Target::Region(state.output.clone(), state.region))
+}
+
 /// What distinguishes the damage trackers of `copy_with_damage`: the
 /// manager (each client sees changes since *its* last copy), the output and
 /// the region (as x, y, w, h: `Rectangle` isn't hashable).
 pub type TrackerKey = (ObjectId, String, (i32, i32, i32, i32), u64);
+
+/// What a frame's presentation time is kept by, the next frame waiting for a
+/// later refresh: the manager, the output and the region (x, y, w, h).
+pub type PresentedKey = (ObjectId, String, (i32, i32, i32, i32));
 
 /// Create the global. Called once from `Pila::new`.
 pub fn init_global(dh: &DisplayHandle) {
@@ -84,8 +96,7 @@ fn physical_size(
     logical: Size<i32, Logical>,
 ) -> Option<Size<i32, Physical>> {
     if region == Rectangle::from_size(logical) {
-        let mode = output.current_mode()?;
-        return Some(output.current_transform().transform_size(mode.size));
+        return capture::output_pixels(output);
     }
     Some(
         region
@@ -163,7 +174,7 @@ impl Pila {
         let (w, h) = (size.w as u32, size.h as u32);
         frame.buffer(SHM_FORMAT, w, h, w * 4);
         if frame.version() >= 3 {
-            if self.capture.dmabuf.as_ref().is_some_and(|d| d.offers()) {
+            if self.capture.dmabuf.is_some() {
                 frame.linux_dmabuf(capture::DMABUF_FORMATS[1] as u32, w, h);
             }
             frame.buffer_done();
@@ -171,8 +182,8 @@ impl Pila {
     }
 
     /// Copy every frame whose client asked for it: all of them, or (with
-    /// damage) the ones whose region changed since that client's last copy.
-    /// Called after each rendered frame and when a plain copy is requested.
+    /// damage) the ones whose region changed since that client's last copy,
+    /// one per refresh. Called from `after_frames`.
     /// `input`: the scene of this pass, built by the first copy that needs it
     /// (shared with the captures, `after_frames`).
     pub fn process_screencopies(&mut self, input: &mut Option<crate::render::FrameInput>) {
@@ -191,7 +202,8 @@ impl Pila {
         }
     }
 
-    /// Copy one frame; `false` if it's still waiting for a change.
+    /// Copy one frame; `false` if it's still waiting for its output's next
+    /// refresh or for a change.
     fn process_screencopy(
         &mut self,
         frame: &ZwlrScreencopyFrameV1,
@@ -230,10 +242,28 @@ impl Pila {
             frame.failed();
             return true;
         }
+        // A frame per refresh: another output drawing or another capture
+        // (`capture_due`: a portal share starting, an ext frame) would copy
+        // a second frame presented at the same time as the last, which stops
+        // recorders (#17). It waits for its output's next frame, before its
+        // damage is taken.
+        let presented_key = (
+            manager.id(),
+            output.name(),
+            (region.loc.x, region.loc.y, region.size.w, region.size.h),
+        );
+        let last = self
+            .capture
+            .screencopy_presented
+            .get(&presented_key)
+            .copied();
+        let Some(shown) = self.next_presentation(Some(&output), last) else {
+            return false;
+        };
 
         // Everything taken from `self` before borrowing the renderer.
         self.capture.building = Some(Instant::now());
-        let input = &*input.get_or_insert_with(|| self.frame_input());
+        let input = &*input.get_or_insert_with(|| self.capture_input());
         let origin = geo.loc + region.loc;
         let scale = output_scale(&output);
         let clear = render::clear_color(&input.scene);
@@ -281,11 +311,10 @@ impl Pila {
                 .screencopy_trackers
                 .entry(key.clone())
                 .or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
-            match tracker.damage_output(1, &elements) {
-                Ok((Some(rects), _)) if !rects.is_empty() => damage = rects.clone(),
-                Ok(_) => return false,
-                Err(err) => {
-                    warn!(?err, "screencopy: damage tracking failed");
+            match capture::damage_of(tracker, &elements, "screencopy") {
+                capture::Damage::Rects(rects) => damage = rects,
+                capture::Damage::Unchanged => return false,
+                capture::Damage::Unknown => {
                     frame.failed();
                     return true;
                 }
@@ -307,8 +336,10 @@ impl Pila {
                 return true;
             }
         };
-        let shown = self.presented_at(Some(&output));
-        let (hi, lo, nanos) = capture::split_timestamp(shown.into());
+        self.capture
+            .screencopy_presented
+            .insert(presented_key, shown);
+        let (hi, lo, nanos) = capture::split_timestamp(shown);
         let frame = frame.clone();
         let wanted = frame.clone();
         self.when_copied(
@@ -337,6 +368,30 @@ impl Pila {
         true
     }
 
+    /// Queue a screencopy frame whose permission was granted (`permissions.rs`).
+    pub(crate) fn enqueue_screencopy(&mut self, resource: &ZwlrScreencopyFrameV1) {
+        if !resource.is_alive() {
+            return;
+        }
+        let output = resource.data::<FrameData>().and_then(|data| {
+            data.locked()
+                .as_ref()?
+                .output
+                .upgrade()
+                .filter(|output| self.space.output_geometry(output).is_some())
+        });
+        let Some(output) = output else {
+            resource.failed();
+            return;
+        };
+        self.capture.screencopies.push(resource.clone());
+        self.capture_indicator_changed();
+        // Copied after the next frame (`after_frames`): at most once per
+        // refresh however fast a client asks, as with damage. Its output's
+        // frame, which may well have nothing new (`redraw::Content::Maybe`).
+        self.request_redraw_as(&output, crate::redraw::Content::Maybe);
+    }
+
     /// Fail the pending frames of an output that went away.
     pub fn fail_screencopies_of(&mut self, output: &Output) {
         self.capture.screencopies.retain(|frame| {
@@ -353,6 +408,9 @@ impl Pila {
         self.capture
             .screencopy_trackers
             .retain(|(_, name, ..), _| name != output.name().as_str());
+        self.capture
+            .screencopy_presented
+            .retain(|(_, name, _), _| name != output.name().as_str());
     }
 }
 
@@ -368,7 +426,7 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for Pila {
         data_init.init(resource, ());
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for Pila {
@@ -425,13 +483,17 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Pila {
             .capture
             .screencopy_trackers
             .retain(|(m, ..), _| *m != resource.id());
+        state
+            .capture
+            .screencopy_presented
+            .retain(|(m, ..), _| *m != resource.id());
     }
 }
 
 impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Pila {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         resource: &ZwlrScreencopyFrameV1,
         request: frame::Request,
         data: &FrameData,
@@ -443,43 +505,45 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Pila {
             frame::Request::CopyWithDamage { buffer } => (buffer, true),
             _ => return,
         };
-        let mut frame_state = data.locked();
-        let Some(frame_state) = frame_state.as_mut() else {
-            // Failed at creation; nothing to copy into.
-            return;
+        let output = {
+            let mut frame_state = data.locked();
+            let Some(frame_state) = frame_state.as_mut() else {
+                // Failed at creation; nothing to copy into.
+                return;
+            };
+            if frame_state.buffer.is_some() {
+                resource.post_error(frame::Error::AlreadyUsed, "copy sent twice");
+                return;
+            }
+            if !buffer_matches(&buffer, frame_state.size) {
+                resource.post_error(
+                    frame::Error::InvalidBuffer,
+                    "the buffer doesn't match the advertised size or formats",
+                );
+                return;
+            }
+            frame_state.buffer = Some(buffer);
+            frame_state.with_damage = with_damage;
+            // An output unplugged since the frame was set up has no frame of its
+            // own to come: fail now (`fail_screencopies_of` only fails the copies
+            // already waiting when it goes).
+            frame_state
+                .output
+                .upgrade()
+                .filter(|output| state.space.output_geometry(output).is_some())
         };
-        if frame_state.buffer.is_some() {
-            resource.post_error(frame::Error::AlreadyUsed, "copy sent twice");
-            return;
-        }
-        if !buffer_matches(&buffer, frame_state.size) {
-            resource.post_error(
-                frame::Error::InvalidBuffer,
-                "the buffer doesn't match the advertised size or formats",
-            );
-            return;
-        }
-        frame_state.buffer = Some(buffer);
-        frame_state.with_damage = with_damage;
-        // An output unplugged since the frame was set up has no frame of its
-        // own to come: fail now (`fail_screencopies_of` only fails the copies
-        // already waiting when it goes).
-        let output = frame_state
-            .output
-            .upgrade()
-            .filter(|output| state.space.output_geometry(output).is_some());
-        let Some(output) = output else {
+        if output.is_none() {
             resource.failed();
             return;
-        };
-        state.capture.screencopies.push(resource.clone());
-        // Copied after the next frame (`after_frames`): at most once per
-        // refresh however fast a client asks, as with damage. Its output's
-        // frame, which may well have nothing new (`redraw::Content::Maybe`).
-        state.request_redraw_as(&output, crate::redraw::Content::Maybe);
+        }
+        state.authorize_capture(
+            client,
+            crate::permissions::PendingCapture::Screencopy(resource.clone()),
+        );
     }
 
     fn destroyed(state: &mut Self, _: ClientId, resource: &ZwlrScreencopyFrameV1, _: &FrameData) {
         state.capture.screencopies.retain(|f| f != resource);
+        state.cancel_pending_screencopy(resource);
     }
 }

@@ -1,19 +1,22 @@
 // Based on Smithay's smallvil example (MIT).
 use crate::{
-    snap::{edge_target, SnapTarget},
+    decoration,
+    fill::set_restore_geometry,
+    snap::{edge_target, Side, SnapTarget},
     Pila,
 };
 use smithay::{
     backend::input::ButtonState,
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorImageStatus, GestureHoldBeginEvent, GestureHoldEndEvent,
-        GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+        AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, GestureHoldBeginEvent,
+        GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
         GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
         GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
         RelativeMotionEvent,
     },
-    utils::{IsAlive, Logical, Point},
+    output::Output,
+    utils::{IsAlive, Logical, Point, Rectangle},
 };
 
 pub struct MoveSurfaceGrab {
@@ -30,26 +33,143 @@ pub struct MoveSurfaceGrab {
     /// starts following the pointer) only once the pointer has moved
     /// `RESTORE_DISTANCE` from where the grab started.
     pub restore_on_drag: bool,
+    /// A move the client asked for on a press (Qt's title bars do): its
+    /// window keeps the pointer, and gets the motion and the release, until
+    /// the pointer has moved `CLIENT_MOVE_DISTANCE`; released before, it's
+    /// a click (a double click on the title bar works).
+    pub keeps_pointer: bool,
+    /// How the window was when the move started, for Escape to put it back.
+    pub origin: MoveOrigin,
+    /// Escape put the window back: the rest of the drag moves nothing.
+    pub cancelled: bool,
+}
+
+/// Where a moved window was, and whether it filled its output or was
+/// snapped, when the move started (`MoveSurfaceGrab::origin`).
+pub struct MoveOrigin {
+    pub location: Point<i32, Logical>,
+    pub fill: (bool, bool),
+    /// The output it filled, which it fills again: the drag may have taken
+    /// it to another.
+    pub output: Option<Output>,
+    /// The size and place a maximize goes back to.
+    pub restore: Option<Rectangle<i32, Logical>>,
+    /// The side it was snapped to, and the size and place it had before.
+    pub snapped: Option<(Side, Rectangle<i32, Logical>)>,
+}
+
+impl MoveSurfaceGrab {
+    /// Escape: the window where and as it was when the move started, and
+    /// no snap preview. A filled or snapped window the drag restored fills
+    /// or snaps again, keeping what it goes back to.
+    fn put_back(&mut self, data: &mut Pila) {
+        self.cancelled = true;
+        self.snap = None;
+        if data.snap_preview.take().is_some() {
+            data.queue_redraw();
+        }
+        // Still waiting for the pointer to move far enough: nothing changed.
+        if self.restore_on_drag {
+            return;
+        }
+        let window = &self.window;
+        let (maximized, fullscreen) = self.origin.fill;
+        if maximized || fullscreen {
+            // Its output, unless that's gone meanwhile: then the one it's on.
+            let output = (self.origin.output.as_ref())
+                .filter(|output| data.space.outputs().any(|o| o == *output))
+                .cloned();
+            data.set_fill_state_on(window, maximized, fullscreen, output.as_ref());
+            if let Some(restore) = self.origin.restore {
+                set_restore_geometry(window, restore);
+            }
+        } else if let Some((side, before)) = self.origin.snapped {
+            // Where it was before, as snapping remembers where it is.
+            data.map_window(window.clone(), before.loc, true);
+            data.snap_window(window, side);
+        } else {
+            data.map_window(window.clone(), self.origin.location, true);
+            data.keep_transients_above(window);
+            data.x11_window_moved(window);
+        }
+    }
+}
+
+impl Pila {
+    /// `location` for `window` moved with the pointer at `pointer`, its
+    /// title bar kept where the pointer can grab it again: not above the
+    /// usable area of the output the pointer is on (under a top bar's
+    /// exclusive zone, or past the output's top).
+    pub(crate) fn reachable_location(
+        &self,
+        window: &Window,
+        pointer: Point<f64, Logical>,
+        location: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let output = self.space.output_under(pointer).next().cloned();
+        self.reachable_on(window, output.as_ref(), location)
+    }
+
+    /// `location` for `window`, its title bar (or top) kept below the top
+    /// of `output`'s usable area (`reachable_location`, and a move from the
+    /// keyboard: `Pila::move_window_by`).
+    pub(crate) fn reachable_on(
+        &self,
+        window: &Window,
+        output: Option<&Output>,
+        mut location: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let usable_top = output
+            .and_then(|output| self.output_area(output, true))
+            .map(|area| area.loc.y);
+        if let Some(top) = usable_top {
+            // The bar it's laid out with (none if a rule hides it).
+            let bar = decoration::layout_offset(window, false);
+            location.y = location.y.max(top + bar);
+        }
+        location
+    }
 }
 
 /// How far the pointer moves before a drag restores a filled or snapped
 /// window, in logical pixels: less is a click.
 const RESTORE_DISTANCE: f64 = 8.0;
 
+/// How far the pointer moves before a move a client asked for on its press
+/// takes the pointer from it (`MoveSurfaceGrab::keeps_pointer`).
+const CLIENT_MOVE_DISTANCE: f64 = 1.0;
+
 impl PointerGrab<Pila> for MoveSurfaceGrab {
     fn motion(
         &mut self,
         data: &mut Pila,
         handle: &mut PointerInnerHandle<'_, Pila>,
-        _focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
+        focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
+        if self.keeps_pointer {
+            let delta = event.location - self.start_data.location;
+            if delta.x.hypot(delta.y) < CLIENT_MOVE_DISTANCE {
+                handle.motion(data, focus, event);
+                return;
+            }
+        }
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
+        if std::mem::take(&mut self.keeps_pointer) {
+            // A drag: the move took the pointer, and shows its cursor.
+            data.set_cursor(CursorImageStatus::Named(CursorIcon::Grabbing));
+        }
         // Minimized, moved to another workspace or closed meanwhile: the
         // move is over (and must not map the window again).
         if !self.window.alive() || data.space.element_location(&self.window).is_none() {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            return;
+        }
+        if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
+            self.put_back(data);
+        }
+        if self.cancelled {
             return;
         }
         self.moved = true;
@@ -71,15 +191,21 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         }
 
         let delta = event.location - self.start_data.location;
-        let new_location = self.initial_window_location.to_f64() + delta;
-        data.map_window(self.window.clone(), new_location.to_i32_round(), true);
+        let new_location = data.reachable_location(
+            &self.window,
+            event.location,
+            (self.initial_window_location.to_f64() + delta).to_i32_round(),
+        );
+        data.map_window(self.window.clone(), new_location, true);
         data.keep_transients_above(&self.window);
         data.x11_window_moved(&self.window);
 
-        // At an output edge: preview where the window would snap.
+        // At an output edge: preview where the window would snap (not one
+        // that can't change size).
         let target = data
             .output_geometry_at(event.location)
-            .and_then(|output| edge_target(output, event.location));
+            .and_then(|output| edge_target(output, event.location))
+            .filter(|_| crate::fill::resizable(&self.window));
         if target != self.snap {
             tracing::debug!(?target, location = ?event.location, "move grab: snap target changed");
             self.snap = target;

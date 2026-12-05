@@ -17,6 +17,13 @@
 //! - Modifiers set with `modifiers` apply to the shared state and aren't undone
 //!   when the device goes: the masks are absolute, so which bits were the
 //!   device's can't be told apart from other keyboards' (niri's reasoning).
+//!   But the held ones from the input method's keyboard: it echoes those of
+//!   the physical keys it got, maybe after their release, and they go with
+//!   the keys it hands back then (a quick Ctrl+a is still Ctrl+a). Those no
+//!   physical key holds last until the next physical key, which lets them go
+//!   (an echo late would otherwise hold down a modifier let go: Mod+Tab not
+//!   ending, a stuck Ctrl); a key the input method hands back after that
+//!   brings them back (`EchoedModifiers`), as if each keyboard had its own.
 
 use crate::sync::Locked;
 use std::any::Any;
@@ -52,6 +59,17 @@ struct SavedKeyboardState {
     num_lock: bool,
 }
 
+/// The held modifiers the input method's keyboard set last
+/// (`InputState::echoed_modifiers`).
+#[derive(Default, Clone, Copy)]
+pub struct EchoedModifiers {
+    /// As it sent them.
+    depressed: u32,
+    /// Those of them no physical key held then: what the next physical key
+    /// lets go.
+    beyond_held: u32,
+}
+
 /// The virtual keyboard a key event came from, if it did.
 pub fn virtual_device<D: Any>(device: &D) -> Option<&VirtualKeyboardDevice> {
     (device as &dyn Any).downcast_ref::<VirtualKeyboardDevice>()
@@ -64,6 +82,9 @@ impl VirtualKeyboardHandler for Pila {
                 let device = event.device();
                 self.activate_virtual_keymap(&device);
                 if self.is_input_method_keyboard(&device) {
+                    // Its held modifiers go with its keys.
+                    let depressed = self.input.echoed_modifiers.depressed;
+                    self.hold_echoed_modifiers(depressed, None);
                     self.forward_input_method_key(&event);
                 } else {
                     self.process_input_event(InputEvent::<VirtualKeyboardBackend>::Keyboard {
@@ -80,7 +101,11 @@ impl VirtualKeyboardHandler for Pila {
             }) => {
                 // The masks are relative to the device's keymap.
                 self.activate_virtual_keymap(&device);
-                if let Some(keyboard) = self.seat.get_keyboard() {
+                if self.is_input_method_keyboard(&device) {
+                    self.input.echoed_modifiers.depressed = mods_depressed;
+                    let others = (mods_latched, mods_locked, group);
+                    self.hold_echoed_modifiers(mods_depressed, Some(others));
+                } else if let Some(keyboard) = self.seat.get_keyboard() {
                     keyboard.with_xkb_state(self, |mut context| {
                         context.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group)
                     });
@@ -130,6 +155,49 @@ impl Pila {
             event.time(),
             true,
         );
+    }
+
+    /// Hold down the modifiers the input method's keyboard says are, along
+    /// with the physical keyboard's, with its latched and locked ones and
+    /// layout if it sent them (`others`), and keep which of them no physical
+    /// key holds. Nothing to tell clients when nothing changes.
+    fn hold_echoed_modifiers(&mut self, depressed: u32, others: Option<(u32, u32, u32)>) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let now = keyboard.modifier_state().serialized;
+        let held = now.depressed & !self.input.echoed_modifiers.beyond_held;
+        self.input.echoed_modifiers.beyond_held = depressed & !held;
+        let (latched, locked, group) =
+            others.unwrap_or((now.latched, now.locked, now.layout_effective));
+        if others.is_none() && held | depressed == now.depressed {
+            return;
+        }
+        keyboard.with_xkb_state(self, |mut context| {
+            context.set_modifier_mask(held | depressed, latched, locked, group)
+        });
+    }
+
+    /// Before a physical key: let go the held modifiers only the input
+    /// method's keyboard set, maybe echoed after their key was released
+    /// (`EchoedModifiers`).
+    pub fn release_echoed_modifiers(&mut self) {
+        let beyond_held = std::mem::take(&mut self.input.echoed_modifiers.beyond_held);
+        if beyond_held == 0 {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let now = keyboard.modifier_state().serialized;
+        keyboard.with_xkb_state(self, |mut context| {
+            context.set_modifier_mask(
+                now.depressed & !beyond_held,
+                now.latched,
+                now.locked,
+                now.layout_effective,
+            )
+        });
     }
 
     /// Give the seat `device`'s keymap, unless it has it already.
@@ -200,6 +268,10 @@ impl Pila {
 
     fn keyboard_state(&mut self) -> SavedKeyboardState {
         // `Pila::new` gives the seat its keyboard, and it's never removed.
+        #[expect(
+            clippy::expect_used,
+            reason = "the seat gets its keyboard at startup and keeps it"
+        )]
         let keyboard = self.seat.get_keyboard().expect("a keyboard");
         let mods = keyboard.modifier_state();
         let (layout, names) = keyboard.with_xkb_state(self, |context| {

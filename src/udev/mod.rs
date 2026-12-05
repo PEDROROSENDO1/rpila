@@ -41,7 +41,7 @@ use smithay::{
             ImportDma, ImportMemWl,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
-        udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
+        udev::{UdevBackend, UdevEvent},
     },
     desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
     input::{keyboard::LedState, pointer::CursorImageStatus},
@@ -77,6 +77,7 @@ mod gamma;
 mod gpus;
 mod input;
 mod outputs;
+mod primary;
 mod recovery;
 mod render_late;
 mod secondary;
@@ -87,7 +88,7 @@ pub use secondary::apply_other_gpus;
 
 use crate::{
     backend::Backend,
-    config::{AccelProfile, ClickMethod, InputConfig, OutputConfig, PointerConfig},
+    config::{AccelProfile, ClickMethod, InputConfig, OutputConfig, PointerConfig, ScrollMethod},
     frame,
     output_management::{HeadInfo, ModeInfo},
     render::{self, PilaRenderElement},
@@ -186,6 +187,40 @@ pub(super) enum OutputRenderer<'a> {
 /// The renderer to set outputs of the GPU `render_node` up with (its own;
 /// they're drawn with `draw_renderer`). `None` (logged once) if it can't be
 /// lent.
+/// Give the device's outputs back the modifiers (compression) a fallback
+/// took away when a mode didn't fit the link's bandwidth, now that an output
+/// went off, away or out of use and freed some. Only after such a fallback
+/// does it commit anything: an empty frame on each output, drawn over at
+/// its next frame.
+pub(super) fn restore_modifiers(
+    gpus: &mut GpuManager<GpuApi>,
+    primary: &DrmNode,
+    render_node: &DrmNode,
+    drm: &mut PilaDrmOutputManager,
+    after: &str,
+) {
+    let restored = match setup_renderer(gpus, primary, render_node) {
+        Some(OutputRenderer::Primary(mut renderer)) => drm
+            .lock()
+            .try_to_restore_modifiers(
+                renderer.as_mut(),
+                &DrmOutputRenderElements::<_, PilaRenderElement>::default(),
+            )
+            .map_err(|err| format!("{err:?}")),
+        Some(OutputRenderer::Secondary(mut renderer)) => drm
+            .lock()
+            .try_to_restore_modifiers(
+                &mut renderer,
+                &DrmOutputRenderElements::<_, secondary::PrimaryGpuElement>::default(),
+            )
+            .map_err(|err| format!("{err:?}")),
+        None => Ok(()),
+    };
+    if let Err(err) = restored {
+        debug!(?err, after, "couldn't restore modifiers");
+    }
+}
+
 fn setup_renderer<'a>(
     gpus: &'a mut GpuManager<GpuApi>,
     primary: &DrmNode,
@@ -237,7 +272,7 @@ pub struct UdevData {
     pointers: Vec<libinput::Device>,
     /// A render pass is already queued for this loop iteration.
     redraw_scheduled: bool,
-    /// When redraws are asked for (`OutputSurface::request`).
+    /// When redraws are asked for (`CrtcState::request`).
     clock: smithay::utils::Clock<smithay::utils::Monotonic>,
     loop_handle: LoopHandle<'static, Pila>,
     /// Last: see the struct docs.
@@ -254,20 +289,15 @@ struct OutputSurface {
     mode: DrmMode,
     /// Its `wl_output` global: `None` while disabled (`enabled`).
     global: Option<GlobalId>,
-    /// A frame was queued and its vblank hasn't arrived yet.
-    frame_pending: bool,
-    /// The sequence number of the vblank that showed the last frame.
-    last_vblank: Option<u64>,
     /// When the last frame was shown (the kernel's timestamp, on the
     /// presentation clock, if it gives one).
     last_vblank_time: Option<Duration>,
-    /// Pila wanted a new frame at every vblank after `last_vblank` (an
-    /// animation was running; `frame_stats.rs`).
-    back_to_back: bool,
-    /// Something changed since the last frame.
-    redraw_needed: bool,
-    /// Progress of the frame that confirms a session lock.
-    lock_frame: LockFrame,
+    /// A redraw asked for since the last frame, and the most what was asked
+    /// brings (`redraw::Content`): a change of Pila's own waits only past
+    /// `SURE_STREAK` redraws in a row that found nothing new, a client's new
+    /// picture doesn't unless the last two redraws found nothing new
+    /// (`idle_streak`), what may bring nothing does (`draw::idle_wait`).
+    redraw: Option<crate::redraw::Content>,
     /// The connector's modes, for `[[output]]` mode changes on reload.
     modes: Vec<DrmMode>,
     /// The gamma ramps a client set (`gamma_control.rs`), re-applied
@@ -276,26 +306,15 @@ struct OutputSurface {
     /// The CRTC's `GAMMA_LUT`, through which a client's ramps go out without
     /// blocking (`gamma.rs`); `None` on a legacy device or driver.
     gamma_lut: Option<property::Handle>,
+    /// Powered on while the session was on another VT: it comes on when the
+    /// session is back (`set_output_power`).
+    power_on_when_active: bool,
     /// Ramps set but not sent yet: they go out once no frame is on its way
     /// (`commit_pending_gamma`).
     gamma_pending: Option<Vec<u16>>,
-    /// The commit on its way (`frame_pending`) is a gamma change, not a frame.
-    gamma_in_flight: bool,
-    /// Frames that failed at the DRM level (`recovery.rs`): drawing waits
-    /// for a retry instead of failing again on every event.
-    recovery: Recovery,
     /// Adaptive sync as `[[output]]` asks for it, set again whenever the
     /// CRTC is set up again (`outputs::apply_vrr`).
     adaptive_sync: bool,
-    /// Whether the last frame shown was reported to clients with a variable
-    /// refresh, logged when it changes (`scripts/check --vrr` reads it);
-    /// forgotten while the CRTC is off.
-    presented_variable: bool,
-    /// The next frame is the first since the CRTC was set up (connected,
-    /// enabled, powered on, a new mode, the session back): it allocates the
-    /// swapchain and commits the modeset, a cost of setting the output up
-    /// that's logged on its own, not counted in the frame budget.
-    first_frame: bool,
     /// The frame last queued was a client's buffer as it is, on the primary
     /// plane (`draw::frame_flags`); logged when it changes.
     direct: bool,
@@ -315,6 +334,57 @@ struct OutputSurface {
     /// dmabufs: the formats its primary plane takes first (`scanout_feedback`).
     /// Only for an output on the primary GPU, with a CRTC.
     scanout_feedback: Option<DmabufFeedback>,
+    /// That timer is set.
+    idle_timer: bool,
+    /// What its recent frames took to be ready, for rendering late
+    /// (`render_late.rs`).
+    render_timing: render_late::RenderTiming,
+    /// The transform its `panel orientation` asks for, unless
+    /// `[[output]] transform` says otherwise (`outputs::panel_orientation`).
+    panel_transform: Transform,
+    /// What lasts as long as the CRTC's current setup (`CrtcState`).
+    crtc_state: CrtcState,
+}
+
+/// An output's state that lasts as long as its CRTC's current setup: the
+/// frame in flight, the vblanks seen, the waits and holds on its frames, its
+/// DRM failures. All of it starts over together whenever the CRTC is cleared
+/// or set up again (powered off or on, disabled, enabled, the session back
+/// from another VT): `CrtcState::default`, never field by field.
+struct CrtcState {
+    /// A frame was queued and its vblank hasn't arrived yet.
+    frame_pending: bool,
+    /// When the commit in flight (`frame_pending`) was made: one whose
+    /// vblank never comes (a driver that lost it) freezes the output, said
+    /// once in the log (`draw::flip_overdue`).
+    pending_since: Option<std::time::Instant>,
+    /// The same, by the monotonic clock the kernel stamps vblanks with: a
+    /// page flip event stamped before it is an older commit's
+    /// (`draw::flip_predates_commit`).
+    committed_at: Option<Duration>,
+    /// That was said for the commit in flight.
+    overdue_logged: bool,
+    /// The sequence number of the vblank that showed the last frame.
+    last_vblank: Option<u64>,
+    /// Pila wanted a new frame at every vblank after `last_vblank` (an
+    /// animation was running; `frame_stats.rs`).
+    back_to_back: bool,
+    /// Progress of the frame that confirms a session lock.
+    lock_frame: LockFrame,
+    /// The commit on its way (`frame_pending`) is a gamma change, not a frame.
+    gamma_in_flight: bool,
+    /// Frames that failed at the DRM level (`recovery.rs`): drawing waits
+    /// for a retry instead of failing again on every event.
+    recovery: Recovery,
+    /// Whether the last frame shown was reported to clients with a variable
+    /// refresh, logged when it changes (`scripts/check --vrr` reads it);
+    /// forgotten while the CRTC is off.
+    presented_variable: bool,
+    /// The next frame is the first since the CRTC was set up (connected,
+    /// enabled, powered on, a new mode, the session back): it allocates the
+    /// swapchain and commits the modeset, a cost of setting the output up
+    /// that's logged on its own, not counted in the frame budget.
+    first_frame: bool,
     /// After a redraw that had nothing new to show, the next that may bring
     /// nothing either waits until then (`draw::idle_until`, `draw::idle_wait`):
     /// a client committing no new picture (no buffer, or one without damage)
@@ -322,25 +392,14 @@ struct OutputSurface {
     /// pointer moving with no cursor drawn, redraw at most once per refresh.
     /// A timer then draws what's due.
     idle_until: Option<Duration>,
-    /// That timer is set.
-    idle_timer: bool,
     /// Redraws in a row that found nothing new, since the last frame queued:
     /// past one a client's new picture waits too, past `SURE_STREAK` even a
     /// change of Pila's own (`draw::idle_wait`).
     idle_streak: u32,
-    /// The most the redraws asked for since the last one bring
-    /// (`redraw::Content`): a change of Pila's own waits only past
-    /// `SURE_STREAK` redraws in a row that found nothing new, a client's
-    /// new picture doesn't unless the last two redraws found nothing new
-    /// (`idle_streak`), what may bring nothing does (`draw::idle_wait`).
-    redraw_content: crate::redraw::Content,
     /// The first such request since the last redraw, then the one of the
     /// frame in flight: how late it shows is measured (`frame_stats.rs`).
     request: Option<Request>,
     queued_request: Option<Request>,
-    /// What its recent frames took to be ready, for rendering late
-    /// (`render_late.rs`).
-    render_timing: render_late::RenderTiming,
     /// Held to be drawn then, its margin before the next vblank
     /// (`render_late.rs`); a timer draws it. Cleared when drawn.
     render_at: Option<render_late::Hold>,
@@ -350,9 +409,45 @@ struct OutputSurface {
     /// The last frame shown was torn (`tearing.rs`): not held, a game that
     /// tears wants its frames at once.
     torn: bool,
+    /// The client's buffer of a direct scanout frame whose commit failed:
+    /// frames are composited until its element shows another
+    /// (`draw::scanout_still_failed`), drawn at once rather than after a
+    /// wait (`recovery.rs`), since Smithay tries the same buffer again
+    /// unless the kernel said EINVAL.
+    failed_scanout: Option<draw::FailedScanout>,
+    /// Direct scanout frames whose commit failed, logged at the 1st, 2nd,
+    /// 4th… so a game whose every buffer fails doesn't flood the log.
+    scanout_failures: u32,
 }
 
-/// A redraw asked for with something new to show (`OutputSurface::request`).
+impl Default for CrtcState {
+    fn default() -> Self {
+        Self {
+            frame_pending: false,
+            pending_since: None,
+            committed_at: None,
+            overdue_logged: false,
+            last_vblank: None,
+            back_to_back: false,
+            lock_frame: LockFrame::None,
+            gamma_in_flight: false,
+            recovery: Recovery::default(),
+            presented_variable: false,
+            first_frame: true,
+            idle_until: None,
+            idle_streak: 0,
+            request: None,
+            queued_request: None,
+            render_at: None,
+            queued_held: false,
+            torn: false,
+            failed_scanout: None,
+            scanout_failures: 0,
+        }
+    }
+}
+
+/// A redraw asked for with something new to show (`CrtcState::request`).
 #[derive(Clone, Copy, Debug)]
 struct Request {
     /// When (monotonic).
@@ -361,9 +456,9 @@ struct Request {
     in_flight: bool,
     /// The last vblank that showed a frame then, the grid of the next ones.
     vblank: Duration,
-    /// Held back by the wait after a redraw with nothing new
-    /// (`draw::idle_wait`), and when it was drawn (for the log of a frame
-    /// shown late).
+    /// Held back, by the wait after a redraw with nothing new
+    /// (`draw::idle_wait`) or to be drawn late (`draw::hold_late`), and when
+    /// it was drawn (for the log of a frame shown late).
     held: bool,
     drawn: Option<Duration>,
     /// With a frame in flight when asked for: the vblank that showed that
@@ -372,6 +467,28 @@ struct Request {
 }
 
 impl OutputSurface {
+    /// The CRTC was set up (connected, enabled, powered on): everything
+    /// about its frames starts over, and it draws its first.
+    fn crtc_set_up(&mut self, drm_output: PilaDrmOutput) {
+        self.drm_output = Some(drm_output);
+        self.crtc_state = CrtcState::default();
+        self.needs_redraw();
+    }
+
+    /// A redraw is due, of whatever it brings (a redraw asked already keeps
+    /// what it brings).
+    fn needs_redraw(&mut self) {
+        self.redraw.get_or_insert(crate::redraw::Content::Maybe);
+    }
+
+    /// The CRTC was cleared (powered off, disabled): no frame is on its way,
+    /// and the vblanks of the dark gap aren't missed refreshes.
+    fn crtc_cleared(&mut self) {
+        self.drm_output = None;
+        self.crtc_state = CrtcState::default();
+        self.power_on_when_active = false;
+    }
+
     /// Not disabled (`[[output]]` or a display tool): a disabled one has no
     /// surface, no global and isn't mapped, but is still listed as a head.
     fn enabled(&self) -> bool {
@@ -380,15 +497,14 @@ impl OutputSurface {
 
     /// Something changed on this output at `now`; `content`: surely shows.
     fn ask_redraw(&mut self, content: crate::redraw::Content, now: Duration) {
-        self.redraw_needed = true;
+        self.redraw = self.redraw.max(Some(content));
         if content == crate::redraw::Content::Maybe {
             return;
         }
-        self.redraw_content = self.redraw_content.max(content);
-        if self.request.is_none() {
-            self.request = self.last_vblank_time.map(|vblank| Request {
+        if self.crtc_state.request.is_none() {
+            self.crtc_state.request = self.last_vblank_time.map(|vblank| Request {
                 at: now,
-                in_flight: self.frame_pending,
+                in_flight: self.crtc_state.frame_pending,
                 vblank,
                 held: false,
                 drawn: None,
@@ -459,8 +575,8 @@ impl UdevData {
             if let Some(Backend::Udev(data)) = &mut state.backend {
                 data.take_master();
                 if let Some(surface) = data.outputs.get_mut(&id) {
-                    surface.recovery.retry();
-                    surface.redraw_needed = true;
+                    surface.crtc_state.recovery.retry();
+                    surface.needs_redraw();
                 }
                 data.schedule_render();
             }
@@ -471,13 +587,13 @@ impl UdevData {
             // next redraw instead.
             warn!(err = %err.error, "can't schedule a retry for an output");
             if let Some(surface) = self.outputs.get_mut(&id) {
-                surface.recovery.retry();
+                surface.crtc_state.recovery.retry();
             }
         }
     }
 
     /// Draw `id` at `at` (monotonic), its margin before the next vblank
-    /// (`render_late.rs`, `OutputSurface::render_at`, which `draw::prepare`
+    /// (`render_late.rs`, `CrtcState::render_at`, which `draw::prepare`
     /// lets through from then on).
     fn schedule_late_render(&mut self, id: OutputId, at: Duration) {
         let delay = at.saturating_sub(self.clock.now().into());
@@ -494,7 +610,7 @@ impl UdevData {
             // asked for: draw it now instead.
             warn!(err = %err.error, "can't schedule an output's late render");
             if let Some(surface) = self.outputs.get_mut(&id) {
-                surface.render_at = None;
+                surface.crtc_state.render_at = None;
             }
         }
     }
@@ -527,7 +643,7 @@ impl UdevData {
             if let Some(Backend::Udev(data)) = &mut state.backend {
                 if let Some(surface) = data.outputs.get_mut(&id) {
                     surface.idle_timer = false;
-                    surface.idle_until = None;
+                    surface.crtc_state.idle_until = None;
                 }
                 data.schedule_render();
             }
@@ -539,7 +655,7 @@ impl UdevData {
             warn!(err = %err.error, "can't schedule an output's redraw");
             if let Some(surface) = self.outputs.get_mut(&id) {
                 surface.idle_timer = false;
-                surface.idle_until = None;
+                surface.crtc_state.idle_until = None;
             }
         }
     }
@@ -636,10 +752,30 @@ impl UdevData {
         true
     }
 
-    /// Whether the output is powered on; `None` for an unknown output.
+    /// `restore_modifiers` on the device of `node`.
+    pub(super) fn restore_modifiers_of(&mut self, node: DrmNode, after: &str) {
+        let UdevData {
+            devices,
+            gpus,
+            primary,
+            ..
+        } = self;
+        if let Some(GpuDevice {
+            drm, render_node, ..
+        }) = devices.get_mut(&node)
+        {
+            restore_modifiers(gpus, primary, render_node, drm, after);
+        }
+    }
+
+    /// Whether the output is powered on, or asked to come on when the
+    /// session is back (`power_on_when_active`: what power clients were
+    /// told, and what `power-off-monitors` must turn off); `None` for an
+    /// unknown output.
     pub fn output_power(&self, output: &Output) -> Option<bool> {
         let id = self.output_id(output)?;
-        Some(self.outputs[&id].drm_output.is_some())
+        let surface = &self.outputs[&id];
+        Some(surface.drm_output.is_some() || surface.power_on_when_active)
     }
 
     /// Turn an output's display off (its CRTC is cleared, so the monitor
@@ -655,6 +791,7 @@ impl UdevData {
             devices,
             gpus,
             primary,
+            session,
             ..
         } = self;
         let Some(GpuDevice {
@@ -663,40 +800,26 @@ impl UdevData {
         else {
             return false;
         };
+        #[expect(clippy::expect_used, reason = "looked up just above")]
         let surface = outputs.get_mut(&id).expect("found above");
         let name = surface.output.name();
+        if !on {
+            surface.power_on_when_active = false;
+        }
         if on == surface.drm_output.is_some() {
             return true;
         }
+        if on && !session.is_active() {
+            // No DRM master on another VT: setting the CRTC up would fail.
+            // It comes on at `ActivateSession`.
+            surface.power_on_when_active = true;
+            info!(name, "output comes on when the session is back");
+            return true;
+        }
         if !on {
-            surface.drm_output = None;
-            surface.frame_pending = false;
-            surface.gamma_in_flight = false;
-            surface.lock_frame = LockFrame::None;
-            // The vblanks of the dark gap aren't missed refreshes.
-            surface.last_vblank = None;
-            surface.presented_variable = false;
+            surface.crtc_cleared();
             // Off goes ahead without a renderer; only this needs one.
-            let restored = match setup_renderer(gpus, primary, render_node) {
-                Some(OutputRenderer::Primary(mut renderer)) => drm
-                    .lock()
-                    .try_to_restore_modifiers(
-                        renderer.as_mut(),
-                        &DrmOutputRenderElements::<_, PilaRenderElement>::default(),
-                    )
-                    .map_err(|err| format!("{err:?}")),
-                Some(OutputRenderer::Secondary(mut renderer)) => drm
-                    .lock()
-                    .try_to_restore_modifiers(
-                        &mut renderer,
-                        &DrmOutputRenderElements::<_, secondary::PrimaryGpuElement>::default(),
-                    )
-                    .map_err(|err| format!("{err:?}")),
-                None => Ok(()),
-            };
-            if let Err(err) = restored {
-                debug!(?err, "couldn't restore modifiers after powering off");
-            }
+            restore_modifiers(gpus, primary, render_node, drm, "powering off");
             info!(name, "output powered off");
             return true;
         }
@@ -708,16 +831,17 @@ impl UdevData {
             warn!(name, "failed to power the output on");
             return false;
         };
-        surface.drm_output = Some(drm_output);
-        surface.frame_pending = false;
-        surface.redraw_needed = true;
-        surface.recovery = Recovery::default();
-        surface.first_frame = true;
+        surface.crtc_set_up(drm_output);
         info!(name, "output powered on");
         outputs::apply_vrr(surface);
         self.reapply_gamma(id);
         self.queue_redraw();
         true
+    }
+
+    /// The names of the connected outputs, on or off.
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs.values().map(|s| s.output.name()).collect()
     }
 
     /// The monitors as wlr-output-management describes them, disabled ones
@@ -777,10 +901,32 @@ impl UdevData {
             return;
         };
         surface.gamma_pending = None;
-        let surface = &self.outputs[&id];
-        let Some(size) = self.gamma_size(&surface.output) else {
+        let output = surface.output.clone();
+        let Some(size) = self.gamma_size(&output) else {
             return;
         };
+        let Some(surface) = self.outputs.get_mut(&id) else {
+            return;
+        };
+        // Set for the CRTC's size then; should it have changed since, the
+        // ramps are dropped rather than read past their end.
+        if surface
+            .gamma
+            .as_ref()
+            .is_some_and(|ramp| !ramp_fits(ramp, size))
+        {
+            warn!(
+                name = output.name(),
+                size, "the CRTC's gamma size changed: its ramps go back to linear"
+            );
+            surface.gamma = None;
+            // Its client is told, to make a control of the new size and set
+            // its ramps again (wlsunset does), not to think them still set.
+            let lost = output.clone();
+            self.loop_handle
+                .insert_idle(move |state| state.gamma_control_lost(&lost));
+        }
+        let surface = &self.outputs[&id];
         let linear;
         let ramp = match &surface.gamma {
             Some(ramp) => ramp,
@@ -839,11 +985,59 @@ fn open_device(
     session: &mut LibSeatSession,
     path: &Path,
 ) -> Result<DrmDeviceFd, Box<dyn std::error::Error>> {
-    let fd = session.open(
-        path,
-        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-    )?;
+    let fd = session.open(path, DEVICE_FLAGS)?;
     Ok(DrmDeviceFd::new(DeviceFd::from(fd)))
+}
+
+const DEVICE_FLAGS: OFlags = OFlags::RDWR
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::NONBLOCK);
+
+/// How long the GPU may stay busy at startup: the session handing it over
+/// (a greeter's compositor quitting) may still hold it.
+const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(5);
+
+/// `open_device` at startup, tried again while the device is busy or
+/// refused (`STARTUP_OPEN_WAIT`). Nothing else runs yet: the wait blocks.
+fn open_device_at_startup(
+    session: &mut LibSeatSession,
+    path: &Path,
+) -> Result<DrmDeviceFd, Box<dyn std::error::Error>> {
+    use smithay::backend::session::AsErrno;
+    let fd = retry_while_busy(STARTUP_OPEN_WAIT, Duration::from_millis(100), || {
+        session.open(path, DEVICE_FLAGS).map_err(|err| {
+            let errno = err.as_errno();
+            (err, errno)
+        })
+    })?;
+    Ok(DrmDeviceFd::new(DeviceFd::from(fd)))
+}
+
+/// `attempt` until it works, fails other than busy or refused (`EBUSY`,
+/// `EACCES`, `EPERM`, which it gives with its error), or `wait` is over,
+/// `pause` apart; the first busy try is logged.
+fn retry_while_busy<T, E: std::fmt::Display>(
+    wait: Duration,
+    pause: Duration,
+    mut attempt: impl FnMut() -> Result<T, (E, Option<i32>)>,
+) -> Result<T, E> {
+    let started = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let (err, errno) = match attempt() {
+            Ok(done) => return Ok(done),
+            Err(failed) => failed,
+        };
+        let busy = matches!(errno, Some(libc::EBUSY | libc::EACCES | libc::EPERM));
+        if !busy || started.elapsed() >= wait {
+            return Err(err);
+        }
+        if !std::mem::replace(&mut said, true) {
+            warn!(%err, "the GPU is busy (another session still has it?): trying again");
+        }
+        std::thread::sleep(pause);
+    }
 }
 
 /// A GPU's render node (`node` if it has none), which its renderer is keyed
@@ -899,14 +1093,12 @@ pub fn init_udev(
     let seat = session.seat();
     info!(seat, "session started");
 
-    // The seat's primary GPU, or any GPU.
-    let path = primary_gpu(&seat)?
-        .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
-        .ok_or("no GPU found")?;
+    // The GPU that renders: `render-gpu`'s, or the boot one if it can.
+    let (path, reason) = primary::pick(&seat, state.config.render_gpu.as_deref())?;
     let node = primary_node(&path)?;
-    info!(gpu = %path.display(), "using GPU");
+    info!(gpu = %path.display(), ?reason, "using GPU");
 
-    let fd = open_device(&mut session, &path)?;
+    let fd = open_device_at_startup(&mut session, &path)?;
     if supports_syncobj_eventfd(&fd) {
         state.protocols.syncobj = Some(DrmSyncobjState::new::<Pila>(
             &state.display_handle,
@@ -942,10 +1134,7 @@ pub fn init_udev(
     })?;
     let renderer = lent.as_mut();
     crate::render::warm_up(renderer);
-    state.capture.dmabuf = Some(crate::capture::DmabufTarget::new(
-        render_node.dev_id(),
-        renderer,
-    ));
+    state.capture.dmabuf = crate::capture::DmabufTarget::new(render_node.dev_id(), renderer);
 
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
     let drm = output_manager(drm, gbm, render_node, render_formats);
@@ -1010,14 +1199,28 @@ pub fn init_udev(
                     }
                     let ids: Vec<_> = data.outputs.keys().copied().collect();
                     for id in ids {
+                        #[expect(clippy::expect_used, reason = "listed just above")]
                         let surface = data.outputs.get_mut(&id).expect("listed");
-                        surface.frame_pending = false;
-                        surface.gamma_in_flight = false;
-                        // Failures while away were for lack of DRM master.
-                        surface.recovery = Recovery::default();
-                        surface.first_frame = true;
+                        // The device was reset: no frame is on its way, the
+                        // vblanks start over, failures while away were for
+                        // lack of DRM master.
+                        surface.crtc_state = CrtcState::default();
                         // Another VT may have changed the LUTs.
                         data.reapply_gamma(id);
+                    }
+                    // Powered on while away.
+                    let waiting: Vec<Output> = data
+                        .outputs
+                        .values_mut()
+                        .filter_map(|surface| {
+                            (std::mem::take(&mut surface.power_on_when_active) && surface.enabled())
+                                .then(|| surface.output.clone())
+                        })
+                        .collect();
+                    for output in waiting {
+                        if !data.set_output_power(&output, true) {
+                            warn!(name = output.name(), "couldn't power the output on");
+                        }
                     }
                 }
                 // Monitors plugged or unplugged while away. Those it found
@@ -1108,6 +1311,37 @@ pub fn init_udev(
 mod tests {
     use super::*;
 
+    /// The GPU busy or refused at startup is tried again until it opens or
+    /// the wait is over; any other failure is at once.
+    #[test]
+    fn a_busy_gpu_is_tried_again_for_a_while() {
+        let pause = Duration::ZERO;
+        let mut tries = 0;
+        let opened = retry_while_busy(Duration::from_secs(5), pause, || {
+            tries += 1;
+            if tries < 3 {
+                Err(("busy", Some(libc::EBUSY)))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(opened, Ok(3));
+
+        let mut tries = 0;
+        let missing: Result<(), &str> = retry_while_busy(Duration::from_secs(5), pause, || {
+            tries += 1;
+            Err(("missing", Some(libc::ENOENT)))
+        });
+        assert_eq!((missing, tries), (Err("missing"), 1));
+
+        let mut tries = 0;
+        let refused: Result<(), &str> = retry_while_busy(Duration::ZERO, pause, || {
+            tries += 1;
+            Err(("refused", Some(libc::EACCES)))
+        });
+        assert_eq!((refused, tries), (Err("refused"), 1), "no time left");
+    }
+
     #[test]
     fn the_swapchain_is_opaque_like_a_clients_buffer_on_the_primary_plane() {
         // Smithay adds a client's buffer shown on the primary plane as the
@@ -1117,6 +1351,19 @@ mod tests {
         use smithay::backend::allocator::format::has_alpha;
         assert!(!has_alpha(COLOR_FORMATS[0]), "{:?}", COLOR_FORMATS[0]);
         assert!(!has_alpha(COLOR_FORMATS[1]), "{:?}", COLOR_FORMATS[1]);
+    }
+
+    #[test]
+    fn a_crtc_set_up_again_starts_with_its_first_frame_and_nothing_on_its_way() {
+        let state = CrtcState::default();
+        assert!(state.first_frame);
+        assert!(!state.frame_pending && !state.gamma_in_flight && !state.queued_held);
+        assert!(state.lock_frame == LockFrame::None);
+        // The vblanks before aren't counted against the ones after.
+        assert!(state.last_vblank.is_none() && !state.back_to_back);
+        assert!(state.render_at.is_none() && state.idle_until.is_none());
+        assert!(state.request.is_none() && state.queued_request.is_none());
+        assert!(!state.recovery.blocks_render());
     }
 
     #[test]
@@ -1133,7 +1380,7 @@ mod tests {
 
     #[test]
     fn built_in_screens_are_recognized_by_connector() {
-        use super::outputs::is_internal;
+        use crate::output_management::is_internal;
         for name in ["eDP-1", "LVDS-1", "DSI-2"] {
             assert!(is_internal(name), "{name}");
         }

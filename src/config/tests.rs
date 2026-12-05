@@ -1,0 +1,2109 @@
+use super::*;
+use crate::snap::{Direction, Side};
+
+/// A fresh directory for a test's files, removed when it's done.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("pila-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_default_file_is_the_example_and_its_directories_are_made() {
+    let dir = TempDir::new("default-file");
+    let path = dir.0.join("config/pila/config.toml");
+    assert!(create_default_file(&path).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), EXAMPLE);
+}
+
+#[test]
+fn the_default_file_never_replaces_what_is_there() {
+    let dir = TempDir::new("default-file-kept");
+    let path = dir.0.join("config.toml");
+    std::fs::write(&path, "mod = \"ctrl\"\n").unwrap();
+    assert!(!create_default_file(&path).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mod = \"ctrl\"\n");
+
+    // A dotfiles manager's link to a file that isn't there (yet).
+    let link = dir.0.join("linked.toml");
+    std::os::unix::fs::symlink(dir.0.join("dotfiles/pila.toml"), &link).unwrap();
+    assert!(!create_default_file(&link).unwrap());
+    assert!(!dir.0.join("dotfiles").exists());
+}
+
+#[test]
+fn a_default_file_that_cant_be_written_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("default-file-ro");
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root writes anyway: nothing to test then.
+    if std::fs::write(dir.0.join("probe"), "").is_ok() {
+        return;
+    }
+    assert!(create_default_file(&dir.0.join("pila/config.toml")).is_err());
+}
+
+/// `config.example.toml` lists every action (its comment above
+/// `[bindings]`), so a new one can't be left out of it.
+#[test]
+fn every_action_is_in_the_example_config() {
+    let example = EXAMPLE;
+    let names = NAMED_ACTIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(ACTIONS_WITH_ARGUMENT.iter().copied());
+    for name in names {
+        assert!(
+            example.contains(name),
+            "config.example.toml doesn't list {name:?}"
+        );
+    }
+}
+
+/// The manual's Actions section has every action, as a config writes it.
+#[test]
+fn the_manual_lists_every_action() {
+    let manual = include_str!("../../docs/MANUAL.md");
+    let section = manual.split("\n### Actions\n").nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let names = NAMED_ACTIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(ACTIONS_WITH_ARGUMENT.iter().copied());
+    for name in names {
+        assert!(
+            section.contains(&format!("`{name}`")),
+            "docs/MANUAL.md doesn't list the action {name:?}"
+        );
+    }
+}
+
+#[test]
+fn every_named_action_parses_to_itself() {
+    for (name, action) in NAMED_ACTIONS {
+        assert_eq!(Action::parse(name), Ok(Some(action.clone())), "{name}");
+    }
+    assert_eq!(Action::parse("none"), Ok(None));
+    let err = Action::parse("explode").unwrap_err();
+    assert!(err.contains("spawn <command>, terminal,") && err.ends_with("quit, confirm-quit, focus-output <next|prev>, move-to-output <next|prev>, workspace <n|next|prev|back>, move-to-workspace <n|next|prev|back> [follow], switch-layout <n|next|prev>, snap <left|right|up|down>, overview <open|close> or none)"), "{err}");
+    assert_eq!(
+        Action::parse("snap up"),
+        Ok(Some(Action::SnapToward(Direction::Up)))
+    );
+    let err = Action::parse("snap sideways").unwrap_err();
+    assert!(err.contains("must be left, right, up or down"), "{err}");
+}
+
+#[test]
+fn the_examples_are_one_of_each_kind_of_action() {
+    let kinds: std::collections::HashSet<_> = Action::examples()
+        .iter()
+        .map(std::mem::discriminant)
+        .collect();
+    assert_eq!(kinds.len(), Action::examples().len());
+}
+
+fn no_env(_: &str) -> Option<String> {
+    None
+}
+
+fn mods(ctrl: bool, alt: bool, shift: bool, logo: bool) -> ModifiersState {
+    ModifiersState {
+        ctrl,
+        alt,
+        shift,
+        logo,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn defaults_bind_mod_return_to_the_terminal() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.mod_key, ModKey::Alt);
+    assert_eq!(config.terminal, None);
+    let alt = mods(false, true, false, false);
+    assert_eq!(
+        config.action_for(Keysym::Return, &alt),
+        Some(Action::Terminal)
+    );
+    let alt_shift = mods(false, true, true, false);
+    assert_eq!(
+        config.action_for(Keysym::q, &alt_shift),
+        Some(Action::CloseFocused)
+    );
+}
+
+#[test]
+fn modifiers_must_match_exactly() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    // Ctrl+Alt+Return isn't Mod+Return; plain Return isn't bound.
+    let ctrl_alt = mods(true, true, false, false);
+    assert_eq!(config.action_for(Keysym::Return, &ctrl_alt), None);
+    assert_eq!(
+        config.action_for(Keysym::Return, &ModifiersState::default()),
+        None
+    );
+}
+
+#[test]
+fn caps_lock_does_not_break_bindings() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    let alt_caps = ModifiersState {
+        alt: true,
+        caps_lock: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        config.action_for(Keysym::m, &alt_caps),
+        Some(Action::ToggleMaximize)
+    );
+}
+
+#[test]
+fn launcher_and_autostart_left_out_are_the_examples() {
+    // As every setting: fuzzel, swaybg, waybar, mako and swayidle come
+    // from config.example.toml, not the code.
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.launcher.as_deref(), Some("fuzzel"));
+    let programs: Vec<_> = config
+        .autostart
+        .iter()
+        .filter_map(|command| command.split_whitespace().next())
+        .collect();
+    assert_eq!(programs, ["swaybg", "waybar", "mako", "swayidle"]);
+    // swaybg alone: Pila gives it its wallpaper (`tool_configs.rs`).
+    assert_eq!(config.autostart[0], "swaybg");
+    assert!(config.autostart[3].contains("'swaylock -f'"));
+    assert!(config.autostart[3].contains("'pila msg action power-off-monitors'"));
+    // "" (or blank) is no launcher, and [] starts nothing; PILA_LAUNCHER
+    // still wins over the file.
+    for text in [r#"launcher = """#, r#"launcher = "  ""#] {
+        let config = Config::from_toml(text, &no_env).unwrap();
+        assert_eq!(config.launcher, None, "{text}");
+    }
+    let config = Config::from_toml("autostart = []", &no_env).unwrap();
+    assert!(config.autostart.is_empty());
+    let env = |name: &str| (name == "PILA_LAUNCHER").then(|| "fuzzel".to_string());
+    let config = Config::from_toml(r#"launcher = """#, &env).unwrap();
+    assert_eq!(config.launcher.as_deref(), Some("fuzzel"));
+}
+
+#[test]
+fn environment_has_wayland_defaults_a_file_can_remove() {
+    let value = |config: &Config, name: &str| {
+        config
+            .environment
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.clone())
+    };
+    let defaults = Config::default();
+    for (name, expected) in [
+        ("QT_QPA_PLATFORM", "wayland;xcb"),
+        ("ELECTRON_OZONE_PLATFORM_HINT", "auto"),
+        ("MOZ_ENABLE_WAYLAND", "1"),
+        ("_JAVA_AWT_WM_NONREPARENTING", "1"),
+    ] {
+        assert_eq!(
+            value(&defaults, name),
+            Some(Some(expected.to_string())),
+            "{name}"
+        );
+    }
+    // A file's own value wins; false removes a default.
+    let config = Config::from_toml(
+        "[environment]\nQT_QPA_PLATFORM = \"xcb\"\nMOZ_ENABLE_WAYLAND = false\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(value(&config, "QT_QPA_PLATFORM"), Some(Some("xcb".into())));
+    assert_eq!(value(&config, "MOZ_ENABLE_WAYLAND"), Some(None));
+    assert_eq!(
+        value(&config, "ELECTRON_OZONE_PLATFORM_HINT"),
+        Some(Some("auto".into()))
+    );
+}
+
+#[test]
+fn environment_sets_removes_and_leaves_pilas_own() {
+    let config = Config::from_toml(
+        "[environment]\nLANGUAGE = \"zh_CN:zh\"\nQT_QPA_PLATFORMTHEME = false\nEMPTY = \"\"\n",
+        &no_env,
+    )
+    .unwrap();
+    let user = |config: &Config| -> Vec<(String, Option<String>)> {
+        let defaults = Config::default().environment;
+        config
+            .environment
+            .iter()
+            .filter(|entry| !defaults.contains(entry))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        user(&config),
+        [
+            ("EMPTY".to_string(), Some(String::new())),
+            ("LANGUAGE".to_string(), Some("zh_CN:zh".to_string())),
+            ("QT_QPA_PLATFORMTHEME".to_string(), None),
+        ]
+    );
+    assert!(config.warnings.is_empty());
+    // Pila's own: left out, with a warning, not an error.
+    for name in PILA_ENV {
+        let text = format!("[environment]\n{name} = \"x\"\nKEPT = \"y\"\n");
+        let config = Config::from_toml(&text, &no_env).unwrap();
+        assert_eq!(user(&config), [("KEPT".to_string(), Some("y".to_string()))]);
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains(name), "{:?}", config.warnings);
+    }
+    let err = |text: &str| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err("[environment]\n\"A=B\" = \"x\"").contains("can't be empty or have"));
+    assert!(err("[environment]\n\"\" = \"x\"").contains("can't be empty or have"));
+    assert!(err("[environment]\nA = true").contains("a value is a string"));
+    assert!(err("[environment]\nA = 3").contains("a string (the variable's value)"));
+}
+
+#[test]
+fn launcher_binding_needs_a_launcher() {
+    let alt = mods(false, true, false, false);
+    let none = Config::from_toml(r#"launcher = """#, &no_env).unwrap();
+    assert_eq!(none.action_for(Keysym::d, &alt), None);
+    let some = Config::from_toml(r#"launcher = "fuzzel""#, &no_env).unwrap();
+    assert_eq!(some.action_for(Keysym::d, &alt), Some(Action::Launcher));
+}
+
+#[test]
+fn a_modifier_alone_is_a_tap() {
+    let logo = mods(false, false, false, true);
+    let alt = mods(false, true, false, false);
+    let ctrl = mods(true, false, false, false);
+    let config = Config::from_toml(
+        r#"
+        mod = "super"
+        launcher = "fuzzel"
+        [bindings]
+        "Alt" = "terminal"
+        "ctrl" = "maximize"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    // Never on the press, whichever side.
+    assert_eq!(config.action_for(Keysym::Super_L, &logo), None);
+    assert_eq!(config.action_for(Keysym::Super_R, &logo), None);
+    assert_eq!(
+        config.tap_action(Keysym::Super_R, &logo),
+        Some(Action::Launcher)
+    );
+    assert_eq!(
+        config.tap_action(Keysym::Alt_R, &alt),
+        Some(Action::Terminal)
+    );
+    assert_eq!(
+        config.tap_action(Keysym::Control_L, &ctrl),
+        Some(Action::ToggleMaximize)
+    );
+    // With another modifier held, it isn't a tap.
+    assert_eq!(
+        config.tap_action(Keysym::Super_L, &mods(false, false, true, true)),
+        None
+    );
+    assert_eq!(config.tap_action(Keysym::d, &logo), None);
+
+    // "Mod" follows `mod`; "none" removes it; without a launcher the
+    // default does nothing.
+    let nested = Config::from_toml(r#"launcher = "fuzzel""#, &no_env).unwrap();
+    assert_eq!(nested.mod_key, ModKey::Alt);
+    assert_eq!(
+        nested.tap_action(Keysym::Alt_L, &alt),
+        Some(Action::Launcher)
+    );
+    assert_eq!(nested.tap_action(Keysym::Super_L, &logo), None);
+    let unbound = Config::from_toml(
+        "launcher = \"fuzzel\"\n[bindings]\n\"Mod\" = \"none\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(unbound.tap_action(Keysym::Alt_L, &alt), None);
+    let no_launcher = Config::from_toml(r#"launcher = """#, &no_env).unwrap();
+    assert_eq!(no_launcher.tap_action(Keysym::Alt_L, &alt), None);
+
+    // Shift isn't a tap, and a modifier as the key of a combo is no key.
+    for text in ["Shift", "Mod+Alt", "Mod+Super"] {
+        assert!(KeyCombo::parse(text, ModKey::Alt).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_key_by_its_code_is_the_one_the_keyboard_gives() {
+    // 0x41 is XK_A; the keyboard filter compares unshifted keysyms.
+    let combo = KeyCombo::parse("Ctrl+0x41", ModKey::Alt).unwrap();
+    assert_eq!(combo.trigger, Trigger::Key(Keysym::a));
+    // A NUL in a name (TOML's "\u0000"): an error, not a crash.
+    assert!(KeyCombo::parse("Ctrl+a\0", ModKey::Alt).is_err());
+}
+
+#[test]
+fn a_binding_can_repeat() {
+    let none = ModifiersState::default();
+    let config = Config::from_toml(
+        "[bindings]\n\
+         \"XF86AudioRaiseVolume\" = { action = \"spawn up\", repeat = true }\n\
+         \"XF86AudioLowerVolume\" = { action = \"spawn down\" }\n\
+         \"XF86AudioMute\" = \"spawn mute\"\n",
+        &no_env,
+    )
+    .unwrap();
+    let up = Keysym::XF86_AudioRaiseVolume;
+    assert_eq!(
+        config.action_for(up, &none),
+        Some(Action::Spawn("up".into()))
+    );
+    assert!(config.repeats(up, &none));
+    assert!(!config.repeats(Keysym::XF86_AudioLowerVolume, &none));
+    assert!(!config.repeats(Keysym::XF86_AudioMute, &none));
+
+    // "none" removes a default binding, and with it any repeat.
+    let alt = mods(false, true, false, false);
+    let defaults = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(
+        defaults.action_for(Keysym::Tab, &alt),
+        Some(Action::CycleFocus)
+    );
+    let removed = Config::from_toml(
+        "[bindings]\n\"Alt+Tab\" = { action = \"none\", repeat = true }\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(removed.action_for(Keysym::Tab, &alt), None);
+    assert!(!removed.repeats(Keysym::Tab, &alt));
+
+    // A wheel's notch or a tap has no held key to repeat.
+    for combo in ["Mod+WheelScrollUp", "Mod"] {
+        let text = format!("[bindings]\n\"{combo}\" = {{ action = \"close\", repeat = true }}\n");
+        let err = Config::from_toml(&text, &no_env).unwrap_err();
+        assert!(err.contains("only a key can repeat"), "{combo}: {err}");
+    }
+    let err = Config::from_toml(
+        "[bindings]\n\"Mod+X\" = { action = \"close\", repat = true }\n",
+        &no_env,
+    )
+    .unwrap_err();
+    assert!(err.contains("unknown field `repat`"), "{err}");
+}
+
+#[test]
+fn file_sets_mod_key_and_user_bindings() {
+    let config = Config::from_toml(
+        r#"
+        mod = "super"
+        terminal = "kgx"
+        autostart = ["waybar", "mako"]
+
+        [keyboard]
+        layout = "us,es"
+        options = "grp:alt_shift_toggle"
+
+        [bindings]
+        "Mod+Shift+Return" = "spawn foot -e htop"
+        "Mod+J" = "none"
+        "XF86AudioRaiseVolume" = "spawn wpctl set-volume @DEFAULT_SINK@ 5%+"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let logo = mods(false, false, false, true);
+    let logo_shift = mods(false, false, true, true);
+    assert_eq!(config.mod_key, ModKey::Super);
+    assert_eq!(config.terminal.as_deref(), Some("kgx"));
+    assert_eq!(config.terminal_command().as_deref(), Some("kgx"));
+    assert_eq!(config.autostart, ["waybar", "mako"]);
+    assert_eq!(config.keyboard.layout, "us,es");
+    assert_eq!(config.keyboard.repeat_rate, 25);
+    assert_eq!(
+        config.action_for(Keysym::Return, &logo),
+        Some(Action::Terminal)
+    );
+    assert_eq!(
+        config.action_for(Keysym::Return, &logo_shift),
+        Some(Action::Spawn("foot -e htop".into()))
+    );
+    assert_eq!(config.action_for(Keysym::j, &logo), None);
+    assert_eq!(
+        config.action_for(Keysym::Tab, &logo),
+        Some(Action::CycleFocus)
+    );
+    assert!(matches!(
+        config.action_for(Keysym::XF86_AudioRaiseVolume, &ModifiersState::default()),
+        Some(Action::Spawn(_))
+    ));
+}
+
+#[test]
+fn user_binding_replaces_default() {
+    let config = Config::from_toml(r#"bindings = { "Mod+M" = "fullscreen" }"#, &no_env).unwrap();
+    let alt = mods(false, true, false, false);
+    assert_eq!(
+        config.action_for(Keysym::m, &alt),
+        Some(Action::ToggleFullscreen)
+    );
+}
+
+#[test]
+fn environment_overrides_the_file() {
+    let env = |name: &str| (name == "PILA_MOD").then(|| "ctrl".to_string());
+    let config = Config::from_toml(r#"mod = "super""#, &env).unwrap();
+    assert_eq!(config.mod_key, ModKey::Ctrl);
+    // Default bindings follow the effective Mod key.
+    let ctrl = mods(true, false, false, false);
+    assert_eq!(
+        config.action_for(Keysym::Return, &ctrl),
+        Some(Action::Terminal)
+    );
+}
+
+#[test]
+fn outputs_are_parsed_and_scales_rounded() {
+    let config = Config::from_toml(
+        r#"
+        [[output]]
+        name = "eDP-1"
+        scale = 1.33
+        [[output]]
+        name = "DP-1"
+        mode = "2560x1440@59.95"
+        position = [1440, 0]
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let edp = config.output("eDP-1", None).unwrap();
+    assert_eq!(edp.scale, Some(160.0 / 120.0));
+    assert_eq!(edp.mode, None);
+    let dp = config.output("DP-1", None).unwrap();
+    assert_eq!(dp.position, Some((1440, 0)));
+    assert_eq!(
+        dp.mode,
+        Some(ModeSpec {
+            width: 2560,
+            height: 1440,
+            refresh_hz: Some(59.95)
+        })
+    );
+    assert!(config.output("HDMI-A-1", None).is_none());
+    assert_eq!(dp.transform, None);
+    assert_eq!(dp.enabled, None);
+    assert_eq!(dp.adaptive_sync, None);
+    assert_eq!(dp.primary, None);
+}
+
+#[test]
+fn an_output_placed_out_of_range_is_an_error() {
+    let config = |position: &str| {
+        Config::from_toml(
+            &format!("[[output]]\nname = \"DP-1\"\nposition = {position}\n"),
+            &no_env,
+        )
+    };
+    let edge = format!("[{MAX_OUTPUT_POSITION}, -{MAX_OUTPUT_POSITION}]");
+    assert!(config(&edge).is_ok());
+    let err = config(&format!("[{}, 0]", i32::MAX - 10)).unwrap_err();
+    assert!(err.contains("DP-1") && err.contains("position"), "{err}");
+    assert!(config(&format!("[0, -{}]", MAX_OUTPUT_POSITION + 1)).is_err());
+}
+
+#[test]
+fn outputs_can_be_disabled_and_overridden() {
+    let config = Config::from_toml(
+        "[[output]]\nname = \"DP-1\"\nenabled = false\nadaptive-sync = true\nscale = 2\nprimary = true",
+        &no_env,
+    )
+    .unwrap();
+    let dp = config.output("DP-1", None).unwrap();
+    assert_eq!(dp.enabled, Some(false));
+    assert_eq!(dp.adaptive_sync, Some(true));
+    let over = OutputConfig {
+        enabled: Some(true),
+        position: Some((10, 20)),
+        ..OutputConfig::named("DP-1")
+    };
+    let effective = dp.overridden_by(&over);
+    assert_eq!(effective.enabled, Some(true));
+    assert_eq!(effective.position, Some((10, 20)));
+    assert_eq!(effective.scale, Some(2.0));
+    assert_eq!(effective.adaptive_sync, Some(true));
+    assert_eq!(effective.primary, Some(true));
+}
+
+#[test]
+fn outputs_can_be_rotated() {
+    let config = Config::from_toml(
+        "[[output]]\nname = \"DP-1\"\ntransform = \"90\"\n\
+         [[output]]\nname = \"HDMI-A-1\"\ntransform = \"flipped-270\"",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(
+        config.output("DP-1", None).unwrap().transform,
+        Some(Transform::_90)
+    );
+    assert_eq!(
+        config.output("HDMI-A-1", None).unwrap().transform,
+        Some(Transform::Flipped270)
+    );
+    let err =
+        Config::from_toml("[[output]]\nname = \"DP-1\"\ntransform = \"45\"", &no_env).unwrap_err();
+    assert!(err.contains("unknown transform"));
+}
+
+#[test]
+fn input_settings_keep_defaults_for_what_is_unset() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.input.touchpad.tap, Some(true));
+    assert_eq!(config.input.touchpad.natural_scroll, None);
+    assert_eq!(config.input.mouse, PointerConfig::default());
+
+    let config = Config::from_toml(
+        r#"
+        [input.touchpad]
+        natural-scroll = true
+        accel-speed = 0.3
+        click-method = "clickfinger"
+        disable-while-typing = true
+        [input.mouse]
+        accel-profile = "flat"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let touchpad = &config.input.touchpad;
+    assert_eq!(touchpad.tap, Some(true));
+    assert_eq!(touchpad.natural_scroll, Some(true));
+    assert_eq!(touchpad.accel_speed, Some(0.3));
+    assert_eq!(touchpad.click_method, Some(ClickMethod::Clickfinger));
+    assert_eq!(touchpad.disable_while_typing, Some(true));
+    assert_eq!(config.input.mouse.accel_profile, Some(AccelProfile::Flat));
+
+    let no_tap = Config::from_toml("[input.touchpad]\ntap = false", &no_env).unwrap();
+    assert_eq!(no_tap.input.touchpad.tap, Some(false));
+}
+
+#[test]
+fn the_trackpoint_left_hand_and_scrolling_settings_are_read() {
+    let config = Config::from_toml(
+        r#"
+        [input.touchpad]
+        disable-while-trackpointing = true
+        disable-on-external-mouse = true
+        scroll-method = "edge"
+        scroll-factor = 0.5
+        [input.mouse]
+        left-handed = true
+        scroll-method = "on-button-down"
+        scroll-button = 275
+        [input.trackpoint]
+        scroll-factor = 1.5
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let input = &config.input;
+    assert_eq!(input.touchpad.disable_while_trackpointing, Some(true));
+    assert_eq!(input.touchpad.disable_on_external_mouse, Some(true));
+    assert_eq!(input.touchpad.scroll_method, Some(ScrollMethod::Edge));
+    assert_eq!(input.mouse.left_handed, Some(true));
+    assert_eq!(input.mouse.scroll_method, Some(ScrollMethod::OnButtonDown));
+    assert_eq!(input.mouse.scroll_button, Some(275));
+    use smithay::backend::input::AxisSource;
+    assert_eq!(input.scroll_factor(AxisSource::Finger), 0.5);
+    assert_eq!(input.scroll_factor(AxisSource::Continuous), 1.5);
+    assert_eq!(input.scroll_factor(AxisSource::Wheel), 1.0);
+    assert_eq!(
+        Config::from_toml("", &no_env).unwrap().input.trackpoint,
+        PointerConfig::default()
+    );
+}
+
+#[test]
+fn wheel_binding_cooldown_is_0_to_1000_ms() {
+    for ms in [0, 1000] {
+        let text = format!("[input]\nwheel-binding-cooldown = {ms}");
+        let config = Config::from_toml(&text, &no_env).unwrap();
+        assert_eq!(config.input.wheel_binding_cooldown, ms);
+    }
+    let err = Config::from_toml("[input]\nwheel-binding-cooldown = 1001", &no_env).unwrap_err();
+    assert!(err.contains("wheel-binding-cooldown"), "{err}");
+}
+
+#[test]
+fn an_output_named_twice_is_a_warning_once() {
+    let config = Config::from_toml(
+        "[[output]]\nname = \"DP-1\"\nscale = 1.5\n\
+         [[output]]\nname = \"DP-1\"\nmode = \"2560x1440@60\"\n\
+         [[output]]\nname = \"DP-1\"\n\
+         [[output]]\nname = \"eDP-1\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+    assert!(config.warnings[0].contains("\"DP-1\""));
+    // As before: the first section is the one used.
+    assert_eq!(config.output("DP-1", None).unwrap().scale, Some(1.5));
+    assert!(Config::from_toml("", &no_env).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn a_binding_written_twice_another_way_is_a_warning() {
+    // With Super as Mod, "Mod+L" and "Super+L" are the same keys: the file's
+    // keys come in alphabetical order, so "Super+L" replaced "Mod+L" with
+    // nothing said, and an edited "Mod+L" line did nothing.
+    let config = Config::from_toml(
+        "mod = \"Super\"\n[bindings]\n\"Mod+L\" = \"spawn new\"\n\"Super+L\" = \"spawn old\"\n\
+         \"Mod+K\" = \"close\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+    let warning = &config.warnings[0];
+    assert!(
+        warning.contains("\"Mod+L\"") && warning.contains("\"Super+L\""),
+        "{warning}"
+    );
+    // A binding of one's own over the example's is no warning: that's how
+    // a default is changed.
+    let config = Config::from_toml("[bindings]\n\"Mod+L\" = \"spawn mine\"\n", &no_env).unwrap();
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+}
+
+#[test]
+fn modes_pick_size_then_refresh() {
+    let modes = [
+        ((2560, 1440), 59_951),
+        ((2560, 1440), 143_912),
+        ((1920, 1080), 60_000),
+        ((2560, 1440), 120_000),
+    ];
+    let spec = |text| ModeSpec::parse(text).unwrap();
+    assert_eq!(spec("2560x1440@120").pick(&modes, None), Some(3));
+    assert_eq!(spec("2560x1440@60").pick(&modes, None), Some(0));
+    // No refresh: the preferred mode if it fits, else the fastest.
+    assert_eq!(spec("2560x1440").pick(&modes, Some(0)), Some(0));
+    assert_eq!(spec("2560x1440").pick(&modes, Some(2)), Some(1));
+    assert_eq!(spec("1920x1080").pick(&modes, None), Some(2));
+    assert_eq!(spec("800x600").pick(&modes, None), None);
+}
+
+#[test]
+fn screenshots_are_bound_by_default() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    let alt_shift = mods(false, true, true, false);
+    let alt_ctrl = mods(true, true, false, false);
+    let spawned = |action: Option<Action>| match action {
+        Some(Action::Spawn(command)) => command,
+        other => panic!("not a spawn: {other:?}"),
+    };
+    assert_eq!(
+        spawned(config.action_for(Keysym::s, &alt_shift)),
+        "grim -g \"$(slurp)\" - | wl-copy"
+    );
+    assert!(spawned(config.action_for(Keysym::s, &alt_ctrl))
+        .contains("grim -o \"$PILA_OUTPUT\" ~/Pictures/screenshot-"));
+}
+
+#[test]
+fn the_lock_key_is_bound_by_default() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    let alt = mods(false, true, false, false);
+    assert_eq!(
+        config.action_for(Keysym::l, &alt),
+        Some(Action::Spawn("swaylock -f".into()))
+    );
+    // The example's own, so swaylock gets Pila's look as from swayidle.
+    assert!(is_example_command("swaylock -f"));
+    assert!(!is_example_command("swaylock -f -c 000000"));
+}
+
+#[test]
+fn the_default_tools_are_ones_a_file_can_swap() {
+    let spawned = |config: &Config| -> Vec<String> {
+        config
+            .bindings
+            .iter()
+            .filter_map(|b| match &b.action {
+                Action::Spawn(command) => Some(command.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    const TOOLS: [&str; 8] = [
+        "fuzzel",
+        "waybar",
+        "wpctl",
+        "brightnessctl",
+        "playerctl",
+        "grim",
+        "slurp",
+        "wl-copy",
+    ];
+    let named = |config: &Config| -> Vec<String> {
+        let mut named: Vec<String> = spawned(config);
+        named.extend(config.launcher.clone());
+        named.extend(config.autostart.clone());
+        named.retain(|command| TOOLS.iter().any(|tool| command.contains(tool)));
+        named
+    };
+    // By default, every one of them: standard tools, none of Pila's own.
+    let defaults = Config::from_toml("", &no_env).unwrap();
+    let all = named(&defaults).join("\n");
+    for tool in TOOLS {
+        assert!(all.contains(tool), "{tool} isn't a default: {all}");
+    }
+    assert!(!all.contains("pila-"), "{all}");
+    // One key of its own: that key's tool goes, the others stay.
+    let own = Config::from_toml(
+        "[bindings]\n\"Mod+Shift+S\" = \"spawn flameshot gui\"\n",
+        &no_env,
+    )
+    .unwrap();
+    let alt_shift = mods(false, true, true, false);
+    assert_eq!(
+        own.action_for(Keysym::s, &alt_shift),
+        Some(Action::Spawn("flameshot gui".into()))
+    );
+    assert!(spawned(&own).iter().any(|c| c.contains("playerctl")));
+    // All of them swapped: none is left, and the file still checks.
+    let swapped = Config::from_toml(
+        "launcher = \"wofi --show drun\"\nautostart = [\"yambar\"]\ndefault-bindings = false\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(named(&swapped), Vec::<String>::new());
+}
+
+#[test]
+fn colors_are_premultiplied_and_keep_their_defaults() {
+    let config = Config::from_toml(
+        "[colors]\nbar = \"#ff0000\"\nsnap-preview = \"#ff000080\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.colors.bar, [1.0, 0.0, 0.0, 1.0]);
+    let alpha = 128.0 / 255.0;
+    assert_eq!(config.colors.snap_preview, [alpha, 0.0, 0.0, alpha]);
+    // The others are the example's.
+    assert_eq!(config.colors.icon, Config::default().colors.icon);
+}
+
+#[test]
+fn a_bad_color_says_which_and_why() {
+    for (text, wanted) in [
+        ("[colors]\nbar = \"red\"", "colors.bar"),
+        ("[colors]\nbar = \"#ff0000aa\"", "#rrggbb"),
+        ("[colors]\nicon = \"#ggg000\"", "colors.icon"),
+        ("[colors]\nhover = \"#ñ00000\"", "colors.hover"),
+        ("[shadow]\ncolor = \"#12\"", "shadow.color"),
+    ] {
+        let error = Config::from_toml(text, &no_env).unwrap_err();
+        assert!(error.contains(wanted), "{text}: {error}");
+    }
+}
+
+#[test]
+fn shadows_are_on_by_default_and_bounded() {
+    let shadow = Config::from_toml("", &no_env).unwrap().shadow;
+    assert!(shadow.enabled);
+    assert!(Config::from_toml("[shadow]\nsize = 65", &no_env).is_err());
+    assert!(Config::from_toml("[shadow]\nsize = -1", &no_env).is_err());
+    assert!(Config::from_toml("[shadow]\noffset = [0, 65]", &no_env).is_err());
+}
+
+#[test]
+fn the_cursor_theme_and_size_are_optional_and_bounded() {
+    let cursor = Config::from_toml("", &no_env).unwrap().cursor;
+    assert_eq!((cursor.theme, cursor.size), (None, None));
+    let cursor = Config::from_toml("[cursor]\ntheme = \"Adwaita\"\nsize = 32", &no_env)
+        .unwrap()
+        .cursor;
+    assert_eq!(cursor.theme.as_deref(), Some("Adwaita"));
+    assert_eq!(cursor.size, Some(32));
+    for (text, wanted) in [
+        ("[cursor]\ntheme = \" \"", "cursor.theme is empty"),
+        ("[cursor]\nsize = 4", "cursor.size = 4: must be 8 to 256"),
+        ("[cursor]\nsize = 300", "cursor.size = 300"),
+    ] {
+        let err = Config::from_toml(text, &no_env).unwrap_err();
+        assert!(err.contains(wanted), "{text:?}: {err}");
+    }
+}
+
+#[test]
+fn default_bindings_false_leaves_only_the_users() {
+    let config = Config::from_toml(
+        "default-bindings = false\n[bindings]\n\"Mod+x\" = \"close\"\n\
+         [gestures]\n\"swipe-3-up\" = \"maximize\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.bindings.len(), 1);
+    assert_eq!(config.bindings[0].action, Action::CloseFocused);
+    assert_eq!(config.gestures.len(), 1);
+    let alt = mods(false, true, false, false);
+    assert_eq!(config.action_for(Keysym::Return, &alt), None);
+    assert_eq!(config.action_for(Keysym::_1, &alt), None);
+    // `true` is the default.
+    let all = Config::from_toml("default-bindings = true", &no_env).unwrap();
+    assert_eq!(
+        all.bindings,
+        Config::from_toml("", &no_env).unwrap().bindings
+    );
+}
+
+#[test]
+fn shake_to_find_is_on_by_default_and_bounded() {
+    let cursor = Config::from_toml("", &no_env).unwrap().cursor;
+    assert!(cursor.shake_to_find);
+    let config = Config::from_toml(
+        "[cursor]\nshake-to-find = false\nshake-magnification = 2.0",
+        &no_env,
+    )
+    .unwrap();
+    assert!(!config.cursor.shake_to_find);
+    assert_eq!(config.cursor.shake_magnification, 2.0);
+    for text in ["shake-magnification = 1.0", "shake-magnification = 6.0"] {
+        let error = Config::from_toml(&format!("[cursor]\n{text}"), &no_env).unwrap_err();
+        assert!(error.contains("cursor.shake-magnification"), "{error}");
+    }
+    assert!(Config::from_toml("[cursor]\nshake-to-find = 1", &no_env).is_err());
+}
+
+#[test]
+fn idle_monitors_off_is_left_to_swayidle_with_a_warning() {
+    // Not in the example: no warning for a file without it.
+    assert!(Config::from_toml("", &no_env).unwrap().warnings.is_empty());
+    let idle = |text: &str| Config::from_toml(&format!("[idle]\n{text}"), &no_env);
+    // `false` asked for what Pila does now: nothing to say.
+    assert!(idle("monitors-off = false").unwrap().warnings.is_empty());
+    for text in [
+        "monitors-off = 600",
+        "monitors-off = 0",
+        "monitors-off = true",
+    ] {
+        let config = idle(text).unwrap();
+        assert_eq!(config.warnings.len(), 1, "{text}: {:?}", config.warnings);
+        let warning = &config.warnings[0];
+        assert!(
+            warning.contains("idle.monitors-off") && warning.contains("swayidle"),
+            "{text}: {warning}"
+        );
+    }
+    assert!(idle("monitors-off = \"soon\"").is_err());
+    assert!(idle("lock = 300").is_err());
+}
+
+#[test]
+fn the_wallpaper_is_left_to_swaybg_with_a_warning() {
+    let wallpaper = |text: &str| Config::from_toml(&format!("[wallpaper]\n{text}"), &no_env);
+    // No image, nothing lost: nothing to say.
+    for text in ["", "image = \"\"", "fit = \"fit\""] {
+        let config = wallpaper(text).unwrap();
+        assert!(config.warnings.is_empty(), "{text}: {:?}", config.warnings);
+    }
+    // The swaybg line that draws it, quoted for the shell (~ still
+    // expands), in swaybg's mode of the same name.
+    for (text, line) in [
+        (
+            "image = \"~/Pictures/a b.jpg\"\nfit = \"center\"",
+            "swaybg -i ~/'Pictures/a b.jpg' -m center",
+        ),
+        (
+            "image = \"/srv/it's.png\"",
+            r#"swaybg -i '/srv/it'\''s.png' -m fill"#,
+        ),
+    ] {
+        let config = wallpaper(text).unwrap();
+        assert_eq!(config.warnings.len(), 1, "{text}: {:?}", config.warnings);
+        let warning = &config.warnings[0];
+        assert!(warning.contains("[wallpaper]"), "{warning}");
+        assert!(warning.contains(line), "{text}: {warning}");
+    }
+    assert!(wallpaper("picture = \"/a.png\"").is_err());
+}
+
+#[test]
+fn xwayland_idle_timeout_is_unset_by_default_and_bounded() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.xwayland.idle_timeout, None);
+    assert!(config.xwayland.enabled);
+    let config = Config::from_toml("[xwayland]\nidle-timeout = 10", &no_env).unwrap();
+    assert_eq!(config.xwayland.idle_timeout, Some(10));
+    for text in ["idle-timeout = 0", "idle-timeout = 3601"] {
+        let error = Config::from_toml(&format!("[xwayland]\n{text}"), &no_env).unwrap_err();
+        assert!(error.contains("xwayland.idle-timeout"), "{error}");
+    }
+    assert!(Config::from_toml("[xwayland]\nidle-timeout = -1", &no_env).is_err());
+}
+
+#[test]
+fn the_hot_corner_is_top_left_at_once_by_default_and_bounded() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.overview.hot_corner_position, Corner::TopLeft);
+    assert_eq!(config.overview.hot_corner_pressure, 0);
+    assert_eq!(config.overview.hot_corner_delay, 0);
+    let config = Config::from_toml(
+        "[overview]\nhot-corner-position = \"bottom-left\"\nhot-corner-pressure = 80",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.overview.hot_corner_position, Corner::BottomLeft);
+    assert_eq!(config.overview.hot_corner_pressure, 80);
+    for (text, key) in [
+        ("hot-corner-pressure = 2001", "overview.hot-corner-pressure"),
+        ("hot-corner-delay = 5001", "overview.hot-corner-delay"),
+    ] {
+        let error = Config::from_toml(&format!("[overview]\n{text}"), &no_env).unwrap_err();
+        assert!(error.contains(key), "{error}");
+    }
+    assert!(Config::from_toml("[overview]\nhot-corner-position = \"left\"", &no_env).is_err());
+}
+
+#[test]
+fn the_overviews_close_button_is_top_right_by_default() {
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(
+        config.overview.close_button_position,
+        ClosePosition::TopRight
+    );
+    let config = Config::from_toml(
+        "[overview]\nclose-button-position = \"top-center\"",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(
+        config.overview.close_button_position,
+        ClosePosition::TopCenter
+    );
+    assert!(Config::from_toml("[overview]\nclose-button-position = \"center\"", &no_env).is_err());
+}
+
+#[test]
+fn the_render_gpu_is_picked_unless_one_is_named() {
+    assert_eq!(Config::from_toml("", &no_env).unwrap().render_gpu, None);
+    let config = Config::from_toml(
+        "render-gpu = \"/dev/dri/by-path/pci-0000:01:00.0-card\"",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(
+        config.render_gpu.as_deref(),
+        Some(std::path::Path::new(
+            "/dev/dri/by-path/pci-0000:01:00.0-card"
+        ))
+    );
+    let err = Config::from_toml("render-gpu = \"card1\"", &no_env).unwrap_err();
+    assert!(err.contains("/dev/dri"), "{err}");
+    assert!(Config::from_toml("render-gpu = 1", &no_env).is_err());
+}
+
+#[test]
+fn other_gpus_are_off_unless_asked_for() {
+    assert!(!Config::from_toml("", &no_env).unwrap().other_gpus);
+    let config = Config::from_toml("other-gpus = true", &no_env).unwrap();
+    assert!(config.other_gpus);
+    assert!(Config::from_toml("other-gpus = 2", &no_env).is_err());
+}
+
+#[test]
+fn tearing_is_allowed_unless_turned_off() {
+    assert!(Config::from_toml("", &no_env).unwrap().tearing);
+    assert!(
+        !Config::from_toml("tearing = false", &no_env)
+            .unwrap()
+            .tearing
+    );
+}
+
+#[test]
+fn rendering_late_is_on_unless_turned_off() {
+    assert!(Config::from_toml("", &no_env).unwrap().render_late);
+    let config = Config::from_toml("render-late = false", &no_env).unwrap();
+    assert!(!config.render_late);
+    assert!(Config::from_toml("render-late = 0", &no_env).is_err());
+}
+
+#[test]
+fn direct_scanout_is_on_unless_turned_off() {
+    assert!(Config::from_toml("", &no_env).unwrap().direct_scanout);
+    let config = Config::from_toml("direct-scanout = false", &no_env).unwrap();
+    assert!(!config.direct_scanout);
+    assert!(Config::from_toml("direct-scanout = 0", &no_env).is_err());
+}
+
+#[test]
+fn corners_default_to_gtks_and_are_bounded() {
+    // GTK's own windows: 8 px, the top corners only.
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(config.corner_radius, 8);
+    assert_eq!(config.rounded_corners, crate::rounded::Corners::Top);
+    let config = Config::from_toml("corner-radius = 12", &no_env).unwrap();
+    assert_eq!(config.corner_radius, 12);
+    let config = Config::from_toml("rounded-corners = \"all\"", &no_env).unwrap();
+    assert_eq!(config.rounded_corners, crate::rounded::Corners::All);
+    let err = Config::from_toml("rounded-corners = \"bottom\"", &no_env).unwrap_err();
+    assert!(err.contains("unknown variant `bottom`"), "{err}");
+    assert!(
+        Config::from_toml("corner-radius = 0", &no_env)
+            .unwrap()
+            .corner_radius
+            == 0
+    );
+    assert!(Config::from_toml("corner-radius = 65", &no_env).is_err());
+    assert!(Config::from_toml("corner-radius = -1", &no_env).is_err());
+}
+
+#[test]
+fn gaps_default_to_none_and_are_bounded() {
+    assert_eq!(Config::from_toml("", &no_env).unwrap().gaps, 0);
+    assert_eq!(Config::from_toml("gaps = 12", &no_env).unwrap().gaps, 12);
+    let err = Config::from_toml("gaps = 129", &no_env).unwrap_err();
+    assert!(err.contains("gaps = 129: must be 0 to 128"), "{err}");
+    assert!(Config::from_toml("gaps = -1", &no_env).is_err());
+}
+
+#[test]
+fn animations_are_on_by_default_and_configurable() {
+    use std::time::Duration;
+    use AnimationKind::*;
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(
+        config.animations.duration(WindowOpen),
+        Some(Duration::from_millis(200))
+    );
+    assert_eq!(
+        config.animations.duration(Workspace),
+        Some(Duration::from_millis(250))
+    );
+
+    let config = Config::from_toml(
+        "[animations]\nspeed = 2\nminimize = false\nlayer = 100\nworkspace = true",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.animations.duration(Minimize), None);
+    assert_eq!(
+        config.animations.duration(Workspace),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(
+        config.animations.duration(Layer),
+        Some(Duration::from_millis(200))
+    );
+    assert_eq!(
+        config.animations.duration(WindowClose),
+        Some(Duration::from_millis(360))
+    );
+
+    let off = Config::from_toml("[animations]\nenabled = false", &no_env).unwrap();
+    assert!(AnimationKind::ALL
+        .iter()
+        .all(|kind| off.animations.duration(*kind).is_none()));
+
+    let err = |text| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err("[animations]\nspeed = 0").contains("outside"));
+    assert!(err("[animations]\nlayer = 5000").contains("1 to 1000"));
+    assert!(err("[animations]\nlayer = 0").contains("false turns it off"));
+    assert!(err("[animations]\nfade = 100").contains("unknown field"));
+    // The form it used to take.
+    assert!(err("[animations]\nlayer = { duration = 100 }").contains("a duration in ms"));
+}
+
+#[test]
+fn rules_are_read_in_order() {
+    use crate::rules::{resolve_layer, resolve_window};
+    let config = Config::from_toml(
+        r#"
+        [[window-rule]]
+        app-id = "foot"
+        animations = false
+
+        [[layer-rule]]
+        namespace = "shell-*"
+        blur = true
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    assert!(
+        !resolve_window(&config.window_rules, "foot", "", "").animates(AnimationKind::WindowOpen)
+    );
+    assert_eq!(
+        resolve_layer(&config.layer_rules, "shell-osd").blur,
+        Some(true)
+    );
+    let err = |text| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err("[[window-rule]]\nclass = \"x\"").contains("unknown field"));
+    assert!(err("[[layer-rule]]\nnamespace = 3").contains("invalid type"));
+}
+
+#[test]
+fn workspaces_have_a_count_and_bindings() {
+    use WorkspaceTarget::{Back, Index, Next, Prev};
+    let config = Config::from_toml("", &no_env).unwrap();
+    // config.example.toml's four.
+    assert_eq!(config.workspaces, 4);
+    let alt = mods(false, true, false, false);
+    let alt_shift = mods(false, true, true, false);
+    assert_eq!(
+        config.action_for(Keysym::_3, &alt),
+        Some(Action::Workspace(Index(2)))
+    );
+    assert_eq!(
+        config.action_for(Keysym::_1, &alt_shift),
+        Some(Action::MoveToWorkspace(Index(0), false))
+    );
+    // Only as many digits as there are workspaces.
+    assert_eq!(config.action_for(Keysym::_5, &alt), None);
+    assert_eq!(config.action_for(Keysym::_5, &alt_shift), None);
+    assert_eq!(
+        config.action_for(Keysym::Page_Down, &alt),
+        Some(Action::Workspace(Next))
+    );
+    assert_eq!(
+        config.action_for(Keysym::Page_Up, &alt_shift),
+        Some(Action::MoveToWorkspace(Prev, false))
+    );
+
+    let config = Config::from_toml(
+        r#"
+        workspaces = 6
+        [bindings]
+        "Mod+F1" = "workspace 6"
+        "Mod+F2" = "move-to-workspace-next"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.workspaces, 6);
+    assert_eq!(
+        config.action_for(Keysym::_6, &alt),
+        Some(Action::Workspace(Index(5)))
+    );
+    assert_eq!(config.action_for(Keysym::_7, &alt), None);
+    assert_eq!(
+        config.action_for(Keysym::F1, &alt),
+        Some(Action::Workspace(Index(5)))
+    );
+    assert_eq!(
+        config.action_for(Keysym::F2, &alt),
+        Some(Action::MoveToWorkspace(Next, false))
+    );
+
+    assert!(Config::from_toml("workspaces = 0", &no_env).is_err());
+    assert!(Config::from_toml("workspaces = 33", &no_env).is_err());
+    let bad = |action: &str| {
+        Config::from_toml(&format!("[bindings]\n\"Mod+F1\" = \"{action}\""), &no_env).is_err()
+    };
+    assert!(bad("workspace 0"));
+    assert!(bad("workspace"));
+    assert!(bad("workspaces 2"));
+    assert!(bad("move-to-workspace-up"));
+    assert!(bad("workspace 2 follow"));
+    assert!(bad("move-to-workspace 2 along"));
+
+    // "back": the workspace shown before; "follow": the view goes along.
+    let parse = |text| Action::parse(text).unwrap();
+    assert_eq!(parse("workspace back"), Some(Action::Workspace(Back)));
+    assert_eq!(
+        parse("move-to-workspace back"),
+        Some(Action::MoveToWorkspace(Back, false))
+    );
+    assert_eq!(
+        parse("move-to-workspace 3 follow"),
+        Some(Action::MoveToWorkspace(Index(2), true))
+    );
+    assert_eq!(
+        parse("move-to-workspace-next follow"),
+        Some(Action::MoveToWorkspace(Next, true))
+    );
+}
+
+#[test]
+fn switch_layout_takes_next_prev_or_a_number_from_1() {
+    use LayoutTarget::{Index, Next, Prev};
+    let parse = |text| Action::parse(text).unwrap();
+    assert_eq!(
+        parse("switch-layout next"),
+        Some(Action::SwitchLayout(Next))
+    );
+    assert_eq!(
+        parse("switch-layout prev"),
+        Some(Action::SwitchLayout(Prev))
+    );
+    assert_eq!(
+        parse("switch-layout 2"),
+        Some(Action::SwitchLayout(Index(1)))
+    );
+    assert!(Action::parse("switch-layout 0").is_err());
+    assert!(Action::parse("switch-layout up").is_err());
+}
+
+#[test]
+fn the_monitors_power_actions_parse() {
+    assert_eq!(
+        Action::parse("power-off-monitors").unwrap(),
+        Some(Action::PowerOffMonitors)
+    );
+    assert_eq!(
+        Action::parse("power-on-monitors").unwrap(),
+        Some(Action::PowerOnMonitors)
+    );
+}
+
+#[test]
+fn gestures_have_defaults_and_can_be_changed() {
+    let swipe = |fingers, direction| Gesture { fingers, direction };
+    let config = Config::from_toml("", &no_env).unwrap();
+    assert_eq!(
+        config.gesture_action(swipe(3, SwipeDirection::Left)),
+        Some(Action::CycleFocus)
+    );
+    assert!(config.handles_swipes(3));
+    assert!(config.handles_swipes(4));
+    assert!(!config.handles_swipes(5));
+
+    let config = Config::from_toml(
+        r#"
+        [gestures]
+        "swipe-3-down" = "minimize"
+        "swipe-3-up" = "none"
+        "swipe-4-left" = "snap-left"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(
+        config.gesture_action(swipe(3, SwipeDirection::Down)),
+        Some(Action::Minimize)
+    );
+    assert_eq!(config.gesture_action(swipe(3, SwipeDirection::Up)), None);
+    assert_eq!(
+        config.gesture_action(swipe(4, SwipeDirection::Left)),
+        Some(Action::Snap(Side::Left))
+    );
+    assert!(config.handles_swipes(4));
+
+    let err = |text| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err(r#"gestures = { "swipe-2-left" = "close" }"#).contains("unknown gesture"));
+    assert!(err(r#"gestures = { "pinch-3-in" = "close" }"#).contains("unknown gesture"));
+    assert!(err(r#"gestures = { "swipe-3-left" = "fly" }"#).contains("unknown action"));
+}
+
+#[test]
+fn default_mod_applies_only_when_unset() {
+    let config = Config::parse("", &no_env, ModKey::Super).unwrap();
+    assert_eq!(config.mod_key, ModKey::Super);
+    let logo = mods(false, false, false, true);
+    assert_eq!(
+        config.action_for(Keysym::Return, &logo),
+        Some(Action::Terminal)
+    );
+    let config = Config::parse(r#"mod = "alt""#, &no_env, ModKey::Super).unwrap();
+    assert_eq!(config.mod_key, ModKey::Alt);
+    let env = |name: &str| (name == "PILA_MOD").then(|| "ctrl".to_string());
+    let config = Config::parse("", &env, ModKey::Super).unwrap();
+    assert_eq!(config.mod_key, ModKey::Ctrl);
+}
+
+#[test]
+fn the_removed_internal_display_key_is_refused_by_name() {
+    let error = Config::from_toml("disable-internal-display = true", &no_env).unwrap_err();
+    assert!(error.contains("disable-internal-display"), "{error}");
+}
+
+#[test]
+fn the_most_specific_output_section_wins() {
+    let config = Config::from_toml(
+        r#"
+        [[output]]
+        name = "DP-1"
+        scale = 1.25
+        [[output]]
+        name = "GSM 27GL850"
+        scale = 1.5
+        [[output]]
+        name = "GSM 27GL850 ABC"
+        scale = 2.0
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    let monitor = |serial: Option<&str>| Monitor {
+        make: "GSM".into(),
+        model: "27GL850".into(),
+        serial: serial.map(str::to_string),
+    };
+    let scale =
+        |name: &str, monitor: Option<&Monitor>| config.output(name, monitor).and_then(|c| c.scale);
+    assert_eq!(scale("DP-1", Some(&monitor(Some("ABC")))), Some(2.0));
+    assert_eq!(scale("DP-2", Some(&monitor(Some("ABC")))), Some(2.0));
+    assert_eq!(scale("DP-1", Some(&monitor(Some("XYZ")))), Some(1.5));
+    assert_eq!(scale("DP-1", Some(&monitor(None))), Some(1.5));
+    assert_eq!(scale("DP-1", None), Some(1.25));
+    assert_eq!(scale("DP-2", None), None);
+    let other = Monitor {
+        make: "DEL".into(),
+        model: "U2720Q".into(),
+        serial: None,
+    };
+    assert_eq!(scale("DP-1", Some(&other)), Some(1.25));
+}
+
+/// `allow-when-locked = true` lets a spawn binding run on the lock screen;
+/// the example's volume, brightness and media keys have it.
+#[test]
+fn a_spawn_binding_may_run_while_locked() {
+    let none = mods(false, false, false, false);
+    let config = Config::from_toml(
+        "[bindings]\n\
+         \"F6\" = { action = \"spawn yes\", allow-when-locked = true }\n\
+         \"F7\" = \"spawn no\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert!(config.runs_when_locked(Keysym::F6, &none));
+    assert!(!config.runs_when_locked(Keysym::F7, &none));
+
+    let defaults = Config::from_toml("", &no_env).unwrap();
+    for key in [
+        Keysym::XF86_AudioRaiseVolume,
+        Keysym::XF86_AudioLowerVolume,
+        Keysym::XF86_AudioMute,
+        Keysym::XF86_AudioMicMute,
+        Keysym::XF86_MonBrightnessUp,
+        Keysym::XF86_MonBrightnessDown,
+        Keysym::XF86_AudioPlay,
+        Keysym::XF86_AudioPause,
+        Keysym::XF86_AudioNext,
+        Keysym::XF86_AudioPrev,
+        Keysym::XF86_AudioStop,
+    ] {
+        assert!(defaults.runs_when_locked(key, &none), "{key:?}");
+    }
+
+    // Other actions would act on what the lock hides.
+    let err = Config::from_toml(
+        "[bindings]\n\"F8\" = { action = \"close\", allow-when-locked = true }\n",
+        &no_env,
+    )
+    .unwrap_err();
+    assert!(err.contains("allow-when-locked"), "{err}");
+}
+
+#[test]
+fn example_config_is_valid() {
+    if let Err(err) = Config::from_toml(EXAMPLE, &no_env) {
+        panic!("config.example.toml: {err}");
+    }
+}
+
+/// The Noctalia preset (`resources/noctalia.toml`, installed next to
+/// config.example.toml): valid, Noctalia started, its launcher, lock, rules
+/// and permission, and none of the default tools it replaces left running or
+/// bound.
+#[test]
+fn the_noctalia_preset_puts_noctalia_in_the_default_tools_place() {
+    let config = Config::from_toml(include_str!("../../resources/noctalia.toml"), &no_env)
+        .unwrap_or_else(|err| panic!("resources/noctalia.toml: {err}"));
+    assert_eq!(config.autostart, ["noctalia"]);
+    assert_eq!(config.gaps, 12);
+    assert_eq!(
+        config.launcher.as_deref(),
+        Some("noctalia msg panel-toggle launcher")
+    );
+    let spawned: Vec<&str> = config
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.action {
+            Action::Spawn(command) => Some(command.as_str()),
+            _ => None,
+        })
+        .collect();
+    // Locking starts with `noctalia`, the program that holds the lock: once
+    // it died, that binding still runs (`Pila::restarts_dead_locker`).
+    assert!(
+        spawned
+            .iter()
+            .any(|c| c.starts_with("noctalia ") && c.contains("noctalia msg session lock")),
+        "{spawned:?}"
+    );
+    let replaced = [
+        "swaybg",
+        "waybar",
+        "mako",
+        "fuzzel",
+        "swayidle",
+        "swaylock",
+        "grim",
+        "wpctl",
+        "brightnessctl",
+        "playerctl",
+    ];
+    for command in spawned {
+        let program = command.split_whitespace().next().unwrap_or_default();
+        assert!(!replaced.contains(&program), "a key still runs {command:?}");
+    }
+    let panel = crate::rules::resolve_layer(&config.layer_rules, "noctalia-panel");
+    assert_eq!(panel.animations, Some(false));
+    let settings =
+        crate::rules::resolve_window(&config.window_rules, "dev.noctalia.Noctalia", "", "");
+    assert_eq!(settings.title_bar, Some(true));
+    assert_eq!(
+        crate::permissions::evaluate(&config.permission_rules, &[], Some("/usr/bin/noctalia")),
+        crate::permissions::Decision::Allow
+    );
+    // Noctalia's colors, where its template writes them (the file's own
+    // comment, and `the_noctalia_colors_template_sets_every_color`).
+    let preset: ConfigFile = toml::from_str(include_str!("../../resources/noctalia.toml")).unwrap();
+    assert_eq!(
+        preset.include,
+        Some(vec!["noctalia-colors.toml".to_string()])
+    );
+}
+
+#[test]
+fn the_manual_and_man_page_list_every_default_binding() {
+    let manual = include_str!("../../docs/MANUAL.md");
+    let man = include_str!("../../docs/pila.1").replace("\\-", "-");
+    let example: ConfigFile = toml::from_str(EXAMPLE).unwrap();
+    let defaults = example.bindings.keys().chain(example.gestures.keys());
+    for keys in defaults {
+        assert!(
+            manual.contains(&format!("`{keys}`")),
+            "docs/MANUAL.md doesn't list the default {keys:?}"
+        );
+        assert!(
+            man.contains(keys),
+            "docs/pila.1 doesn't list the default {keys:?}"
+        );
+    }
+}
+
+/// `config` with its bindings and gestures in one order, for comparing
+/// configs whose bindings came in another.
+fn sorted(mut config: Config) -> String {
+    config.bindings.sort_by_key(|b| format!("{b:?}"));
+    config.gestures.sort_by_key(|g| format!("{g:?}"));
+    format!("{config:?}")
+}
+
+#[test]
+fn every_default_comes_from_the_example() {
+    // The code has none of its own: each active setting of the example
+    // taken out of it leaves an empty file's config without that
+    // setting, an error, rather than falling back to a value in the code.
+    // Not the bindings, gestures and environment variables (taking one
+    // out takes it away), nor
+    // `launcher`, `autostart` and `include`, which may be unset (none,
+    // nothing), nor
+    // the devices' options (unset, libinput's for the device).
+    let lines: Vec<&str> = EXAMPLE.lines().collect();
+    let mut table = String::new();
+    let mut checked = 0;
+    for (n, line) in lines.iter().enumerate() {
+        if line.starts_with('[') {
+            table = line.trim_matches(['[', ']']).to_string();
+            continue;
+        }
+        let Some((key, _)) = line.split_once(" = ") else {
+            continue;
+        };
+        let free = [
+            "bindings",
+            "gestures",
+            "environment",
+            "input.touchpad",
+            "input.mouse",
+            "input.trackpoint",
+        ]
+        .contains(&table.as_str())
+            || (table.is_empty() && ["launcher", "autostart", "include"].contains(&key));
+        if line.starts_with('#') || free {
+            continue;
+        }
+        let mut without = lines.clone();
+        without.remove(n);
+        let err = Config::parse_with("", &without.join("\n"), &no_env, ModKey::Alt)
+            .err()
+            .unwrap_or_else(|| {
+                panic!(
+                    "config.example.toml:{}: without {line:?}, the code has a value of its own",
+                    n + 1
+                )
+            });
+        let name = if table.is_empty() {
+            key.to_string()
+        } else {
+            format!("{table}.{key}")
+        };
+        assert!(
+            err.contains(&format!("{name} isn't set")) || err.contains(&format!("[{table}]")),
+            "config.example.toml:{}: {err}",
+            n + 1
+        );
+        checked += 1;
+    }
+    // At least as many as config.example.toml had when this was written:
+    // the lines are still found.
+    assert!(checked >= 38, "only {checked} defaults found");
+}
+
+#[test]
+fn the_example_as_ones_own_file_changes_nothing() {
+    // Pila writes it on the first run: its bindings then come twice,
+    // once as the defaults and once as the file's own, to the same end.
+    let empty = Config::from_toml("", &no_env).unwrap();
+    let example = Config::from_toml(EXAMPLE, &no_env).unwrap();
+    assert_eq!(sorted(example), sorted(empty));
+}
+
+#[test]
+fn a_file_with_only_some_settings_keeps_the_examples_others() {
+    let config = Config::from_toml(
+        "workspaces = 6\n[shadow]\nsize = 10\n[input.touchpad]\nnatural-scroll = true\n[bindings]\n\"Mod+X\" = \"close\"\n",
+        &no_env,
+    )
+    .unwrap();
+    let example = Config::default();
+    assert_eq!(config.workspaces, 6);
+    assert_eq!(config.shadow.size, 10);
+    assert_eq!(config.shadow.offset, example.shadow.offset);
+    assert_eq!(config.input.touchpad.natural_scroll, Some(true));
+    assert_eq!(config.input.touchpad.tap, example.input.touchpad.tap);
+    let alt = mods(false, true, false, false);
+    assert_eq!(
+        config.action_for(Keysym::x, &alt),
+        Some(Action::CloseFocused)
+    );
+    assert_eq!(
+        config.action_for(Keysym::Return, &alt),
+        Some(Action::Terminal)
+    );
+    // `true` is the example's duration.
+    let on = Config::from_toml("[animations]\nwindow-open = true", &no_env).unwrap();
+    assert_eq!(on.animations, example.animations);
+    // default-bindings = false leaves out the example's bindings.
+    let own = Config::from_toml(
+        "default-bindings = false\n[bindings]\n\"Mod+X\" = \"close\"\n",
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(own.bindings.len(), 1);
+    assert!(own.gestures.is_empty());
+}
+
+#[test]
+fn the_examples_come_before_the_value_they_would_replace() {
+    // In each table, a commented-out `key = ...` comes before the active
+    // line of that key, never after it.
+    let key_of = |line: &str| -> Option<String> {
+        let (key, _) = line.split_once('=')?;
+        let key = key.trim();
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-+\"".contains(c);
+        (!key.is_empty() && key.chars().all(plain)).then(|| key.to_string())
+    };
+    let mut table = String::from("the top level");
+    let mut active = std::collections::HashSet::new();
+    for (number, line) in EXAMPLE.lines().enumerate() {
+        if line.starts_with('[') {
+            table = line.to_string();
+            continue;
+        }
+        if let Some(example) = line.strip_prefix("# ") {
+            if let Some(key) = key_of(example) {
+                assert!(
+                    !active.contains(&(table.clone(), key.clone())),
+                    "line {}: the example of {key} in {table} comes after its active line",
+                    number + 1
+                );
+            }
+        } else if let Some(key) = key_of(line) {
+            active.insert((table.clone(), key));
+        }
+    }
+}
+
+#[test]
+fn example_lines_uncomment_into_their_tables() {
+    // A tester took the `#` off a line of the bindings' list, which then
+    // sat above [bindings] and so landed in [input.mouse].
+    let example = EXAMPLE;
+    let uncomment = |line: &str| {
+        assert!(example.contains(line), "{line:?} not in the example");
+        example.replacen(line, line.trim_start_matches("# "), 1)
+    };
+    let text = uncomment(r#"# "Mod+Shift+Return" = "spawn kitty -e htop""#);
+    let config = Config::from_toml(&text, &no_env)
+        .unwrap_or_else(|err| panic!("an example binding uncommented: {err}"));
+    assert!(config
+        .bindings
+        .iter()
+        .any(|b| b.action == Action::Spawn("kitty -e htop".into())));
+    let text = uncomment(r#"# "swipe-5-left" = "snap-left""#);
+    if let Err(err) = Config::from_toml(&text, &no_env) {
+        panic!("an example gesture uncommented: {err}");
+    }
+    let text = uncomment(r#"# LANGUAGE = "zh_CN:zh_Hans:zh"    # e.g."#);
+    let config = Config::from_toml(&text, &no_env)
+        .unwrap_or_else(|err| panic!("an example variable uncommented: {err}"));
+    assert!(config
+        .environment
+        .contains(&("LANGUAGE".to_string(), Some("zh_CN:zh_Hans:zh".to_string()))));
+}
+
+#[test]
+fn a_toml_error_starts_with_what_is_wrong() {
+    // Notifications show the first lines: they must say what's wrong,
+    // not a source snippet.
+    let err = Config::from_toml(
+        "[input.mouse]\n# natural-scroll = false\n  \"Mod+Return\" = \"terminal\"\n",
+        &no_env,
+    )
+    .unwrap_err();
+    let first = err.lines().next().unwrap();
+    assert!(first.contains("line 3"), "{err}");
+    assert!(first.contains("unknown field `Mod+Return`"), "{err}");
+    assert!(err.contains("[bindings]"), "{err}");
+    let err = Config::from_toml("[keyboard]\nrepeat-rate = \"x\"\n", &no_env).unwrap_err();
+    assert!(!err.contains("[bindings]"), "{err}");
+}
+
+#[test]
+fn a_bad_action_names_its_binding_as_written() {
+    // It used to name the parsed key combo, in Rust's debug form.
+    let err = Config::from_toml("[bindings]\n\"Mod+X\" = \"nope\"\n", &no_env).unwrap_err();
+    assert!(
+        err.starts_with("binding \"Mod+X\": unknown action"),
+        "{err}"
+    );
+    let err = Config::from_toml("[gestures]\n\"swipe-3-up\" = \"nope\"\n", &no_env).unwrap_err();
+    assert!(
+        err.starts_with("gesture \"swipe-3-up\": unknown action"),
+        "{err}"
+    );
+}
+
+#[test]
+fn example_rules_are_valid() {
+    // The commented-out rules at the end of config.example.toml, with
+    // their `# ` taken off.
+    let example = EXAMPLE;
+    let start = example
+        .find("# [[window-rule]]")
+        .expect("the example has rules");
+    let rules: String = example[start..]
+        .lines()
+        .map(|line| {
+            line.strip_prefix("# ")
+                .unwrap_or(line.trim_start_matches('#'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let config = match Config::from_toml(&rules, &no_env) {
+        Ok(config) => config,
+        Err(err) => panic!("config.example.toml's rules: {err}"),
+    };
+    assert!(config.window_rules.len() >= 3);
+    assert!(config.layer_rules.len() >= 2);
+    assert!(config.permission_rules.len() >= 2);
+}
+
+#[test]
+fn permissions_config_and_rules_are_parsed_and_validated() {
+    let defaults = Config::default();
+    assert!(!defaults.permissions.enforce);
+    assert!(defaults.permission_rules.is_empty());
+
+    let config = Config::from_toml(
+        r#"
+        [permissions]
+        enforce = true
+
+        [[permission]]
+        executable = "/usr/bin/grim"
+        access = "allow"
+
+        [[permission]]
+        executable = "/usr/bin/wf-*"
+        access = "ask"
+
+        [[permission]]
+        executable = "*"
+        access = "deny"
+        "#,
+        &no_env,
+    )
+    .unwrap();
+    assert!(config.permissions.enforce);
+    assert_eq!(config.permission_rules.len(), 3);
+    assert_eq!(config.permission_rules[0].executable, "/usr/bin/grim");
+    assert_eq!(config.permission_rules[0].access, PermissionAccess::Allow);
+    assert_eq!(config.permission_rules[1].access, PermissionAccess::Ask);
+    assert_eq!(config.permission_rules[2].access, PermissionAccess::Deny);
+
+    let err = |text| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err("[[permission]]\naccess = \"allow\"").contains("no executable"));
+    assert!(
+        err("[[permission]]\nexecutable = \"  \"\naccess = \"allow\"").contains("no executable")
+    );
+    assert!(err("[[permission]]\nexecutable = \"/usr/bin/grim\"").contains("no access"));
+    assert!(
+        err("[[permission]]\nexecutable = \"/usr/bin/grim\"\naccess = \"maybe\"")
+            .contains("unknown variant")
+    );
+}
+
+/// xkbcommon panics on a name with a NUL in it (TOML's "\u0000"), which
+/// crashed `--check-config`, the start and a reload: the file is refused
+/// instead (found from the `app_shortcuts` fuzz target's crash in a
+/// keysym's name).
+#[test]
+fn a_keymap_name_with_a_nul_is_refused() {
+    let no_env = |_: &str| None;
+    for key in ["layout", "variant", "model", "options"] {
+        let text = format!("[keyboard]\n{key} = \"us\\u0000\"\n");
+        let err = Config::from_toml(&text, &no_env).unwrap_err();
+        assert!(err.contains(&format!("keyboard.{key}")), "{err}");
+    }
+}
+
+#[test]
+fn keymaps_xkbcommon_doesnt_know_are_found() {
+    let kb = |layout: &str| KeyboardConfig {
+        layout: layout.into(),
+        ..Config::default().keyboard
+    };
+    assert_eq!(check_keymap(&kb("us")), Ok(()));
+    let err = check_keymap(&kb("en")).unwrap_err();
+    assert!(err.contains(r#"layout "en""#), "{err}");
+}
+
+#[test]
+fn keymaps_are_described_by_what_is_set() {
+    let kb = KeyboardConfig {
+        layout: "en".into(),
+        variant: "altgr-intl".into(),
+        ..Config::default().keyboard
+    };
+    assert_eq!(
+        keymap_description(&kb),
+        r#"layout "en", variant "altgr-intl""#
+    );
+    let kb = KeyboardConfig {
+        layout: "us,es".into(),
+        options: Some("grp:alt_shift_toggle".into()),
+        ..Config::default().keyboard
+    };
+    assert_eq!(
+        keymap_description(&kb),
+        r#"layout "us,es", options "grp:alt_shift_toggle""#
+    );
+}
+
+#[test]
+fn mistakes_are_reported() {
+    let err = |text| Config::from_toml(text, &no_env).unwrap_err();
+    assert!(err(r#"mod = "hyper""#).contains("unknown modifier"));
+    assert!(err(r#"bindings = { "Mod+Nope" = "quit" }"#).contains("unknown key"));
+    assert!(err(r#"bindings = { "Mod+Q" = "explode" }"#).contains("unknown action"));
+    assert!(err(r#"terminl = "foot""#).contains("unknown field"));
+    assert!(err("[[output]]\nname = \"DP-1\"\nscale = 0").contains("outside"));
+    assert!(err("[[output]]\nname = \"DP-1\"\nmode = \"big\"").contains("bad mode"));
+    assert!(err("[[output]]\nscale = 2").contains("no name"));
+    assert!(err("[input.mouse]\naccel-speed = 2.0").contains("outside"));
+    assert!(err("[input.touchpad]\nclick-method = \"tap\"").contains("unknown variant"));
+    assert!(err("[input.touchpad]\nnatural = true").contains("unknown field"));
+    assert!(err("[input.trackpoint]\nscroll-factor = 0").contains("outside"));
+    assert!(err("[input.mouse]\nscroll-factor = 11").contains("outside"));
+    assert!(err("[input.mouse]\nscroll-method = \"wheel\"").contains("unknown variant"));
+}
+
+/// `include`'s files in a fresh directory: the config file's text and each
+/// included one's, by name.
+fn read_with_includes(
+    name: &str,
+    config: &str,
+    included: &[(&str, &str)],
+) -> Result<Config, String> {
+    let dir = TempDir::new(name);
+    let path = dir.0.join("config.toml");
+    std::fs::write(&path, config).unwrap();
+    for (file, text) in included {
+        std::fs::write(dir.0.join(file), text).unwrap();
+    }
+    Config::read(Some(&path), ModKey::Alt)
+}
+
+#[test]
+fn included_tables_merge_and_the_config_file_wins() {
+    let config = read_with_includes(
+        "include-merge",
+        "include = [\"colors.toml\"]\nterminal = \"foot\"\n[colors]\nbar = \"#00ff00\"\n",
+        &[(
+            "colors.toml",
+            "terminal = \"xterm\"\n[colors]\nbar = \"#ff0000\"\nicon = \"#0000ff\"\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        config.terminal.as_deref(),
+        Some("foot"),
+        "the config file's"
+    );
+    assert_eq!(config.colors.bar, [0.0, 1.0, 0.0, 1.0], "the config file's");
+    assert_eq!(config.colors.icon, [0.0, 0.0, 1.0], "the included file's");
+    // The rest of [colors] is the example's.
+    assert_eq!(config.colors.hover, Config::default().colors.hover);
+    assert!(config.includes[0].ends_with("colors.toml"));
+}
+
+#[test]
+fn a_list_comes_whole_from_one_file_and_later_includes_win() {
+    let config = read_with_includes(
+        "include-lists",
+        "include = [\"a.toml\", \"b.toml\"]\nautostart = [\"mako\"]\n",
+        &[
+            (
+                "a.toml",
+                "autostart = [\"waybar\", \"swaybg\"]\nlauncher = \"fuzzel\"\n",
+            ),
+            ("b.toml", "launcher = \"wofi\"\n"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.autostart, ["mako"]);
+    assert_eq!(config.launcher.as_deref(), Some("wofi"));
+}
+
+#[test]
+fn bindings_come_from_every_file() {
+    let config = read_with_includes(
+        "include-bindings",
+        "include = [\"keys.toml\"]\n[bindings]\n\"Mod+F11\" = \"spawn foot\"\n",
+        &[("keys.toml", "[bindings]\n\"Mod+F12\" = \"spawn xterm\"\n")],
+    )
+    .unwrap();
+    assert_eq!(config.bindings.len(), Config::default().bindings.len() + 2);
+}
+
+#[test]
+fn a_missing_include_is_skipped_but_kept_to_watch() {
+    let config = read_with_includes(
+        "include-missing",
+        "include = [\"noctalia-colors.toml\"]\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.colors.bar, Config::default().colors.bar);
+    assert_eq!(config.includes.len(), 1);
+    assert!(config.includes[0].ends_with("noctalia-colors.toml"));
+}
+
+#[test]
+fn include_paths_are_relative_to_the_config_or_home() {
+    let dir = Path::new("/etc/pila");
+    assert_eq!(
+        resolve_include(dir, "a.toml"),
+        Path::new("/etc/pila/a.toml")
+    );
+    assert_eq!(
+        resolve_include(dir, "/tmp/a.toml"),
+        Path::new("/tmp/a.toml")
+    );
+    if let Some(home) = std::env::var_os("HOME") {
+        assert_eq!(
+            resolve_include(dir, "~/a.toml"),
+            Path::new(&home).join("a.toml")
+        );
+    }
+    assert_eq!(config_dir(Some(Path::new("config.toml"))), Path::new("."));
+}
+
+#[test]
+fn an_included_file_includes_nothing() {
+    let err = read_with_includes(
+        "include-nested",
+        "include = [\"a.toml\"]\n",
+        &[("a.toml", "include = [\"b.toml\"]\n"), ("b.toml", "")],
+    )
+    .unwrap_err();
+    assert!(err.contains("a.toml: include:"), "{err}");
+}
+
+#[test]
+fn an_error_in_an_included_file_says_which_and_where() {
+    let err = read_with_includes(
+        "include-error",
+        "include = [\"colors.toml\"]\n",
+        &[("colors.toml", "[colors]\n\nbar = 5\n")],
+    )
+    .unwrap_err();
+    assert!(err.contains("colors.toml: line 3"), "{err}");
+    let err = read_with_includes(
+        "include-bad-color",
+        "include = [\"colors.toml\"]\n",
+        &[("colors.toml", "[colors]\nbar = \"red\"\n")],
+    )
+    .unwrap_err();
+    assert!(err.contains("colors.bar"), "{err}");
+}
+
+#[test]
+fn the_watch_follows_include_as_far_as_it_reads() {
+    let dir = TempDir::new("include-paths");
+    let path = dir.0.join("config.toml");
+    // Invalid otherwise (an unknown key), `include` still counts.
+    std::fs::write(&path, "include = [\"a.toml\"]\nnot-a-key = 1\n").unwrap();
+    assert_eq!(Config::include_paths(&path), [dir.0.join("a.toml")]);
+    std::fs::write(&path, "include = 5\n").unwrap();
+    assert!(Config::include_paths(&path).is_empty());
+}
+
+/// Noctalia's template for Pila's colors (`resources/noctalia-template.toml`),
+/// rendered with one color for every token, is a config that sets every
+/// `[colors]` key: a new key without its line fails here.
+#[test]
+fn the_noctalia_colors_template_sets_every_color() {
+    let template = include_str!("../../resources/noctalia-template.toml");
+    let mut rendered = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rendered.push_str(&rest[..start]);
+        let end = start + rest[start..].find("}}").expect("a closed {{");
+        let token = &rest[start + 2..end];
+        rendered.push_str(if token.trim().ends_with(".hex_stripped") {
+            "102030"
+        } else {
+            assert!(token.trim().ends_with(".hex"), "{token}: as #rrggbb");
+            "#102030"
+        });
+        rest = &rest[end + 2..];
+    }
+    rendered.push_str(rest);
+    let config = Config::from_toml(&rendered, &no_env)
+        .unwrap_or_else(|err| panic!("resources/noctalia-template.toml: {err}\n{rendered}"));
+    let table: toml::Table = toml::from_str(&rendered).unwrap();
+    let written: Vec<&str> = table["colors"]
+        .as_table()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for (key, _) in config.colors.named() {
+        assert!(
+            written.contains(&key),
+            "resources/noctalia-template.toml lacks colors.{key}"
+        );
+    }
+}
+
+/// The `config.toml` Pila writes on first start (the example) sets every
+/// color: an `include` added to it changes none, and that's said.
+#[test]
+fn an_include_the_config_file_overrides_whole_is_a_warning() {
+    let config = EXAMPLE.replace("\ninclude = []\n", "\ninclude = [\"colors.toml\"]\n");
+    assert_ne!(config, EXAMPLE);
+    let read = read_with_includes(
+        "include-overridden",
+        &config,
+        &[(
+            "colors.toml",
+            "[colors]\nbar = \"#102030\"\nicon = \"#ffffff\"\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        read.colors.bar,
+        Config::default().colors.bar,
+        "the config file's"
+    );
+    let warning = read.warnings.join("\n");
+    assert!(
+        warning.contains("colors.toml") && warning.contains("[colors]"),
+        "{warning}"
+    );
+}
+
+/// An included file's table the config file sets only part of, or a key it
+/// leaves alone, is no warning.
+#[test]
+fn an_include_the_config_file_overrides_in_part_is_no_warning() {
+    let read = read_with_includes(
+        "include-partly",
+        "include = [\"colors.toml\"]\nterminal = \"foot\"\n[colors]\nbar = \"#00ff00\"\n",
+        &[(
+            "colors.toml",
+            "launcher = \"wofi\"\n[colors]\nbar = \"#102030\"\nicon = \"#ffffff\"\n",
+        )],
+    )
+    .unwrap();
+    assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    let read = read_with_includes(
+        "include-scalar",
+        "include = [\"a.toml\"]\nterminal = \"foot\"\n",
+        &[("a.toml", "terminal = \"xterm\"\n")],
+    )
+    .unwrap();
+    assert!(
+        read.warnings.join("").contains("`terminal`"),
+        "{:?}",
+        read.warnings
+    );
+}
+
+#[test]
+fn an_output_section_written_reads_back_the_same() {
+    use smithay::utils::Transform;
+    let config = OutputConfig {
+        mode: Some(ModeSpec {
+            width: 2560,
+            height: 1440,
+            refresh_hz: Some(143.912),
+        }),
+        scale: Some(1.25),
+        position: Some((-1280, 40)),
+        transform: Some(Transform::Flipped90),
+        enabled: Some(false),
+        adaptive_sync: Some(true),
+        primary: Some(true),
+        ..OutputConfig::named("DP-1")
+    };
+    assert_eq!(OutputFile::from(&config).validate(), Ok(config));
+    let bare = OutputConfig::named("eDP-1");
+    assert_eq!(OutputFile::from(&bare).validate(), Ok(bare));
+    for transform in [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ] {
+        assert_eq!(parse_transform(transform_name(transform)), Ok(transform));
+    }
+}

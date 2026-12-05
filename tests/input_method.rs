@@ -60,6 +60,7 @@ fn saw_key(client: &Client, key: u32, pressed: bool) -> bool {
 /// evdev keycodes.
 const KEY_Q: u32 = 16;
 const KEY_N: u32 = 49;
+const KEY_A: u32 = 30;
 
 #[test]
 fn an_app_gets_the_text_the_input_method_commits() {
@@ -193,6 +194,105 @@ fn bindings_run_before_the_input_method_sees_the_keys() {
     });
     ime.roundtrip();
     assert_eq!(count(&ime, "ime_grab", &format!("key: {KEY_N},")), 0);
+}
+
+/// The modifiers an input method's virtual keyboard sends after the keys
+/// they came with (fcitx5 echoes them) don't hold a modifier down that was
+/// let go: a Super it echoes late, after Super's release, doesn't make the
+/// next key a Super binding (a Mod+Tab that wouldn't end, a stuck Ctrl).
+#[test]
+fn modifiers_an_input_method_echoes_late_dont_stick() {
+    let (mut pila, app, _text_input, ime, input_method) = typing_in_a((10, 10, 2, 20));
+    let _grab = ime.grab_keyboard(&input_method);
+    pila.wait("the input method's grab", |s| {
+        s["keyboard_grab"] == "input_method"
+    });
+    let keyboard = virtual_keyboard(&ime, &keymap_of(&app));
+    ime.roundtrip();
+    pila.key_press("Super_L");
+    pila.key_release("Super_L");
+    pila.settle();
+    // Mod4, Super in every xkb keymap.
+    keyboard.modifiers(0x40, 0, 0, 0);
+    ime.roundtrip();
+    pila.settle();
+    pila.key("n");
+    pila.stays(
+        "a not minimized",
+        std::time::Duration::from_millis(300),
+        |s| window_in(s, "a").unwrap()["minimized"] == false,
+    );
+}
+
+/// The keys an input method hands back after the physical ones were let go
+/// (typing faster than it answers, or a quick Ctrl+a) keep the modifiers it
+/// sends with them: Ctrl+a selects all, not types an "a". The next physical
+/// key, though, has only the modifiers held on the keyboard.
+#[test]
+fn keys_an_input_method_hands_back_late_keep_their_modifiers() {
+    let (mut pila, app, _text_input, ime, input_method) = typing_in_a((10, 10, 2, 20));
+    let _grab = ime.grab_keyboard(&input_method);
+    pila.wait("the input method's grab", |s| {
+        s["keyboard_grab"] == "input_method"
+    });
+    let keyboard = virtual_keyboard(&ime, &keymap_of(&app));
+    ime.roundtrip();
+    pila.combo("Control_L+a");
+    pila.settle();
+    app.roundtrip();
+    app.clear_events();
+    // Control, as the input method got it, and the key it didn't use.
+    keyboard.modifiers(0x4, 0, 0, 0);
+    keyboard.key(1, KEY_A, 1);
+    ime.flush();
+    app.wait("a from the input method", |s| {
+        s.events.contains(&Ev::Key {
+            key: KEY_A,
+            pressed: true,
+        })
+    });
+    let events = app.events();
+    let at = events
+        .iter()
+        .position(|e| {
+            *e == Ev::Key {
+                key: KEY_A,
+                pressed: true,
+            }
+        })
+        .unwrap();
+    let held = events[..at].iter().rev().find_map(|e| match e {
+        Ev::Modifiers { depressed, .. } => Some(*depressed),
+        _ => None,
+    });
+    assert_eq!(held, Some(0x4), "{events:?}");
+    // Not released by the input method: the next physical key lets it go.
+    app.clear_events();
+    pila.key("b");
+    pila.settle();
+    app.roundtrip();
+    let events = app.events();
+    let last = events.iter().rev().find_map(|e| match e {
+        Ev::Modifiers { depressed, .. } => Some(*depressed),
+        _ => None,
+    });
+    assert_eq!(last, Some(0), "{events:?}");
+    // And the input method's next key has it again: a modifier of its own.
+    app.clear_events();
+    keyboard.key(3, KEY_A, 0);
+    ime.flush();
+    app.wait("a's release", |s| {
+        s.events.contains(&Ev::Key {
+            key: KEY_A,
+            pressed: false,
+        })
+    });
+    let events = app.events();
+    let held = events.iter().find_map(|e| match e {
+        Ev::Modifiers { depressed, .. } => Some(*depressed),
+        _ => None,
+    });
+    assert_eq!(held, Some(0x4), "{events:?}");
 }
 
 #[test]
@@ -920,6 +1020,34 @@ fn a_candidate_window_with_no_text_field_redraws_nothing() {
     pila.stays("no redraw", std::time::Duration::from_millis(200), |s| {
         s["outputs"][0]["frames"] == before["frames"] && s["outputs"][0]["idle"] == before["idle"]
     });
+}
+
+/// A locker whose text input was there before its lock surface took the
+/// keyboard: Smithay enters it with the keyboard, and with an input method
+/// running Pila leaves it at once, so the input method never types there.
+#[test]
+fn a_lockers_text_input_is_left_on_the_lock_screen_with_an_input_method() {
+    let (mut pila, _app, _text_input, ime, input_method) = typing_in_a((20, 30, 2, 20));
+    let _grab = ime.grab_keyboard(&input_method);
+    pila.wait("the input method's grab", |s| {
+        s["keyboard_grab"] == "input_method"
+    });
+    let locker = pila.client();
+    let _text_input = locker.text_input();
+    locker.roundtrip();
+    let lock = locker.lock_session();
+    let surf = locker.lock_surface(&lock, "HEADLESS-1", LOCK_COLOR);
+    locker.wait_surface_configured(surf);
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["keyboard_focus"] == "lock"
+    });
+    locker.wait_logged("text_input", "Enter");
+    locker.wait_logged("text_input", "Leave");
+    assert_eq!(
+        count(&locker, "text_input", "Enter"),
+        count(&locker, "text_input", "Leave")
+    );
 }
 
 #[test]

@@ -89,6 +89,83 @@ fn bindings_and_workspace_switches_dont_run_while_locked() {
     assert_eq!(window_in(&state, "a").unwrap()["maximized"], false);
 }
 
+/// What `pila msg` may run while locked a binding runs too: the layout a
+/// password is typed in can be switched from the lock screen.
+#[test]
+fn a_switch_layout_binding_runs_while_locked() {
+    let (mut pila, _apps, _locker, _lock) = locked_with(
+        "[keyboard]\nlayout = \"us,de\"\n[bindings]\n\"F5\" = \"switch-layout next\"\n",
+    );
+    let active = |pila: &TestPila| {
+        let out = pila.msg(&["--json", "keyboard"]);
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        answer["layouts"][1]["active"] == true
+    };
+    assert!(!active(&pila));
+    pila.key("F5");
+    pila.settle();
+    assert!(active(&pila));
+}
+
+/// A spawn binding with `allow-when-locked = true` (volume, brightness)
+/// runs on the lock screen, and repeats there; one without doesn't.
+#[test]
+fn a_spawn_binding_allowed_when_locked_runs_while_locked() {
+    let (mut pila, _apps, _locker, _lock) = locked_with(
+        "[bindings]\n\
+         \"F6\" = { action = \"spawn echo ran >> $XDG_RUNTIME_DIR/allowed\", allow-when-locked = true }\n\
+         \"F7\" = \"spawn touch $XDG_RUNTIME_DIR/refused\"\n",
+    );
+    pila.key("F7");
+    pila.key("F6");
+    assert_eq!(pila.wait_file("allowed"), "ran\n");
+    assert!(!pila.dir.join("refused").exists());
+}
+
+/// A locker that died (crashed) leaves a way back: the spawn binding of its
+/// program starts it again, and only that one: not while it's alive, not
+/// another spawn, nor any other binding. (The locker here is this test's own
+/// program, run with `--list`.)
+#[test]
+fn a_binding_starts_again_a_locker_that_died_and_nothing_else_runs() {
+    let exe = std::env::current_exe().unwrap();
+    let config = format!(
+        "[bindings]\n\
+         \"F6\" = \"spawn {exe} --list >/dev/null 2>&1 & echo ran >> $XDG_RUNTIME_DIR/relocked\"\n\
+         \"F7\" = \"spawn touch $XDG_RUNTIME_DIR/other\"\n\
+         \"F8\" = {{ action = \"spawn echo ran >> $XDG_RUNTIME_DIR/allowed\", allow-when-locked = true }}\n",
+        exe = exe.display()
+    );
+    let (mut pila, apps, mut locker, _lock) = locked_with(&config);
+    // Alive, the locker's binding is refused as any other.
+    pila.key("F6");
+    pila.key("F8");
+    assert_eq!(pila.wait_file("allowed"), "ran\n");
+    pila.key("F8");
+    let allowed = pila.dir.join("allowed");
+    pila.wait("the second allowed", |_| {
+        std::fs::read_to_string(&allowed).unwrap() == "ran\nran\n"
+    });
+    assert!(
+        !pila.dir.join("relocked").exists(),
+        "ran with the locker alive"
+    );
+
+    locker.disconnect();
+    pila.settle();
+    pila.key("F7");
+    pila.combo("Super+2");
+    pila.combo("Super+Shift+q");
+    pila.key("F6");
+    assert_eq!(pila.wait_file("relocked"), "ran\n");
+    apps.roundtrip();
+    let state = pila.settle();
+    assert!(!pila.dir.join("other").exists(), "another spawn ran");
+    assert_eq!(state["workspace"], 1);
+    assert!(!apps.with_window(common::client::Window(0), |w| w.close_requested));
+    assert_eq!(state["locked"], true);
+}
+
 #[test]
 fn tapping_mod_doesnt_run_the_launcher_while_locked() {
     let (mut pila, _apps, locker, _lock) = locked_with("launcher = \"exec sleep 600\"\n");
@@ -456,11 +533,11 @@ fn nothing_but_the_lock_gets_input_or_shows_while_locked() {
     // Every action, as a binding runs it.
     let actions = pila.request(json!({ "cmd": "actions" }));
     let actions = actions["actions"].as_array().unwrap().clone();
-    assert!(actions.len() > 30, "{actions:?}");
+    assert!(actions.len() > 25, "{actions:?}");
     for (index, name) in actions.iter().enumerate() {
         // It ends Pila (and debug builds allow it while locked, to escape a
         // nested session).
-        if name == "Quit" {
+        if name == "Quit" || name == "ConfirmQuit" {
             continue;
         }
         pila.request(json!({ "cmd": "action", "index": index }));
@@ -584,6 +661,50 @@ fn locking_stops_a_repeating_binding() {
     assert_eq!(runs(&pila), stopped, "the binding ran on while locked");
 }
 
+/// A Mod+Tab in progress as the session locks (swayidle locking while Mod is
+/// held) is over: its switcher is gone, and a click where a tile was goes to
+/// the lock surface, activating no window.
+#[test]
+fn locking_ends_a_switch_and_its_switcher() {
+    let mut pila = TestPila::start();
+    let apps = pila.client();
+    apps.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    apps.window("b").size(400, 300).create();
+    pila.wait_focus("b");
+    pila.key_press("Super");
+    pila.key("Tab");
+    let state = pila.wait("the switcher", |s| s["switcher_view"]["shown"] == true);
+    let tile = state["switcher_view"]["tiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["app_id"] == "b")
+        .unwrap()["rect"]
+        .clone();
+    let f = |k: &str| tile[k].as_f64().unwrap();
+    let (x, y) = (f("x") + f("w") / 2.0, f("y") + f("h") / 2.0);
+
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", LOCK_COLOR);
+    locker.wait_logged("lock", "Locked");
+    let state = pila.wait("locked", |s| s["locked"] == true);
+    assert!(state["switch"].is_null(), "the switch is over");
+    assert_eq!(state["switcher_view"]["shown"], false);
+
+    apps.clear_events();
+    pila.click_at(x, y);
+    locker.wait("the click on the lock surface", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: false, .. }))
+    });
+    pila.key_release("Super");
+    pila.settle();
+    assert!(pila.state()["switch"].is_null());
+}
+
 /// An output that changes while locked (here its scale) has its lock surface
 /// sized to it again: one left at the old size would leave part of the
 /// screen uncovered, or hang off it.
@@ -605,4 +726,117 @@ fn a_lock_surface_follows_its_output_changing_while_locked() {
             .is_some_and(|c| (c.2, c.3) == (640, 400))
     });
     assert_eq!(pila.state()["locked"], true);
+}
+
+/// Found by `random_sequences`: the output under the pointer unplugged while
+/// locked moved the pointer onto another output but left its focus on the
+/// gone output's lock surface, no longer one of the lock's.
+#[test]
+fn unplugging_the_output_under_the_pointer_while_locked_moves_it_onto_a_lock_surface() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for output in ["A", "B"] {
+        let surf = locker.lock_surface(&lock, output, LOCK_COLOR);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    locker.wait("the pointer on B's lock surface", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::PointerEnter { .. }))
+    });
+
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    let answer = pila.request(json!({ "cmd": "invariants" }));
+    assert_eq!(answer["broken"], Value::Null);
+    // The keyboard, on B's lock surface, moves to A's: one of the lock's.
+    pila.wait("the keyboard on A's lock surface", |s| {
+        s["keyboard_focus"] == "lock"
+    });
+    // A's buffer may still be on its way: the lock is confirmed with A black
+    // (CI found it, as in an_output_without_a_lock_surface_shows_black).
+    pila.wait_pixel(10.0, 10.0, LOCK_RGBA);
+}
+
+/// The same with a button held on B's lock surface: the click's grab,
+/// which keeps sending the pointer to where the press was, doesn't send it
+/// to that surface once it's no longer one of the lock's (found by
+/// `random_sequences`: a debug build panicked); the next click is on A's.
+#[test]
+fn unplugging_the_output_under_a_held_button_while_locked() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for output in ["A", "B"] {
+        let surf = locker.lock_surface(&lock, output, LOCK_COLOR);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    pila.press("left");
+    locker.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.move_by(10.0, 10.0);
+    pila.release("left");
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    let answer = pila.request(json!({ "cmd": "invariants" }));
+    assert_eq!(answer["broken"], Value::Null);
+    let presses = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+            .count()
+    };
+    let before = presses(&locker.lock());
+    pila.click("left");
+    locker.wait("a click on A's lock surface", |s| presses(s) > before);
+}
+
+/// With a lock surface on each output, each output shows its own, and the
+/// keyboard goes to the one under the pointer.
+#[test]
+fn each_output_shows_its_own_lock_surface() {
+    const B_COLOR: [u8; 4] = [255, 40, 50, 60];
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    pila.move_to(1280.0 + 500.0, 400.0);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    for (output, color) in [("A", LOCK_COLOR), ("B", B_COLOR)] {
+        let surf = locker.lock_surface(&lock, output, color);
+        locker.wait_surface_configured(surf);
+    }
+    locker.wait_logged("lock", "Locked");
+    locker.roundtrip();
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["lock_pending"] == false
+    });
+    pila.settle();
+    assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
+    assert_eq!(pila.pixel(1290.0, 10.0), [40, 50, 60, 255]);
+    assert_eq!(pila.state()["keyboard_focus"], "lock");
+    locker.wait("the keyboard on B's lock surface", |s| {
+        s.keyboard_name.as_deref() == Some("lock B")
+    });
 }

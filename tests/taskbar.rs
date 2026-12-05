@@ -43,6 +43,28 @@ fn the_list_announces_windows_their_changes_and_their_end() {
     taskbar.wait_logged("ext_toplevel", "Closed");
 }
 
+/// A Wayland title and app id longer than 1 KiB are cut there, on a
+/// character's boundary, as an X11 one is
+/// (`x11::a_long_x11_title_and_class_are_cut_for_taskbars`).
+#[test]
+fn a_long_title_and_app_id_are_cut_for_taskbars() {
+    let pila = TestPila::start();
+    let taskbar = pila.client();
+    let _list: ExtForeignToplevelListV1 = taskbar.bind("ext_foreign_toplevel_list_v1", 1);
+    taskbar.roundtrip();
+    let app_id = "b".repeat(2000);
+    let app = pila.client();
+    app.window(&app_id)
+        .title(&format!("a{}", "é".repeat(1000)))
+        .create();
+    let cut = format!("a{}", "é".repeat(511));
+    taskbar.wait_logged("ext_toplevel", &format!("Title {{ title: \"{cut}\" }}"));
+    taskbar.wait_logged(
+        "ext_toplevel",
+        &format!("AppId {{ app_id: \"{}\" }}", &app_id[..1024]),
+    );
+}
+
 #[test]
 fn windows_opened_later_are_announced() {
     let mut pila = TestPila::start();
@@ -248,6 +270,26 @@ fn a_new_title_and_app_id_reach_the_taskbar() {
     assert_eq!(titles, 2, "{:?}", taskbar.events_of(&handle));
 }
 
+/// A window off the screen (minimized, or on another workspace) still tells
+/// the taskbars of ext-foreign-toplevel-list its new title.
+#[test]
+fn a_minimized_windows_new_title_reaches_the_toplevel_list() {
+    use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
+    let mut pila = TestPila::start();
+    let app = pila.client();
+    let a = app.window("a").create();
+    pila.wait_focus("a");
+    let taskbar = pila.client();
+    let _list: ExtForeignToplevelListV1 = taskbar.bind("ext_foreign_toplevel_list_v1", 1);
+    taskbar.wait_logged("ext_toplevel", "AppId { app_id: \"a\" }");
+    pila.combo("Super+n");
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    app.request(a, |t| t.set_title("a page".into()));
+    taskbar.wait_logged("ext_toplevel", "Title { title: \"a page\" }");
+}
+
 #[test]
 fn activate_focuses_a_window() {
     let (mut pila, _app, taskbar) = taskbar_with(&["a", "b"]);
@@ -333,6 +375,29 @@ fn activating_a_window_elsewhere_switches_workspace() {
     taskbar.flush();
     let state = pila.wait_focus("b");
     assert_eq!(state["workspace"], 3);
+}
+
+/// A minimized window restored from a taskbar comes back on its own
+/// workspace, which is shown, with the focus: as it does when activated,
+/// not on the workspace the taskbar was used from.
+#[test]
+fn unminimizing_a_window_elsewhere_switches_to_its_workspace() {
+    let (mut pila, _app, taskbar) = taskbar_with(&["a"]);
+    pila.combo("Super+n");
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    pila.combo("Super+2");
+    pila.wait("workspace 2", |s| s["workspace"] == 2);
+    let a = handle(&taskbar, "a");
+    a.unset_minimized();
+    taskbar.flush();
+    let state = pila.wait("shown", |s| {
+        window_in(s, "a").unwrap()["minimized"] == false
+    });
+    assert_eq!(state["workspace"], 1);
+    assert_eq!(window_in(&state, "a").unwrap()["workspace"], 1);
+    pila.wait_focus("a");
 }
 
 #[test]
@@ -712,9 +777,7 @@ fn taskbar_requests_for_the_current_state_change_nothing() {
             window_in(s, "a").unwrap()[key] == false && place(s) == before
         });
         if key == "minimized" {
-            // Shown again, not focused: give it back the focus.
-            a.activate(&taskbar.seat());
-            taskbar.flush();
+            // Shown again with the focus.
             pila.wait_focus("a");
         }
     }

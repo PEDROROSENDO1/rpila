@@ -1,6 +1,7 @@
 //! Building a frame's render elements, front to back: the client cursor
-//! surface, layer surfaces above the windows, each window (with its popups)
-//! followed by its title bar, then layer surfaces below the windows.
+//! surface, layer surfaces above the windows, the popups of those below the
+//! windows, each window (with its popups) followed by its title bar, then
+//! layer surfaces below the windows.
 //!
 //! Smithay's `render_output` draws the whole `Space` at once, which can't
 //! interleave title bars with windows in stacking order, so pila builds the
@@ -22,7 +23,7 @@ use smithay::{
             AsRenderElements, Kind,
         },
         gles::{GlesRenderer, GlesTexture},
-        Bind, Offscreen,
+        Bind, ImportMem, Offscreen,
     },
     desktop::{LayerSurface, PopupManager, Window},
     input::pointer::CursorIcon,
@@ -40,7 +41,6 @@ use crate::{
     decoration::{self, TitleBarPart},
     rounded::{
         self, Corners, RoundedSolid, RoundedSurface, Rounding, Shadow, ShadowElement, ShapeDamage,
-        SurfaceElement,
     },
     workspace_slide::SceneSlide,
 };
@@ -56,15 +56,7 @@ smithay::backend::renderer::element::render_elements! {
     ShapeDamage=ShapeDamage,
     Shadow=ShadowElement,
     Rescaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
-}
-
-impl From<SurfaceElement> for PilaRenderElement {
-    fn from(element: SurfaceElement) -> Self {
-        match element {
-            SurfaceElement::Plain(element) => Self::Surface(element),
-            SurfaceElement::Rounded(element) => Self::RoundedSurface(element),
-        }
-    }
+    PixelShader=smithay::backend::renderer::gles::element::PixelShaderElement,
 }
 
 /// Shaders kept in the EGL context's user data, compiled by `compile` the
@@ -202,7 +194,43 @@ pub struct Scene {
     /// The overview: its windows are among `windows`, mapped onto their
     /// places; what it draws behind them is below them (`overview.rs`).
     pub overview: Option<crate::overview::SceneOverview>,
+    /// The modal panel shown (`Pila::modal_panel`), in front of everything
+    /// of Pila's but the window menu.
+    pub modal: Option<SceneModal>,
+    /// The regions shared, by output, global: outlined on the screen alone
+    /// (`screen_elements`), never in a capture (`share_region.rs`).
+    pub shared_regions: Vec<(String, Rectangle<i32, Logical>)>,
+    /// The lights of the outputs being captured, by output, global: on the
+    /// screen alone too, locked or not (`capture_indicator.rs`).
+    pub capture_lights: Vec<(String, Rectangle<i32, Logical>)>,
+    /// The hot corner's ripple: on the screen alone too, never while locked
+    /// (`hot_corner.rs`).
+    pub ripple: Option<crate::hot_corner::SceneRipple>,
+    pub outline_buffers:
+        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, SolidColorBuffer>>>,
+    /// A capture's, with something blocked out of captures in it
+    /// (`block_out::mark`): its blurred backdrops and overview thumbnails are
+    /// kept apart from the screen's, which differ.
+    pub blocked_out: bool,
     pub colors: Colors,
+}
+
+/// A modal panel as a scene draws it: one at a time. Not boxed: a scene
+/// holds one, made with every frame.
+#[allow(clippy::large_enum_variant)]
+pub enum SceneModal {
+    /// The screen-share picker, its dim over every output (`share_picker.rs`).
+    SharePicker(crate::share_picker::ScenePicker),
+    /// The color picker's panel, on the output under the pointer
+    /// (`color_pick.rs`).
+    ColorPick(crate::color_pick::ScenePick),
+    /// The panel confirming an app's shortcuts' keys, the dim over every
+    /// output (`app_shortcuts.rs`).
+    AppShortcuts(crate::app_shortcuts::ScenePanel),
+    /// The prompt confirming direct Wayland screen capture (`permissions.rs`).
+    CapturePermission(crate::permissions::ScenePrompt),
+    /// The quit dialog, the dim over every output (`quit_dialog.rs`).
+    QuitDialog(crate::quit_dialog::SceneQuit),
 }
 
 impl Scene {
@@ -226,6 +254,12 @@ impl Scene {
             switcher: None,
             shortcuts: None,
             overview: None,
+            modal: None,
+            shared_regions: Vec::new(),
+            capture_lights: Vec::new(),
+            ripple: None,
+            outline_buffers: Default::default(),
+            blocked_out: false,
             colors,
         }
     }
@@ -240,6 +274,12 @@ impl Scene {
             || self.switcher.is_some()
             || self.shortcuts.is_some()
             || self.overview.is_some()
+            || self.modal.is_some()
+            || self
+                .shared_regions
+                .iter()
+                .chain(&self.capture_lights)
+                .any(|(_, region)| region.overlaps(output))
         {
             return false;
         }
@@ -281,6 +321,9 @@ pub struct SceneLayer {
     pub popup_blur: Vec<PopupBlur>,
     /// While it appears: drawn through a texture (`animation.rs`).
     pub effect: Option<WindowEffect>,
+    /// In a capture's scene, blocked out by a rule: drawn as these black
+    /// boxes, global (`block_out.rs`).
+    pub blocked_out: Option<Vec<Rectangle<i32, Logical>>>,
 }
 
 impl SceneLayer {
@@ -306,6 +349,9 @@ pub struct SceneWindow {
     pub title_bar: Option<SceneTitleBar>,
     /// The bell's flash over the window and its title bar (`bell.rs`).
     pub flash: Option<(SolidColorBuffer, Rectangle<i32, Logical>)>,
+    /// Black behind a fullscreen window smaller than its output, over the
+    /// whole output (`Pila::fullscreen_black`).
+    pub black: Option<(SolidColorBuffer, Rectangle<i32, Logical>)>,
     /// Its rounded corners, if any (`rounded.rs`).
     pub rounding: Option<Rounding>,
     /// The corners of a blur behind it: `rounding`'s, or the configured
@@ -326,6 +372,9 @@ pub struct SceneWindow {
     /// Fullscreen, and its frames may tear: its app asks (`tearing.rs`) and
     /// the config allows it.
     pub tearing: bool,
+    /// In a capture's scene, blocked out by a rule: drawn as these black
+    /// boxes, global (`block_out.rs`).
+    pub blocked_out: Option<Vec<Rectangle<i32, Logical>>>,
 }
 
 impl SceneWindow {
@@ -349,6 +398,9 @@ impl SceneWindow {
         if let Some((_, flash)) = &self.flash {
             rect = rect.merge(*flash);
         }
+        if let Some((_, black)) = &self.black {
+            rect = rect.merge(*black);
+        }
         if let Some(shadow) = &self.shadow {
             rect = rect.merge(shadow.rect());
         }
@@ -363,7 +415,7 @@ impl SceneWindow {
     }
 
     /// Its geometry plus title bar: what animations scale about.
-    fn frame_rect(&self) -> Rectangle<i32, Logical> {
+    pub(crate) fn frame_rect(&self) -> Rectangle<i32, Logical> {
         let geo = Rectangle::new(
             self.render_location + self.window.geometry().loc,
             self.window.geometry().size,
@@ -379,6 +431,8 @@ pub struct SceneTitleBar {
     pub rect: Rectangle<i32, Logical>,
     pub focused: bool,
     pub hover: Option<TitleBarPart>,
+    /// The `hover` button is held down (`InputState::held_title_button`).
+    pub pressed: bool,
     pub colors: Colors,
 }
 
@@ -522,6 +576,7 @@ fn scene_elements_from(
                     scale,
                     None,
                     Some(&mut *backdrop),
+                    LayerPopups::With,
                 ));
                 // Right behind the surface (elements go front to back).
                 elements.extend(backdrop(
@@ -529,6 +584,16 @@ fn scene_elements_from(
                     output_location,
                     scale,
                     entry.alpha(),
+                ));
+            }
+            // The overview leaves them out: its windows are its own.
+            if scene.overview.is_none() {
+                elements.extend(lower_layer_popups(
+                    renderer,
+                    &scene.lower,
+                    output_location,
+                    scale,
+                    visible,
                 ));
             }
             if let Some((buffer, rect)) = &scene.snap_preview {
@@ -614,7 +679,52 @@ fn scene_elements_from(
         scale,
         visible,
         None,
+        if scene.overview.is_some() {
+            LayerPopups::With
+        } else {
+            LayerPopups::Apart
+        },
     ));
+    elements
+}
+
+/// Whether a layer surface's popups are drawn with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerPopups {
+    With,
+    /// Apart, above the windows (`lower_layer_popups`), unless it animates.
+    Apart,
+}
+
+/// The popups of the layer surfaces below the windows (Background, Bottom:
+/// `Scene::lower`), which are drawn above the windows, as `Pila::under`
+/// hits them: a bottom panel's menus open over a maximized window. Not
+/// those of a surface that animates or is blocked out (drawn with it).
+fn lower_layer_popups(
+    renderer: &mut GlesRenderer,
+    layers: &[SceneLayer],
+    output_location: Point<i32, Logical>,
+    scale: Scale<f64>,
+    visible: Option<Rectangle<i32, Logical>>,
+) -> Vec<PilaRenderElement> {
+    let mut elements = Vec::new();
+    for entry in layers.iter().filter(|entry| {
+        entry.effect.is_none() && entry.blocked_out.is_none() && layer_shows(entry, visible)
+    }) {
+        let location: Point<i32, Physical> =
+            (entry.location - output_location).to_physical_precise_round(scale);
+        elements.extend(popup_elements(
+            renderer,
+            entry.layer.wl_surface(),
+            location,
+            Point::default(),
+            0,
+            output_location,
+            scale,
+            1.0,
+            None,
+        ));
+    }
     elements
 }
 
@@ -640,9 +750,27 @@ fn layer_elements(
     scale: Scale<f64>,
     visible: Option<Rectangle<i32, Logical>>,
     mut backdrop: Option<Backdrop<'_>>,
+    popups: LayerPopups,
 ) -> Vec<PilaRenderElement> {
     let mut elements = Vec::new();
     for entry in layers.iter().filter(|entry| layer_shows(entry, visible)) {
+        // Popups drawn apart are left out, but for a surface that animates:
+        // its popups animate with it (`lower_layer_popups`).
+        let first_popup = match popups {
+            LayerPopups::Apart if entry.effect.is_none() => usize::MAX,
+            _ => 0,
+        };
+        if let Some(boxes) = &entry.blocked_out {
+            let boxes = effect_boxes(entry.effect.as_ref(), boxes);
+            elements.extend(crate::block_out::elements(
+                renderer,
+                entry.layer.user_data(),
+                &boxes,
+                output_location,
+                scale,
+            ));
+            continue;
+        }
         let mut plain = |renderer: &mut GlesRenderer, origin: Point<i32, Logical>, scale| {
             let backdrop = match &mut backdrop {
                 Some(backdrop) if !entry.popup_blur.is_empty() => Some(&mut **backdrop as _),
@@ -653,7 +781,7 @@ fn layer_elements(
                 &entry.layer,
                 entry.location,
                 Surfaces::Tree,
-                0,
+                first_popup,
                 origin,
                 scale,
                 backdrop,
@@ -775,6 +903,17 @@ fn window_elements(
         if !visible.is_none_or(shows) {
             continue;
         }
+        if let Some(boxes) = &entry.blocked_out {
+            let boxes = effect_boxes(entry.effect.as_ref(), boxes);
+            elements.extend(crate::block_out::elements(
+                renderer,
+                entry.window.user_data(),
+                &boxes,
+                output_location,
+                scale,
+            ));
+            continue;
+        }
         match &entry.effect {
             Some(effect) => elements.extend(animated_window_element(
                 renderer,
@@ -831,6 +970,7 @@ pub(crate) fn draw_thumbnail(
         scale,
         Some(output),
         None,
+        LayerPopups::With,
     ));
     elements.push(solid_element(
         renderer,
@@ -855,9 +995,9 @@ pub enum Surfaces {
 }
 
 /// One window's elements (front to back): its flash, popups (each with its
-/// blurred backdrop) and surfaces, its title bar, its blurred backdrop, then
-/// its shadow. The last two are part of it wherever it's drawn (a texture that
-/// animates, or a slide). From `first_popup` on: what's behind that popup
+/// blurred backdrop) and surfaces, its title bar, its blurred backdrop, the
+/// black around it in fullscreen, then its shadow. The last three are part of
+/// it wherever it's drawn (a texture that animates, or a slide). From `first_popup` on: what's behind that popup
 /// (its flash is in front of them all).
 #[allow(clippy::too_many_arguments)]
 fn single_window_elements(
@@ -906,10 +1046,13 @@ fn single_window_elements(
                 .map(|surface| main_surface_element(renderer, &surface, location, surface_alpha))
                 .unwrap_or_default();
             match rounded {
-                Some((rounding, shaders)) => elements.extend(
-                    rounded::clip_surfaces(main, shaders, rounding, output_location, scale)
-                        .map(PilaRenderElement::from),
-                ),
+                Some((rounding, shaders)) => elements.extend(rounded::clip_surfaces(
+                    main,
+                    shaders,
+                    rounding,
+                    output_location,
+                    scale,
+                )),
                 None => elements.extend(main.into_iter().map(PilaRenderElement::Surface)),
             }
         }
@@ -948,6 +1091,7 @@ fn single_window_elements(
             rect,
             bar.focused,
             bar.hover,
+            bar.pressed,
             &bar.colors,
             rounding.map(|r| r.radius),
             entry.alpha,
@@ -959,6 +1103,17 @@ fn single_window_elements(
             // Whole whatever its opacity: that's of what it draws.
             elements.extend(backdrop(&surface, output_location, scale, 1.0));
         }
+    }
+    // Behind all of it.
+    if let Some((buffer, rect)) = &entry.black {
+        elements.push(solid_element(
+            renderer,
+            buffer,
+            rect.loc - output_location,
+            None,
+            entry.alpha,
+            scale,
+        ));
     }
     if let (Some(shadow), Some(shaders)) = (&entry.shadow, shaders) {
         elements.push(PilaRenderElement::Shadow(ShadowElement::new(
@@ -1073,17 +1228,31 @@ impl OffscreenWindow {
         &self.buffer
     }
 
+    /// Its size in pixels.
+    pub fn size(&self) -> Size<i32, Physical> {
+        self.size
+    }
+
     /// Draw `elements` (relative to the texture's top-left) into it.
     pub(crate) fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
         elements: &[PilaRenderElement],
     ) -> bool {
+        self.draw_damaged(renderer, elements).is_some()
+    }
+
+    /// `draw`, saying whether anything changed: `None` if it failed.
+    pub(crate) fn draw_damaged(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[PilaRenderElement],
+    ) -> Option<bool> {
         let age = usize::from(self.drawn);
         let damage = {
             let mut texture = self.texture.clone();
             let Ok(mut target) = renderer.bind(&mut texture) else {
-                return false;
+                return None;
             };
             match self
                 .tracker
@@ -1092,19 +1261,20 @@ impl OffscreenWindow {
                 Ok(result) => result.damage.cloned().unwrap_or_default(),
                 Err(err) => {
                     tracing::debug!(?err, "animation: offscreen render failed");
-                    return false;
+                    return None;
                 }
             }
         };
         self.drawn = true;
-        if !damage.is_empty() {
-            let damage: Vec<Rectangle<i32, Buffer>> = damage
-                .iter()
-                .map(|r| Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()))
-                .collect();
-            let _ = self.buffer.render().draw(|_| Ok::<_, ()>(damage));
+        if damage.is_empty() {
+            return Some(false);
         }
-        true
+        let damage: Vec<Rectangle<i32, Buffer>> = damage
+            .iter()
+            .map(|r| Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()))
+            .collect();
+        let _ = self.buffer.render().draw(|_| Ok::<_, ()>(damage));
+        Some(true)
     }
 }
 
@@ -1121,10 +1291,23 @@ pub fn warm_up(renderer: &mut GlesRenderer) {
     let _ = rounded::Shaders::get(renderer);
     let _ = crate::blur::Shaders::get(renderer);
     let scale = Scale::from(1.0);
+    let ripple = crate::hot_corner::SceneRipple {
+        output: String::new(),
+        area: Rectangle::from_size((SIZE, SIZE).into()),
+        center: (0.0, 0.0),
+        radius: 32.0,
+        alpha: 0.5,
+    };
     if let Some(mut target) = OffscreenWindow::new(renderer, (SIZE, SIZE).into(), scale) {
         let buffer = SolidColorBuffer::new((SIZE, SIZE), [0.0, 0.0, 0.0, 1.0]);
         // Front to back.
-        let mut elements = Vec::with_capacity(3);
+        let mut elements = Vec::with_capacity(4);
+        elements.extend(crate::hot_corner::ripple_element(
+            renderer,
+            &ripple,
+            [1.0; 4],
+            Point::from((0, 0)),
+        ));
         let pixels = [0x80u8; 16 * 16 * 4];
         let memory = MemoryRenderBuffer::from_slice(
             &pixels,
@@ -1158,6 +1341,13 @@ pub fn warm_up(renderer: &mut GlesRenderer) {
         ));
         elements.push(solid_element(renderer, &buffer, origin, None, 1.0, scale));
         target.draw(renderer, &elements);
+    }
+    // Warm up `glTexSubImage2D` (the shm upload path): the driver initializes
+    // its staging upload path on the first subimage transfer, which otherwise
+    // adds ~3-4 ms to the first large shm commit (such as swaybg's wallpaper).
+    let upload = vec![0u8; 128 * 128 * 4];
+    if let Ok(tex) = renderer.import_memory(&upload, Fourcc::Argb8888, (128, 128).into(), false) {
+        let _ = renderer.update_memory(&tex, &upload, Rectangle::from_size((128, 128).into()));
     }
     tracing::debug!(elapsed = ?start.elapsed(), "renderer warmed up");
 }
@@ -1201,6 +1391,21 @@ fn effect_rect(effect: &WindowEffect, rect: Rectangle<i32, Logical>) -> Rectangl
     match &effect.frame {
         Some(frame) => frame.apply(rect.to_f64()),
         None => effect.transform.apply(rect.to_f64(), effect.center),
+    }
+}
+
+/// The black boxes of something blocked out of captures (`block_out.rs`)
+/// where it shows: moved and scaled as `effect` draws it.
+fn effect_boxes(
+    effect: Option<&WindowEffect>,
+    boxes: &[Rectangle<i32, Logical>],
+) -> Vec<Rectangle<i32, Logical>> {
+    match effect {
+        Some(effect) => boxes
+            .iter()
+            .map(|rect| effect_rect(effect, *rect).to_i32_up())
+            .collect(),
+        None => boxes.to_vec(),
     }
 }
 
@@ -1586,13 +1791,33 @@ fn window_tree_elements(
         Kind::Unspecified,
     );
     match rounded {
-        Some((rounding, shaders)) => elements.extend(
-            rounded::clip_surfaces(surfaces, shaders, rounding, output_location, scale)
-                .map(PilaRenderElement::from),
-        ),
+        Some((rounding, shaders)) => elements.extend(rounded::clip_surfaces(
+            surfaces,
+            shaders,
+            rounding,
+            output_location,
+            scale,
+        )),
         None => elements.extend(surfaces.into_iter().map(PilaRenderElement::Surface)),
     }
     elements
+}
+
+/// Where a popup of `PopupManager::popups_for_surface` is, global: at
+/// `origin` (its root's window geometry, a layer surface's top-left) plus
+/// its `offset`, its window geometry; without one, as Smithay places a popup
+/// then, its surface tree's extent from its surface's top-left.
+pub(crate) fn popup_rect(
+    popup: &smithay::desktop::PopupKind,
+    origin: Point<i32, Logical>,
+    offset: Point<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    let geometry = popup.geometry();
+    if !geometry.is_empty() {
+        return Rectangle::new(origin + offset, geometry.size);
+    }
+    let tree = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+    Rectangle::new(origin + offset - geometry.loc + tree.loc, tree.size)
 }
 
 /// The popups of `root` (a toplevel's or a layer surface's) from the `first`th
@@ -1632,9 +1857,9 @@ fn popup_elements(
     elements
 }
 
-/// A solid color at `loc` (relative to the output), with all four corners
-/// rounded by `radius` when there is one and the shaders compiled.
-fn solid_element(
+/// A solid color at `loc` (relative to the output), with its corners
+/// rounded when there's a rounding and the shaders compiled.
+pub(crate) fn solid_element(
     renderer: &mut GlesRenderer,
     buffer: &SolidColorBuffer,
     loc: Point<i32, Logical>,
@@ -1772,6 +1997,100 @@ impl FrameInput {
     }
 }
 
+/// What the screen of `output_name` shows that no capture of it does, front
+/// to back, relative to `origin`: the capture light, if it's being captured
+/// (`capture_indicator.rs`), and the outlines of the regions shared there
+/// (`share_region.rs`), not while locked. The backends add them beside the
+/// pointer.
+pub fn screen_elements(
+    renderer: &mut GlesRenderer,
+    scene: &Scene,
+    output_name: &str,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<PilaRenderElement> {
+    let mut elements = Vec::new();
+    if let Some(ripple) = scene
+        .ripple
+        .as_ref()
+        .filter(|ripple| !scene.locked && ripple.output == output_name)
+    {
+        let accent = crate::panel::accent(&scene.colors);
+        elements.extend(crate::hot_corner::ripple_element(
+            renderer, ripple, accent, origin,
+        ));
+    }
+    if let Some((_, light)) = scene
+        .capture_lights
+        .iter()
+        .find(|(name, _)| name == output_name)
+    {
+        let accent = crate::panel::accent(&scene.colors);
+        elements.push(crate::panel::keyed_solid(
+            &mut scene.outline_buffers.borrow_mut(),
+            "capture light".to_string(),
+            *light,
+            accent,
+            1.0,
+            origin,
+            scale,
+        ));
+    }
+    if scene.locked || scene.shared_regions.is_empty() {
+        return elements;
+    }
+    elements.extend(crate::share_region::outline_elements(
+        &scene.outline_buffers,
+        &scene.shared_regions,
+        &scene.colors,
+        output_name,
+        origin,
+        scale,
+    ));
+    elements
+}
+
+/// What `output_name` at `output_geo` shows in a frame, front to back: the
+/// pointer (`with_pointer`: it's on this output; nested, named cursors are
+/// the host's unless magnified), Pila's marks on the screen alone
+/// (`screen_elements`), then the scene (`output_elements`). What every
+/// backend draws, and what the headless redraw check compares.
+#[allow(clippy::too_many_arguments)]
+#[profiling::function]
+pub fn frame_elements(
+    renderer: &mut GlesRenderer,
+    blur: &mut BlurCache,
+    theme: &mut CursorTheme,
+    input: &FrameInput,
+    output_name: &str,
+    output_geo: Rectangle<i32, Logical>,
+    scale: Scale<f64>,
+    with_pointer: bool,
+) -> Vec<PilaRenderElement> {
+    let origin = output_geo.loc;
+    let mut elements = Vec::new();
+    if with_pointer {
+        elements = pointer_elements(renderer, input, theme, origin, scale);
+    }
+    elements.extend(screen_elements(
+        renderer,
+        &input.scene,
+        output_name,
+        origin,
+        scale,
+    ));
+    elements.extend(output_elements(
+        renderer,
+        blur,
+        &input.scene,
+        output_name,
+        output_geo,
+        origin,
+        scale,
+    ));
+    elements
+}
+
 /// The cursor's elements, relative to `origin`: the client's cursor surface,
 /// or the named cursor from `theme` (if the backend draws it: see
 /// `FrameInput::named_cursor`), magnified as `FrameInput::magnification` says.
@@ -1823,6 +2142,7 @@ pub fn pointer_elements(
 /// The scene's elements on the output `output_name` at `output_geo`,
 /// relative to `origin` (the output's top-left, or a region's), with the
 /// blurred backdrops prepared for that output first.
+#[profiling::function]
 pub fn output_elements(
     renderer: &mut GlesRenderer,
     blur: &mut BlurCache,
@@ -1832,41 +2152,86 @@ pub fn output_elements(
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
+    // A capture with something blocked out has backdrops of its own: what's
+    // behind them differs from the screen's (`block_out.rs`).
+    let blur_name = match scene.blocked_out {
+        true => std::borrow::Cow::Owned(crate::blur::capture_key(output_name)),
+        false => std::borrow::Cow::Borrowed(output_name),
+    };
     blur.prepare(
         renderer,
         scene,
-        output_name,
+        &blur_name,
         output_geo.loc,
         output_geo.size,
         scale,
     );
-    let mut elements = match scene
-        .switcher
-        .as_ref()
-        .filter(|view| !scene.locked && view.output == output_name)
-    {
-        Some(view) => crate::switcher_view::elements(renderer, view, &scene.colors, origin, scale),
-        None => Vec::new(),
-    };
-    if let Some(view) = scene
-        .shortcuts
-        .as_ref()
-        .filter(|view| !scene.locked && view.output == output_name)
-    {
-        // In front of the switcher: it's first, front to back.
-        let mut front =
-            crate::shortcuts_view::elements(renderer, view, &scene.colors, origin, scale);
-        front.append(&mut elements);
-        elements = front;
-    }
-    if let Some(menu) = scene.window_menu.as_ref().filter(|_| !scene.locked) {
-        elements.extend(crate::window_menu::elements(
-            renderer,
-            menu,
-            &scene.colors,
-            origin,
-            scale,
-        ));
+    // Pila's own panels, front to back, none while locked: the window menu
+    // in front of all of them, then the modal panel shown,
+    // the cheatsheet (it dims every output) and the switcher.
+    let mut elements = Vec::new();
+    if !scene.locked {
+        let colors = &scene.colors;
+        let geo = Rectangle::new(origin, output_geo.size);
+        if let Some(menu) = scene.window_menu.as_ref() {
+            elements.extend(crate::window_menu::elements(
+                renderer, menu, colors, origin, scale,
+            ));
+        }
+        match &scene.modal {
+            Some(SceneModal::ColorPick(view)) if view.output == output_name => {
+                elements.extend(crate::color_pick::elements(
+                    renderer, view, colors, origin, scale,
+                ));
+            }
+            Some(SceneModal::ColorPick(_)) | None => {}
+            Some(SceneModal::QuitDialog(view)) => elements.extend(crate::quit_dialog::elements(
+                renderer,
+                view,
+                colors,
+                output_name,
+                geo,
+                scale,
+            )),
+            Some(SceneModal::CapturePermission(view)) => elements.extend(
+                crate::permissions::elements(renderer, view, colors, output_name, geo, scale),
+            ),
+            Some(SceneModal::AppShortcuts(view)) => elements.extend(
+                crate::app_shortcuts::elements(renderer, view, colors, output_name, geo, scale),
+            ),
+            Some(SceneModal::SharePicker(view)) => elements.extend(crate::share_picker::elements(
+                renderer,
+                view,
+                colors,
+                output_name,
+                geo,
+                scale,
+            )),
+        }
+        if let Some(view) = scene.shortcuts.as_ref() {
+            elements.extend(crate::shortcuts_view::elements(
+                renderer,
+                view,
+                colors,
+                output_name,
+                geo,
+                scale,
+            ));
+        }
+        if let Some(view) = scene
+            .switcher
+            .as_ref()
+            .filter(|view| view.output == output_name)
+        {
+            elements.extend(crate::switcher_view::elements(
+                renderer, view, colors, origin, scale,
+            ));
+        }
+        if let Some(view) = scene.overview.as_ref() {
+            elements.extend(crate::overview::overview_front_elements(
+                renderer, view, colors, output_geo, origin, scale,
+            ));
+        }
     }
     elements.extend(dnd_icon_elements(renderer, scene, origin, scale));
     elements.extend(scene_elements(
@@ -1875,7 +2240,7 @@ pub fn output_elements(
         origin,
         scale,
         &mut |surface, origin, scale, alpha| {
-            blur.element(surface, output_name, origin, scale, alpha)
+            blur.element(surface, &blur_name, origin, scale, alpha)
         },
         Some(output_geo),
     ));

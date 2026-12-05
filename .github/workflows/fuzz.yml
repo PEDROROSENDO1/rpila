@@ -1,6 +1,16 @@
-# By hand: run each fuzz target (`fuzz/`, cargo-fuzz) for a few minutes, and
-# keep what crashed. Not on every push: it takes nightly Rust and its time.
+# Every week, and by hand: run each fuzz target (`fuzz/`, cargo-fuzz) for a few
+# minutes, and keep what crashed. Not on every push: it takes nightly Rust and
+# its time.
 # How to run one locally, and what each covers: CONTRIBUTING.md.
+# Also a long hunt of random window management (tests/random_sequences.rs:
+# every push runs a few cases, this runs thousands); a failure's seed is in
+# the uploaded regressions file, to commit with the fix (tests/CLAUDE.md).
+# And mutation testing (cargo-mutants, each file of .cargo/mutants/): every
+# change it makes to what it examines must fail a test; what survived is
+# uploaded. And the screen sharing and capture tests under AddressSanitizer
+# (nightly's -Zsanitizer=address): the unsafe code of screencast.rs and
+# screencast_buffers.rs (PipeWire's buffers, mapped memory) and the captures'
+# copies, where a bad pointer would only crash sometimes.
 name: Fuzz
 
 on:
@@ -9,6 +19,11 @@ on:
       minutes:
         description: "Minutes per target"
         default: "5"
+      cases:
+        description: "Random window management sequences"
+        default: "2000"
+  schedule:
+    - cron: "41 6 * * 3"
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,12 +39,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ipc_request, config, edid, gamma_ramp, protocol]
+        target: [ipc_request, config, edid, gamma_ramp, app_shortcuts, sessions, protocol]
     steps:
       - name: Packages
         run: |
           pacman -Syu --noconfirm --needed git rustup gcc clang pkgconf \
-            seatd libinput systemd-libs mesa libxkbcommon xorg-xwayland
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland
           rustup toolchain install nightly --profile minimal
           rustup default nightly
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -46,7 +61,7 @@ jobs:
       - name: Fuzz
         env:
           PILA_HEADLESS_DEVICE: software
-          MINUTES: ${{ inputs.minutes }}
+          MINUTES: ${{ inputs.minutes || '5' }}
           TARGET: ${{ matrix.target }}
         run: |
           case "$MINUTES" in
@@ -60,3 +75,101 @@ jobs:
         with:
           name: crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}/
+
+  random-sequences:
+    name: Random window management
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 120
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Hunt
+        env:
+          PILA_HEADLESS_DEVICE: software
+          PROPTEST_CASES: ${{ inputs.cases || '2000' }}
+        run: |
+          case "$PROPTEST_CASES" in
+            '' | *[!0-9]*) echo "cases must be a number" >&2; exit 2 ;;
+          esac
+          cargo test --locked --test random_sequences
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: random-sequences-regressions
+          path: tests/random_sequences.regressions
+
+  mutants:
+    name: Mutants ${{ matrix.config }} (${{ matrix.shard }}/${{ matrix.shards }})
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shards keep each job under an hour or so.
+        include:
+          - { config: block-out, shard: 0, shards: 4 }
+          - { config: block-out, shard: 1, shards: 4 }
+          - { config: block-out, shard: 2, shards: 4 }
+          - { config: block-out, shard: 3, shards: 4 }
+          - { config: lock, shard: 0, shards: 4 }
+          - { config: lock, shard: 1, shards: 4 }
+          - { config: lock, shard: 2, shards: 4 }
+          - { config: lock, shard: 3, shards: 4 }
+          - { config: sandbox, shard: 0, shards: 2 }
+          - { config: sandbox, shard: 1, shards: 2 }
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The version the dev container has (.devcontainer/Dockerfile).
+      - run: cargo install cargo-mutants --locked --version 27.1.0
+      - name: Mutate
+        env:
+          PILA_HEADLESS_DEVICE: software
+          CONFIG: .cargo/mutants/${{ matrix.config }}.toml
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: cargo mutants --config "$CONFIG" --in-place --shard "$SHARD"
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutants-${{ matrix.config }}-${{ matrix.shard }}
+          path: mutants.out/
+
+  asan:
+    name: AddressSanitizer (screen sharing, captures)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 120
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git rustup gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
+          rustup toolchain install nightly --profile minimal
+          rustup default nightly
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: asan
+      # The sanitizer needs an explicit target (proc macros stay
+      # uninstrumented). Pila stops at the first error it finds, which fails
+      # its test with the report in Pila's log; leaks aren't looked for (the
+      # GPU stack's own would drown them).
+      - name: Tests
+        env:
+          PILA_HEADLESS_DEVICE: software
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=0
+        run: cargo test --locked --target x86_64-unknown-linux-gnu --test portal --test capture

@@ -1,0 +1,25 @@
+# Pila's [colors] from Noctalia's palette: a Noctalia template, installed as
+# /usr/share/pila/noctalia-template.toml by packages (scripts/install puts it
+# in /usr/local/share/pila unless given another PREFIX). Noctalia writes it to
+# ~/.config/pila/noctalia-colors.toml whenever its palette changes (wallpaper,
+# scheme, dark or light), and the config's `include` takes it in. Enable it in
+# ~/.config/noctalia/config.toml:
+#
+#   [theme.templates.user.pila]
+#   input_path = "/usr/share/pila/noctalia-template.toml"
+#   output_path = "$XDG_CONFIG_HOME/pila/noctalia-colors.toml"
+#
+# A [colors] key in your own config.toml wins over this file's.
+
+[colors]
+bar = "{{ colors.surface_container_highest.default.hex }}"
+bar-inactive = "{{ colors.surface_container.default.hex }}"
+bar-urgent = "{{ colors.tertiary_container.default.hex }}"
+icon = "{{ colors.on_surface.default.hex }}"
+icon-inactive = "{{ colors.on_surface_variant.default.hex }}"
+hover = "{{ colors.outline_variant.default.hex }}"
+hover-icon = "{{ colors.on_surface.default.hex }}"
+close-hover = "{{ colors.error.default.hex }}"
+close-hover-icon = "{{ colors.on_error.default.hex }}"
+background = "{{ colors.surface.default.hex }}"
+snap-preview = "#{{ colors.primary.default.hex_stripped }}4d"

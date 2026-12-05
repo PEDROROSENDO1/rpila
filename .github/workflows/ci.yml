@@ -1,4 +1,5 @@
-# On every push: lint, test and build pila on Arch, and check the scripts. Other
+# On every push: lint, build and test pila on Arch (the tests in two halves),
+# build its AUR package, drive real apps on it, and check the scripts. Other
 # distros, the minimum Rust version, the Nix package and the advisories are in
 # compat.yml. Actions are pinned by commit, so a moved tag can't change what
 # runs here.
@@ -19,7 +20,7 @@ permissions:
 
 jobs:
   arch:
-    name: Arch (fmt, clippy, test, staged install)
+    name: Arch (fmt, clippy, build, staged install)
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -27,8 +28,9 @@ jobs:
         # A font, as every desktop has: the tests that look at text drawn
         # (the shortcuts panel) need one; PILA_HEADLESS_NO_FONTS covers none.
         run: |
-          pacman -Syu --noconfirm --needed git rust gcc pkgconf \
-            seatd libinput systemd-libs mesa libxkbcommon xorg-xwayland ttf-dejavu
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
@@ -36,11 +38,9 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The Tracy profiling build (`profile-with-tracy`), off by default.
+      - run: cargo clippy --all-targets --locked --features profile-with-tracy -- -D warnings
       - run: cargo build --release --locked
-      # Unit and integration tests (tests/: headless pilas rendering on
-      # Mesa's llvmpipe, X11 tests through Xwayland). A debug build: debug
-      # assertions catch more.
-      - run: cargo test --locked
       - run: target/release/pila --version
       - name: Staged install
         run: |
@@ -48,6 +48,119 @@ jobs:
           find "$RUNNER_TEMP/stage" -type f | sort
           grep -F 'ExecStart=/usr/bin/pila-session --service' \
             "$RUNNER_TEMP/stage/usr/lib/systemd/user/pila.service"
+      # The .deb and .rpm built from that install as packages.yml builds them
+      # at a release (nfpm's version and checksum kept in step with it): a
+      # mistake in packaging/ shows here, not once a release is published.
+      - name: Packages build
+        env:
+          NFPM_VERSION: 2.48.0
+          NFPM_SHA256: 6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
+          cp -r "$RUNNER_TEMP/stage" stage
+          install -Dm644 -t stage/usr/share/doc/pila README.md config.example.toml resources/noctalia.toml docs/MANUAL.md docs/IPC.md
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          export VERSION
+          for packager in deb rpm; do
+            for config in packaging/nfpm.yaml packaging/nfpm-desktop.yaml; do
+              "$RUNNER_TEMP/nfpm" package --config "$config" --packager "$packager" --target "$RUNNER_TEMP/"
+            done
+          done
+          ls -l "$RUNNER_TEMP"/*.deb "$RUNNER_TEMP"/*.rpm
+
+  # Unit and integration tests (tests/: headless pilas rendering on Mesa's
+  # llvmpipe, X11 tests through Xwayland), a debug build: debug assertions
+  # catch more. They keep a runner's cores busy (each starts a Pila and
+  # renders on the CPU), so they're split in two halves on two runners;
+  # nextest runs each half across its test binaries.
+  tests:
+    name: Tests (${{ matrix.partition }}/2)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    steps:
+      - name: Packages
+        # A font, as every desktop has: the tests that look at text drawn
+        # (the shortcuts panel) need one; PILA_HEADLESS_NO_FONTS covers none.
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire cargo-nextest
+      # The whole history: `pila --version` is `git describe`'s.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: cargo nextest run --locked --no-fail-fast --partition count:${{ matrix.partition }}/2
+
+  # The AUR package built as its users build it, with makepkg's defaults
+  # (its LTO flags too), from this commit rather than GitHub's main. A job of
+  # its own: makepkg compiles everything again, which took as long as the
+  # tests it used to follow. makepkg doesn't run as root; the dependencies
+  # are the PKGBUILD's.
+  aur:
+    name: AUR package (makepkg)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf \
+            libglvnd libinput libpipewire libxkbcommon mesa seatd systemd-libs
+      # The whole history: pkgver counts the commits since the last tag.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: makepkg
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git branch -f ci-package HEAD
+          useradd --create-home builder
+          runuser -u builder -- git config --global --add safe.directory '*'
+          dir=/home/builder/pila-git
+          mkdir "$dir"
+          sed "s|^source=.*|source=(\"pila::git+file://$GITHUB_WORKSPACE#branch=ci-package\")|" \
+            packaging/aur/pila-git/PKGBUILD > "$dir/PKGBUILD"
+          grep -q '^source=("pila::git+file://' "$dir/PKGBUILD"
+          chown -R builder "$dir"
+          (cd "$dir" && runuser -u builder -- makepkg --nodeps)
+          ls -l "$dir"/*.pkg.tar.zst
+
+  # Real apps (foot, kitty, weston-terminal, xterm, GTK 4, fcitx5 typing
+  # into them) driven with real input on a sealed headless Pila
+  # (scripts/apps, scripts/CLAUDE.md): what the tests' synthetic client
+  # can't show. A job of its own, beside the tests rather than after them.
+  apps:
+    name: Real apps (scripts/apps)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Packages
+        # The machine id: D-Bus clients (fcitx5, GTK) need one.
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire xorg-xwayland ttf-dejavu \
+            pipewire python dbus foot kitty weston gtk4-demos xterm grim wl-clipboard \
+            fcitx5 fcitx5-rime rime-luna-pinyin wqy-microhei noctalia libnotify
+          dbus-uuidgen --ensure=/etc/machine-id
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked
+      - run: scripts/apps
+      # Each app's log, Pila's log and screenshots, to see what failed.
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pila-apps
+          path: pila-apps/
+          if-no-files-found: ignore
 
   scripts:
     name: Shell scripts

@@ -37,6 +37,12 @@ TITLE_BAR = 28
 BUTTON = 36
 # Where the repository lives, for the last caption.
 URL = "github.com/igalmarino/pila"
+# weston-simple-egl's window, by its title: it draws all the time, so a live
+# preview of it is seen moving.
+EGL = "simple-egl"
+# The socket a sandboxed app connects to (wp-security-context, as Flatpak
+# makes), in the runtime directory.
+SANDBOX = "wayland-flatpak"
 
 
 def fail(message):
@@ -209,6 +215,29 @@ def reloaded():
         fail(f"the edited config doesn't load: {check.stdout.strip()}")
 
 
+def rejected():
+    """Fail unless the config just saved is one Pila refuses (it keeps the
+    one it runs and says so in a notification): wait for that notification."""
+    path = os.path.expanduser("~/.config/pila/config.toml")
+    check = subprocess.run(["pila", "--check-config", "--config", path],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if check.returncode == 0:
+        fail("the config meant to be broken loads")
+    wait("Pila's notification", lambda s: any("notification" in l["namespace"]
+                                              for l in s["layers"]))
+
+
+def shot(name):
+    """With --shots, a screenshot in the middle of a scene too."""
+    if SHOTS:
+        subprocess.run(["grim", os.path.join(WORK, "shots", f"{Scene.count:02}-{name}.png")],
+                       check=True)
+
+
+def center(r):
+    return r["x"] + r["w"] / 2, r["y"] + r["h"] / 2
+
+
 def spawn(command, **extra):
     env = dict(os.environ, **extra)
     return subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
@@ -249,58 +278,38 @@ class Scene:
 KITTY = ["kitty", "--override", "background=#1e2030", "--override", "foreground=#c8d3f5",
          "--override", "cursor=#c8d3f5", "--override", "font_size=11",
          "--override", "remember_window_size=no", "--override", "confirm_os_window_close=0"]
-# The translucent terminal shows Pila's workspaces as they change: read
-# first, then drawn in one go, as a synchronized update (kitty shows no frame
-# of it half drawn).
-GLASS = r"""
-prev=
-while :; do
-    outputs=$(pila msg outputs)
-    workspaces=$(pila msg workspaces)
-    now="$outputs
-$workspaces"
-    if [ "$now" != "$prev" ]; then
-        printf '\033[?2026h\033[H\033[2J$ pila msg outputs\n%s\n\n$ pila msg workspaces\n%s\033[?2026l' \
-            "$outputs" "$workspaces"
-        prev=$now
-    fi
-    sleep 0.2
-done
-"""
+# The translucent terminal follows Pila's events from the start: every scene
+# shows up in it as it happens.
+GLASS = "printf '$ pila msg subscribe workspaces\\n'; exec pila msg subscribe workspaces"
+# A shell to type commands into, its prompt plain.
+SHELL = ["env", "-u", "RUST_LOG", "PS1=$ ", "HISTFILE=/dev/null", "bash", "--norc", "--noprofile",
+         "-i"]
+# What the end card says Pila does on bare metal: `scripts/check` on a TTY,
+# the development laptop (AMD Renoir iGPU), as `pila-tty.log` reported it
+# (2026-12-01, 0.10.1). The CPU time is the frames shown at a vblank's: a game
+# with vsync off draws thousands of cheap torn frames that would halve it.
+PERF = ("Bare metal (scripts/check): 7,603 frames, 0 missed refreshes\n"
+        "0.62 ms of CPU per frame on average, in a 4 ms budget")
 
 
 def scenes():
-    with Scene("open", "Pila: a stacking Wayland compositor", short=True):
+    with Scene("open", "Pila: a stacking Wayland compositor in Rust", short=True):
         pause(1.0)
         spawn(["gtk4-demo"])
         settled("GTK Demo")
-        pause(0.6)
+        pause(0.5)
         spawn(KITTY + ["--class", "pila-config", "--title", "config.toml", "sh", "-c",
                        "cd ~/.config/pila && exec vim -u NONE -N --cmd 'set shortmess+=IF' "
                        "-c 'syntax on' -c 'set laststatus=0 noshowmode' config.toml"])
         settled("pila-config")
-        pause(0.6)
-        spawn(KITTY + ["--class", "pila-glass", "--title", "pila msg",
+        pause(0.5)
+        spawn(["weston-simple-egl"])
+        settled(EGL)
+        pause(0.5)
+        spawn(KITTY + ["--class", "pila-glass", "--title", "pila msg subscribe",
                        "--override", "background_opacity=0.55", "sh", "-c", GLASS])
         settled("pila-glass")
         pause(1.5)
-
-    with Scene("float", "Windows float and overlap"):
-        cfg = window("pila-config")
-        x, y = title_bar(cfg)
-        drag((x, y), (x - 90, y - 70), duration=1.0)
-        settled("pila-config", focused=True)
-        pause(0.6)
-        gtk = window("GTK Demo")
-        click(gtk["geometry"]["x"] + 210, gtk["geometry"]["y"] + 22)
-        wait("GTK Demo in front", lambda s: find(s, "GTK Demo")["focused"])
-        pause(0.8)
-        cfg = window("pila-config")
-        g = cfg["geometry"]
-        corner = (g["x"] + g["w"] + 3, g["y"] + g["h"] + 3)
-        drag(corner, (corner[0] - 130, corner[1] - 70), (corner[0] + 40, corner[1] + 10),
-             duration=0.8)
-        pause(0.8)
 
     with Scene("snap", "Snap to halves and quarters by dragging", short=True):
         gtk = window("GTK Demo")
@@ -317,127 +326,128 @@ def scenes():
         settled("pila-config", snapped=None)
         pause(0.6)
 
-    with Scene("maximize", "Maximize and minimize"):
-        glass = window("pila-glass")
-        click(*title_button(glass, 2))
-        settled("pila-glass", maximized=True)
-        pause(0.9)
-        click(*title_button(window("pila-glass"), 2), duration=0.3)
-        settled("pila-glass", maximized=False)
-        pause(0.7)
-        click(*title_button(window("pila-glass"), 3), duration=0.4)
-        wait("pila-glass minimized", lambda s: find(s, "pila-glass")["minimized"]
-             and not find(s, "pila-glass")["animating"])
-        pause(0.8)
-
-    with Scene("switch", "Mod+Tab: back through recently used windows"):
-        key("Super_L", "press")
-        pause(0.2)
-        for _ in range(4):
-            key("Tab")
-            pause(0.8)
-            switch = state()["switch"]
-            if switch and switch["order"][switch["index"]] == "pila-glass":
-                break
-        pause(0.5)
-        key("Super_L", "release")
-        settled("pila-glass", minimized=False, focused=True)
-        pause(1.2)
-
-    with Scene("blur", "Blur behind translucent windows", short=True):
+    with Scene("blur", "Blur, redrawn only when what's behind changes", short=True):
         x, y = title_bar(window("pila-glass"))
         drag((x, y), (x - 300, y + 120), (x - 120, y + 40), duration=1.4, hold=0.2)
         pause(1.0)
 
-    with Scene("launcher", "Tap Mod for the launcher"):
-        key("Super_L")
-        wait("the launcher", lambda s: s["keyboard_focus_layer"])
-        pause(0.6)
-        typed("print", delay=130)
-        pause(0.6)
-        typed("<Return>")
-        settled("GTK Print Editor", focused=True)
-        pause(0.4)
-        typed("Opened from the launcher.", delay=55)
+    with Scene("overview", "Overview: every window live, side by side", short=True):
+        combo("Super+w")
+        view = wait("the overview", lambda s: s["overview"]["open"]
+                    and s["overview"]["shown"] == 1.0 and s["overview"])
+        shot("overview-a")
+        pause(0.2)
+        shot("overview-b")
+        pause(1.6)
+        moved = next(s for s in view["slots"] if s["app_id"] == "org.gtk.Demo4")
+        thumb = next(t for t in view["strip"] if t["workspace"] == 2)
+        drag(center(moved["rect"]), center(thumb["rect"]), duration=1.0, hold=0.4)
+        wait("GTK Demo on workspace 2", lambda s: find(s, "GTK Demo")["workspace"] == 2)
         pause(1.0)
-
-    with Scene("shortcuts", "Mod+? shows every shortcut"):
-        combo("Super+Shift+slash")
-        wait("the shortcuts", lambda s: s["shortcuts_view"]["shown"])
-        pause(3.0)
         key("Escape")
-        wait("the shortcuts to go", lambda s: not s["shortcuts_view"]["shown"])
+        wait("the overview to close", lambda s: not s["overview"]["open"]
+             and s["overview"]["shown"] == 0.0)
         pause(0.6)
 
-    with Scene("workspaces", "Workspaces", short=True):
-        # The editor is seen before it goes, the short video's first sight
-        # of it too (it skips the launcher scene).
+    with Scene("switcher", "Mod+Tab previews stay live, minimized windows too"):
+        egl = window(EGL)["geometry"]
+        click(egl["x"] + egl["w"] / 2, egl["y"] + egl["h"] / 2)
+        settled(EGL, focused=True)
+        pause(0.3)
+        combo("Super+n")
+        wait("the EGL window minimized", lambda s: find(s, EGL)["minimized"]
+             and not find(s, EGL)["animating"])
+        pause(0.6)
+        key("Super_L", "press")
+        pause(0.2)
+        for _ in range(4):
+            key("Tab")
+            wait("the switcher", lambda s: s["switch"])
+            pause(0.8)
+            switch = state()["switch"]
+            if switch["order"][switch["index"]] == find(state(), EGL)["app_id"]:
+                break
+        shot("switcher-a")
+        pause(0.2)
+        shot("switcher-b")
+        pause(1.2)
+        key("Super_L", "release")
+        settled(EGL, minimized=False, focused=True)
         pause(1.0)
-        combo("Super+Shift+Page_Down")
-        wait("the editor on workspace 2", lambda s: find(s, "GTK Print Editor")["workspace"] == 2)
-        pause(1.0)
-        combo("Super+Page_Down")
+        # Its job done, it goes: drawing all the time, it would weigh on the
+        # README's WebP more than everything else in the scenes after.
+        combo("Alt+F4")
+        wait("the EGL window to close", lambda s: find(s, EGL) is None)
+        pause(0.4)
+
+    with Scene("ipc", "pila msg: query, subscribe, script", short=True):
+        spawn(KITTY + ["--class", "pila-shell", "--title", "shell"] + SHELL)
+        settled("pila-shell", focused=True)
+        pause(0.5)
+        typed("pila msg --json windows | jq -c '.windows[] | {app_id, workspace}'", delay=35)
+        typed("<Return>")
+        pause(1.6)
+        typed("for n in 2 1; do pila msg action workspace $n; sleep 1.2; done", delay=35)
+        typed("<Return>")
         wait("workspace 2", lambda s: s["workspace"] == 2)
-        pause(1.4)
-        combo("Super+Page_Up")
-        wait("workspace 1", lambda s: s["workspace"] == 1)
+        wait("workspace 1", lambda s: s["workspace"] == 1, timeout=5)
         pause(1.0)
 
-    with Scene("config", "The configuration applies as you save it", short=True):
+    with Scene("config", "Saved, applied. A broken file never replaces a working one",
+               short=True):
         cfg = window("pila-config")
         g = cfg["geometry"]
         click(g["x"] + g["w"] / 2, g["y"] + g["h"] / 2)
         settled("pila-config", focused=True)
         pause(0.4)
         typed("/radius", "<Return>", "$", "ciw", "16", "<Escape>")
-        pause(0.4)
+        pause(0.3)
         typed(":w", "<Return>")
         reloaded()
         pause(1.0)
-        typed("/bar =", "<Return>", "f#", "l", "cw", "4a5288", "<Escape>")
-        pause(0.4)
+        # A typo: Pila keeps what it runs and says where the file is wrong.
+        typed("$", "a", "px", "<Escape>")
+        pause(0.3)
         typed(":w", "<Return>")
+        rejected()
+        pause(3.0)
+        typed("u", ":w", "<Return>")
         reloaded()
         pause(1.2)
 
-    with Scene("shake", "Shake the pointer to find it"):
-        glide(820, 300, 0.6)
-        pause(0.3)
-        for i in range(28):
-            ctl("rel", dx=-140 if i % 2 else 140, dy=0)
-            pause(0.035)
-        wait("a bigger cursor", lambda s: s["pointer"]["magnification"] > 1.5, timeout=2)
+    with Scene("check-config", "Check it offline, as a pre-commit hook or in CI"):
+        shell = window("pila-shell")
+        click(*title_bar(shell, from_right=420))
+        settled("pila-shell", focused=True)
+        typed("clear", "<Return>")
+        typed("cd ~/.config/pila; pila --check-config --config config.toml", delay=35)
+        typed("<Return>")
         pause(1.8)
 
-    with Scene("on-top", "Keep a window above the others"):
-        glass = window("pila-glass")
-        click(*title_bar(glass), which="right")
-        menu = wait("the window menu", lambda s: s["window_menu"])
-        index = menu["items"].index(next(i for i in menu["items"] if "top" in i.lower()))
-        g = menu["geometry"]
-        item_h = g["h"] / len(menu["items"])
+    with Scene("sandbox", "Flatpak apps (wp-security-context) don't see privileged protocols",
+               short=True):
+        shell = window("pila-shell")
+        if not shell["focused"]:
+            click(*title_bar(shell, from_right=420))
+            settled("pila-shell", focused=True)
+        typed("clear", "<Return>")
+        typed("globals() { wayland-info | awk -F\\' '/^interface/ {print $2}' | sort; }",
+              delay=30)
+        typed("<Return>")
         pause(0.4)
-        click(g["x"] + g["w"] / 2, g["y"] + item_h * (index + 0.5), duration=0.4)
-        wait("pila-glass on top", lambda s: find(s, "pila-glass")["always_on_top"])
-        pause(0.5)
-        gtk = window("GTK Demo")
-        click(gtk["geometry"]["x"] + 210, gtk["geometry"]["y"] + 22)
-        wait("GTK Demo focused", lambda s: find(s, "GTK Demo")["focused"])
-        pause(1.2)
+        typed("comm -23 <(globals) <(WAYLAND_DISPLAY=wayland-flatpak globals)",
+              delay=30)
+        typed("<Return>")
+        pause(4.0)
 
-    with Scene("notify", "Notifications and more from the usual Wayland tools"):
-        subprocess.run(["notify-send", "-a", "cargo", "Build finished",
-                        "target/release/pila is ready"], check=True)
-        pause(3.0)
-        # It goes before the next scene, which shows the desktop alone.
-        wait("the notification to go", lambda s: not any(
-            "notification" in l["namespace"] for l in s["layers"]), timeout=10)
-
-    with Scene("end", URL, short=True):
+    with Scene("performance", PERF, short=True):
         combo("Super+h")
         wait("the desktop", lambda s: all(w["minimized"] and not w["animating"]
                                           for w in s["windows"]
                                           if w["workspace"] == s["workspace"]))
+        pause(4.0)
+
+    with Scene("end", URL, short=True):
         pause(3.0)
 
 
@@ -483,6 +493,10 @@ def play(record):
     # configuration and wallpaper (tool-configs).
     for command in ("swaybg", "waybar", "mako"):
         ctl("spawn", command=command)
+    runtime = os.environ["XDG_RUNTIME_DIR"]
+    subprocess.run([os.path.join(HERE, "sandbox-socket"),
+                    os.path.join(runtime, os.environ["WAYLAND_DISPLAY"]),
+                    os.path.join(runtime, SANDBOX)], check=True)
     wait("the wallpaper", lambda s: any(l["namespace"] == "wallpaper" for l in s["layers"]),
          timeout=20)
     wait("waybar", lambda s: any(l["namespace"] == "waybar" for l in s["layers"]),
@@ -500,6 +514,8 @@ def play(record):
             c["end"] -= info["t0"]
         with open(os.path.join(WORK, "captions.json"), "w") as f:
             json.dump(captions, f, indent=1)
+        subprocess.run([os.path.join(HERE, "sandbox-socket"), "--stop",
+                        os.path.join(os.environ["XDG_RUNTIME_DIR"], SANDBOX)])
         subprocess.run(["pila", "msg", "action", "quit"])
     print("demo-scenes: done", file=sys.stderr)
 
@@ -523,6 +539,8 @@ def caption_filters(items, height):
             f"drawtext=font='{FONT}':text='{text}':fontsize={size}:fontcolor=white"
             f":box=1:boxcolor=black@0.55:boxborderw={size // 2}"
             f":x=(w-text_w)/2:y=h-text_h-{round(height * 0.07)}"
+            # A caption of two lines: each one centered, a line apart.
+            f":text_align=C:line_spacing={size // 2}"
             f":alpha='{alpha}':enable='between(t,{a:.3f},{b:.3f})'")
     return filters
 
@@ -531,7 +549,7 @@ WEBP_WIDTH = 1280
 WEBP_FPS = 30
 
 
-def encode_webp(frames, width, height, path):
+def encode_webp(frames, width, height, path, psnr):
     """An animated WebP of the raw BGRA frames read from `frames`, through
     libwebp's own animation encoder rather than ffmpeg's libwebp_anim.
 
@@ -541,7 +559,8 @@ def encode_webp(frames, width, height, path):
     drawn there, so slow changes (a caption fading, a window moving under a
     translucent one) never reach the picture and blocks of earlier frames
     stay on it. So `quality` is 100 (a tolerance of 1) and the compression is
-    set apart, by a target PSNR, which ffmpeg doesn't offer (nor sharp YUV)."""
+    set apart, by a target PSNR (`psnr`, in dB), which ffmpeg doesn't offer
+    (nor sharp YUV)."""
     import ctypes
     import ctypes.util
 
@@ -590,7 +609,7 @@ def encode_webp(frames, width, height, path):
             and webp.WebPPictureInitInternal(ctypes.byref(picture), encoder_abi)):
         fail("this libwebp is too old or too new for scripts/demo-scenes")
     config.quality = 100
-    config.target_PSNR = 40
+    config.target_PSNR = psnr
     config.pass_ = 3
     config.method = 4
     # Sharper colored text on dark (4:2:0 chroma): +1.6 dB here, for 7% more.
@@ -674,20 +693,24 @@ def encode(out_dir):
     # The README's: the short one as an animated WebP, which plays by itself
     # and loops, as a video there doesn't. 30 fps: some browsers slow down
     # images whose frames last 16 ms.
+    # GitHub shows the README's images through its proxy, which refuses
+    # anything over 5 MB: the best quality that fits.
     animated = os.path.join(out_dir, "docs", "demo.webp")
-    ffmpeg = subprocess.Popen(
-        ["ffmpeg", "-loglevel", "error", "-i", master, "-filter_complex",
-         ";".join(graph + [joined + f"fps={WEBP_FPS},scale={WEBP_WIDTH}:-2:flags=lanczos,"
-                           "format=bgra[out]"]),
-         "-map", "[out]", "-f", "rawvideo", "-an", "-"], stdout=subprocess.PIPE)
     webp_height = round(height * WEBP_WIDTH / width / 2) * 2
-    encode_webp(ffmpeg.stdout, WEBP_WIDTH, webp_height, animated)
-    if ffmpeg.wait() != 0:
-        fail("ffmpeg failed making the WebP's frames")
+    for psnr in (40, 38, 36, 34, 32):
+        ffmpeg = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-i", master, "-filter_complex",
+             ";".join(graph + [joined + f"fps={WEBP_FPS},scale={WEBP_WIDTH}:-2:flags=lanczos,"
+                               "format=bgra[out]"]),
+             "-map", "[out]", "-f", "rawvideo", "-an", "-"], stdout=subprocess.PIPE)
+        encode_webp(ffmpeg.stdout, WEBP_WIDTH, webp_height, animated, psnr)
+        if ffmpeg.wait() != 0:
+            fail("ffmpeg failed making the WebP's frames")
+        print(f"{animated}: target PSNR {psnr} dB, {os.path.getsize(animated) / 1e6:.1f} MB")
+        if os.path.getsize(animated) < 5_000_000:
+            break
     for path in (full, small, animated):
         print(f"{path}: {os.path.getsize(path) / 1e6:.1f} MB")
-    # GitHub shows the README's images through its proxy, which refuses
-    # anything over 5 MB.
     if os.path.getsize(animated) > 5_000_000:
         print(f"{animated} is over 5 MB: GitHub won't show it", file=sys.stderr)
 

@@ -23,8 +23,8 @@ use tracing::debug;
 use crate::{
     config::OutputTarget,
     decoration,
+    fill::{fill_state, restore_geometry, set_restore_geometry},
     session_management::fit_in_area,
-    state::{fill_state, restore_geometry, set_restore_geometry},
     workspaces::is_override_redirect,
     Pila,
 };
@@ -47,10 +47,43 @@ pub fn is_on_all_workspaces(window: &Window) -> bool {
     marks(window).all_workspaces.get()
 }
 
+/// Mark `window` always on top or not; an X11 window's `_NET_WM_STATE_ABOVE`
+/// follows, so the app shows it and a TOGGLE (decided from it) turns it off.
+fn set_on_top(window: &Window, on: bool) {
+    marks(window).on_top.set(on);
+    if let Some(x11) = window.x11_surface() {
+        let _ = x11.set_above(on);
+    }
+}
+
+/// Mark `window` on all workspaces or not, with X11's
+/// `_NET_WM_STATE_STICKY` (see `set_on_top`).
+fn set_all_workspaces(window: &Window, on: bool) {
+    marks(window).all_workspaces.set(on);
+    if let Some(x11) = window.x11_surface() {
+        let _ = x11.set_sticky(on);
+    }
+}
+
+/// Whether `window` is the active one (`raise_family` makes it so), even
+/// while the keyboard is on a layer surface.
+fn is_activated(window: &Window) -> bool {
+    if let Some(x11) = window.x11_surface() {
+        return x11.is_activated();
+    }
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| {
+            state
+                .states
+                .contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated)
+        })
+    })
+}
+
 /// `window` stops being on all workspaces, with its family.
 pub fn leave_all_workspaces(family: &[Window]) {
     for member in family {
-        marks(member).all_workspaces.set(false);
+        set_all_workspaces(member, false);
     }
 }
 
@@ -70,12 +103,8 @@ impl Pila {
     pub(crate) fn mark_new_window(&mut self, window: &Window, on_top: bool, all_workspaces: bool) {
         let parent = self.transient_parent(window);
         let inherit = |mark: fn(&Window) -> bool| parent.as_ref().is_some_and(mark);
-        marks(window)
-            .on_top
-            .set(on_top || inherit(is_always_on_top));
-        marks(window)
-            .all_workspaces
-            .set(all_workspaces || inherit(is_on_all_workspaces));
+        set_on_top(window, on_top || inherit(is_always_on_top));
+        set_all_workspaces(window, all_workspaces || inherit(is_on_all_workspaces));
     }
 
     pub fn toggle_always_on_top(&mut self, window: &Window) {
@@ -83,49 +112,110 @@ impl Pila {
         debug!(on, "always on top");
         let family = self.transient_family(window);
         for member in &family {
-            marks(member).on_top.set(on);
+            set_on_top(member, on);
         }
         // The last one marked comes first among those marked.
         self.raise_in_order(&family);
         self.keep_on_top();
         self.refresh_pointer_focus();
-        self.queue_redraw();
+        for member in &family {
+            self.queue_redraw_window(member);
+        }
     }
 
     pub fn toggle_all_workspaces(&mut self, window: &Window) {
         let on = !is_on_all_workspaces(window);
         debug!(on, "on all workspaces");
         for member in self.transient_family(window) {
-            marks(&member).all_workspaces.set(on);
+            set_all_workspaces(&member, on);
         }
     }
 
-    /// Put the always-on-top windows above the others, in their order, and X11
-    /// menus above those. Nothing if they already are: a change of order
-    /// redraws what it touches, and this runs on each step of a drag.
+    /// Put the always-on-top windows above the others, in their order (but
+    /// below an active fullscreen window on their output: `kept_on_top`),
+    /// and X11 menus above those. Nothing if they already are: a change of
+    /// order redraws what it touches, and this runs on each step of a drag.
     pub(crate) fn keep_on_top(&mut self) {
-        let managed: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|w| !is_override_redirect(w))
-            .cloned()
-            .collect();
+        let all: Vec<Window> = self.space.elements().cloned().collect();
+        let (menus, managed): (Vec<Window>, Vec<Window>) =
+            all.iter().cloned().partition(is_override_redirect);
+        let top = self.kept_on_top(&managed);
+        // With no window on top, a window raised can still go over a menu.
+        if managed.ends_with(&top) && all.ends_with(&menus) {
+            return;
+        }
+        self.raise_in_order(&top);
+        self.raise_in_order(&menus);
+    }
+
+    /// The windows that go at the top of `managed` (the `Space`'s windows
+    /// but X11 menus, back to front), in their order: the always-on-top
+    /// ones; but while the active window (`raise_family` made it so) is
+    /// fullscreen (a game, a video), those on its output go below it and
+    /// its family, so an X11 app asking to be above (any may) or a
+    /// picture-in-picture video doesn't cover it. Focusing one of them, or
+    /// the window leaving fullscreen, puts them back above.
+    pub(crate) fn kept_on_top(&self, managed: &[Window]) -> Vec<Window> {
         let marked: Vec<Window> = managed
             .iter()
             .filter(|w| is_always_on_top(w))
             .cloned()
             .collect();
-        if managed.ends_with(&marked) {
-            return;
+        let Some(fullscreen) = managed
+            .iter()
+            .find(|w| !is_always_on_top(w) && fill_state(w).1 && is_activated(w))
+        else {
+            return marked;
+        };
+        let output = self.window_output(fullscreen);
+        let (below, above): (Vec<Window>, Vec<Window>) = marked
+            .into_iter()
+            .partition(|w| output.is_some() && self.window_output(w) == output);
+        if below.is_empty() {
+            return above;
         }
-        let menus: Vec<Window> = self
+        let family = self.transient_family(fullscreen);
+        let family = managed
+            .iter()
+            .filter(|w| !is_always_on_top(w) && family.contains(w))
+            .cloned();
+        below.into_iter().chain(family).chain(above).collect()
+    }
+
+    /// Send `window` with its family below the other windows, which keep
+    /// their order (a middle click on its title bar). If it had the focus,
+    /// the regular window now on top takes it, not an always-on-top one
+    /// (a picture-in-picture video the next key would reach), unless only
+    /// those are left; else the focus stays where it is.
+    pub fn lower_family(&mut self, window: &Window) {
+        let family = self.transient_family(window);
+        let others: Vec<Window> = self
             .space
             .elements()
-            .filter(|w| is_override_redirect(w))
+            .filter(|w| !family.contains(w))
             .cloned()
             .collect();
-        self.raise_in_order(&marked);
-        self.raise_in_order(&menus);
+        self.raise_in_order(&others);
+        self.keep_on_top();
+        if !self
+            .focused_window()
+            .is_some_and(|focused| family.contains(&focused))
+        {
+            return;
+        }
+        let candidates = || {
+            self.space
+                .elements()
+                .rev()
+                .filter(|w| !is_override_redirect(w) && !family.contains(w))
+        };
+        let top = candidates()
+            .find(|w| !is_always_on_top(w))
+            .or_else(|| candidates().next())
+            .cloned();
+        if top.is_some() {
+            self.focus_window(top, SERIAL_COUNTER.next_serial());
+        }
     }
 
     /// The outputs, by position.
@@ -203,7 +293,6 @@ impl Pila {
         }
         self.keep_transients_above(&window);
         self.refresh_pointer_focus();
-        self.queue_redraw();
     }
 
     /// Go to another output: the pointer to its middle, unless a client holds
@@ -216,16 +305,7 @@ impl Pila {
             return;
         }
         let at = pointer.current_location();
-        let Some(from) = self
-            .space
-            .outputs()
-            .find(|output| {
-                self.space
-                    .output_geometry(output)
-                    .is_some_and(|geo| geo.to_f64().contains(at))
-            })
-            .cloned()
-        else {
+        let Some(from) = self.space.output_under(at).next().cloned() else {
             return;
         };
         let Some(to) = neighbor(&self.outputs_in_order(), &from, target) else {
@@ -247,7 +327,7 @@ impl Pila {
             .find(|w| !is_override_redirect(w) && self.window_output(w).as_ref() == Some(&to))
             .cloned();
         self.focus_window(top, SERIAL_COUNTER.next_serial());
-        self.queue_redraw();
+        self.queue_redraw_pointer(at, middle, crate::redraw::Content::Sure);
     }
 }
 

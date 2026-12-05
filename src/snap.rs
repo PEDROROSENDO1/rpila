@@ -21,7 +21,11 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
 };
 
-use crate::{decoration, state::fill_state, Pila};
+use crate::{
+    decoration,
+    fill::{fill_state, is_filled},
+    Pila,
+};
 
 /// How far keyboard moves and resizes go per press.
 pub const KEYBOARD_STEP: i32 = 40;
@@ -225,6 +229,32 @@ pub fn gapped(area: Rectangle<i32, Logical>, gap: u32) -> Rectangle<i32, Logical
     )
 }
 
+/// No side of `state` tiled (xdg-shell's `tiled_*`): not snapped.
+fn unset_tiled(state: &mut smithay::wayland::shell::xdg::ToplevelState) {
+    use xdg_toplevel::State::*;
+    for s in [TiledLeft, TiledRight, TiledTop, TiledBottom] {
+        state.states.unset(s);
+    }
+}
+
+impl Pila {
+    /// `side_rect` of `area` for `window`: under its title bar, with the
+    /// configured gaps.
+    fn window_side_rect(
+        &self,
+        window: &Window,
+        area: Rectangle<i32, Logical>,
+        side: Side,
+    ) -> Rectangle<i32, Logical> {
+        side_rect(
+            area,
+            side,
+            decoration::layout_offset(window, false),
+            self.config.gaps,
+        )
+    }
+}
+
 /// The rectangle (window geometry, below a `bar`-high title bar) for the
 /// half or quarter of `area` that `side` names, `gap` from the area's edges
 /// and from the other halves (`gaps`).
@@ -295,9 +325,16 @@ impl Pila {
     /// last asked to have (or has).
     pub fn window_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let loc = self.space.element_location(window)?;
+        // An X11 window's: the one it was last configured to, which it may
+        // not have drawn yet (two quick keyboard resizes in a row).
+        let asked = window
+            .x11_surface()
+            .map(|x11| (x11.last_configure() - x11.frame_extents()).size)
+            .filter(|size| !size.is_empty());
         let size = window
             .toplevel()
             .and_then(|t| t.with_pending_state(|s| s.size))
+            .or(asked)
             .unwrap_or_else(|| window.geometry().size);
         Some(Rectangle::new(loc, size))
     }
@@ -319,9 +356,7 @@ impl Pila {
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 use xdg_toplevel::State::*;
-                for s in [TiledLeft, TiledRight, TiledTop, TiledBottom] {
-                    state.states.unset(s);
-                }
+                unset_tiled(state);
                 if let Some(side) = side {
                     if side.touches_top() {
                         state.states.set(TiledTop);
@@ -342,7 +377,7 @@ impl Pila {
                 toplevel.send_pending_configure();
             }
         } else if let Some(x11) = window.x11_surface() {
-            let _ = x11.configure(rect);
+            crate::xwayland::configure_shown(x11, rect);
         }
         if raise || self.space.element_location(window).is_none() {
             self.map_window(window.clone(), rect.loc, true);
@@ -351,12 +386,12 @@ impl Pila {
             self.move_window(window, rect.loc);
         }
         self.x11_window_moved(window);
-        self.queue_redraw();
+        self.queue_redraw_window(window);
     }
 
     /// Snap `window` to `side`, or restore it if it's already there.
     pub fn snap_window(&mut self, window: &Window, side: Side) {
-        if self.is_locked() {
+        if self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
         if snapped_side(window) == Some(side) {
@@ -368,27 +403,19 @@ impl Pila {
         let before = match (snap_state(window), fill_state(window)) {
             (Some((_, before)), _) => Some(before),
             (None, (false, false)) => self.window_rect(window),
-            (None, _) => {
-                crate::state::restore_geometry(window).or_else(|| self.window_rect(window))
-            }
+            (None, _) => crate::fill::restore_geometry(window).or_else(|| self.window_rect(window)),
         };
         let Some(before) = before else {
             return;
         };
         self.animate_geometry(window);
-        let (maximized, fullscreen) = fill_state(window);
-        if maximized || fullscreen {
+        if is_filled(window) {
             self.clear_fill_state(window);
         }
         let Some(area) = self.usable_area_for(window) else {
             return;
         };
-        let rect = side_rect(
-            area,
-            side,
-            decoration::layout_offset(window, false),
-            self.config.gaps,
-        );
+        let rect = self.window_side_rect(window, area, side);
         set_snap_state(window, Some((side, before)));
         self.apply_rect(window, rect, Some(side));
     }
@@ -408,12 +435,7 @@ impl Pila {
             let Some(area) = self.usable_area_for(&window) else {
                 continue;
             };
-            let rect = side_rect(
-                area,
-                side,
-                decoration::layout_offset(&window, false),
-                self.config.gaps,
-            );
+            let rect = self.window_side_rect(&window, area, side);
             if self.window_rect(&window) != Some(rect) {
                 self.place_rect(&window, rect, Some(side), false);
             }
@@ -434,12 +456,7 @@ impl Pila {
         before.loc = moved(before);
         self.animate_geometry(window);
         set_snap_state(window, Some((side, before)));
-        let rect = side_rect(
-            area,
-            side,
-            decoration::layout_offset(window, false),
-            self.config.gaps,
-        );
+        let rect = self.window_side_rect(window, area, side);
         self.apply_rect(window, rect, Some(side));
         true
     }
@@ -464,12 +481,7 @@ impl Pila {
         let (_, before) = snap_state(window)?;
         set_snap_state(window, None);
         if let Some(toplevel) = window.toplevel() {
-            toplevel.with_pending_state(|state| {
-                use xdg_toplevel::State::*;
-                for s in [TiledLeft, TiledRight, TiledTop, TiledBottom] {
-                    state.states.unset(s);
-                }
-            });
+            toplevel.with_pending_state(unset_tiled);
         }
         Some(before)
     }
@@ -505,41 +517,59 @@ impl Pila {
 
     /// Mod+Shift+arrows: move by `delta`. A snapped window is unsnapped
     /// first (keeping its place); maximized/fullscreen ones don't move.
+    /// Kept reachable as a move with the pointer is (`reachable_on`): its
+    /// title bar below the top of the usable area of the output it ends up
+    /// mostly on, and a step that would take it off every output isn't
+    /// taken.
     pub fn move_window_by(&mut self, window: &Window, delta: Point<i32, Logical>) {
-        let (maximized, fullscreen) = fill_state(window);
-        if maximized || fullscreen || self.is_locked() {
+        if is_filled(window) || self.is_locked() {
             return;
         }
-        if let Some(rect) = self.window_rect(window) {
-            if snapped_side(window).is_some() {
-                self.unsnap_window(window, Some(rect.loc + delta));
-            } else {
-                self.apply_rect(window, Rectangle::new(rect.loc + delta, rect.size), None);
-            }
+        let Some(rect) = self.window_rect(window) else {
+            return;
+        };
+        let bar = decoration::layout_offset(window, false);
+        let to = rect.loc + delta;
+        let shown = Rectangle::new(
+            to - Point::from((0, bar)),
+            (rect.size.w, rect.size.h + bar).into(),
+        );
+        let Some(output) = self.output_overlapping(shown) else {
+            return;
+        };
+        let to = self.reachable_on(window, Some(&output), to);
+        if snapped_side(window).is_some() {
+            self.unsnap_window(window, Some(to));
+        } else if to != rect.loc {
+            self.apply_rect(window, Rectangle::new(to, rect.size), None);
         }
     }
 
     /// Mod+Ctrl+arrows: grow or shrink by `delta` (width, height; right and
     /// bottom edge). Not a `Size`: shrinking makes it negative.
+    /// Within the window's limits and by its increments, as the pointer's
+    /// resize (`fill::resize_size`); one of a fixed size isn't resized.
     pub fn resize_window_by(&mut self, window: &Window, delta: (i32, i32)) {
-        let (maximized, fullscreen) = fill_state(window);
-        if maximized || fullscreen || self.is_locked() {
+        if is_filled(window) || self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
         self.forget_snap(window);
         if let Some(rect) = self.window_rect(window) {
-            let size = (
-                (rect.size.w + delta.0).max(KEYBOARD_STEP),
-                (rect.size.h + delta.1).max(KEYBOARD_STEP),
+            let size = crate::fill::resize_size(
+                window,
+                (
+                    (rect.size.w + delta.0).max(KEYBOARD_STEP),
+                    (rect.size.h + delta.1).max(KEYBOARD_STEP),
+                )
+                    .into(),
             );
-            self.apply_rect(window, Rectangle::new(rect.loc, size.into()), None);
+            self.apply_rect(window, Rectangle::new(rect.loc, size), None);
         }
     }
 
     /// Mod+C: center in the output's usable area.
     pub fn center_window(&mut self, window: &Window) {
-        let (maximized, fullscreen) = fill_state(window);
-        if maximized || fullscreen || self.is_locked() {
+        if is_filled(window) || self.is_locked() {
             return;
         }
         self.forget_snap(window);
@@ -548,7 +578,7 @@ impl Pila {
             return;
         };
         let bar = decoration::layout_offset(window, false);
-        let loc = crate::state::centered_location(area, rect.size, bar);
+        let loc = crate::placement::centered_location(area, rect.size, bar);
         self.apply_rect(window, Rectangle::new(loc, rect.size), None);
     }
 
@@ -579,13 +609,8 @@ impl Pila {
         tracing::debug!(?target, rect = ?self.window_rect(window), "drop at an output edge");
         match target {
             SnapTarget::Side(side) => self.snap_window(window, side),
-            SnapTarget::Maximize => {
-                let before = self.forget_snap(window);
-                self.set_fill_state(window, true, false);
-                if let Some(before) = before {
-                    crate::state::set_restore_geometry(window, before);
-                }
-            }
+            // Maximizing a snapped window keeps where it was before the snap.
+            SnapTarget::Maximize => self.set_fill_state(window, true, false),
         }
         tracing::debug!(fill = ?fill_state(window), rect = ?self.window_rect(window), "after the drop");
     }

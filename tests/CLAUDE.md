@@ -1,64 +1,89 @@
 # Tests
 
-Unit tests cover pure logic (e.g. title bar/border hit math in `decoration.rs`, config
+Unit tests cover pure logic (such as title-bar/border hit math in `decoration.rs` and config
 parsing, including `example_config_is_valid` for `config.example.toml`).
 
-Integration tests (`tests/*.rs`, harness in `tests/common/`) run a headless Pila per test
-(`--backend headless`, see "Backends" in `docs/ARCHITECTURE.md`), in parallel:
+Integration tests (`tests/*.rs`, harness in `tests/common/`) each launch an isolated headless Pila
+instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in parallel:
 
-- `TestPila` starts it with a config (animations, shadows and shake to find off, square
-  corners, the US layout and no `autostart` unless the test sets `[animations]`, `[shadow]`,
-  `[cursor]`, a top-level `corner-radius`, `[keyboard]` or `autostart`: the example's `waybar`
-  would count among the `children`), without
-  the session's display, keymap, cursor theme (named cursors are the built-in arrow), `PILA_*`
-  or D-Bus variables, in a private runtime, config and state directory, and returns once the
-  fonts are loaded (they end with a redraw of every output, which a count must not see); it injects
-  input and reads the state through its control socket, and waits for conditions by polling
-  (`wait`, `wait_window`, `settle`), never with a fixed sleep for something to happen; a check
-  that something doesn't happen uses `stays`.
-- `Client` (`tests/common/client.rs`) is a synthetic Wayland client on its own thread that
-  acks configures, draws its color at the configured size and records configures and input
-  events. A window can act like GTK 4's: `csd_shadow` draws a client-side shadow around its
-  geometry, `gtk_drag` drags it by its own title bar (past GTK's threshold, `unset_fullscreen`
-  then `move`, as GTK does). Real apps do what the plain client doesn't; give a test the
-  GTK window when the client's side of it matters.
-- A failing test prints the state and Pila's log; `PILA_TEST_LOG` sets its `RUST_LOG`,
-  `PILA_TEST_KEEP=1` keeps a failed test's directory, `PILA_HEADLESS_DEVICE=software` renders
-  on llvmpipe as CI does. A Pila that panics fails its test, unless the test made it crash on
-  purpose (the control socket's `panic`, after `TestPila::expect_crash`). The harness starts
-  Pila without `RUST_BACKTRACE` (Pila logs a crash's backtrace by itself) and, with
-  `Options::soft_file_limit`, with a lower soft limit of open files. It sets
-  `PILA_HEADLESS_CHECK_REDRAWS=1`: Pila panics ("changed and no redraw was asked for it") if
-  an output shows something new that no redraw request for it explains (`headless.rs`,
-  `check_redraws`); the fix is a redraw request where the change is made (`redraw.rs`). It
-  also sets `PILA_HEADLESS_CHECK_INVARIANTS=1`: Pila panics ("invariant broken") if input
-  stays stuck for half a second, a popup grab with no popup left or the keyboard on a layer
-  surface that takes none (`headless.rs`, `broken_invariant`).
+- **`TestPila`:** Starts Pila in private runtime, config, and state directories with a minimal test
+  config (animations, shadows, and shake-to-find off, square corners, US layout, and empty
+  `autostart` unless the test configures `[animations]`, `[shadow]`, `[cursor]`, top-level
+  `corner-radius`, `[keyboard]`, or `autostart`, so the default `waybar` doesn't skew `children`
+  counts). Strips host display, keymap, cursor theme (named cursors fall back to the built-in
+  arrow), Pila's overrides (`PILA_MOD`, `PILA_TERMINAL`, `PILA_LAUNCHER`, `PILA_SOCKET`), locale
+  (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`: Pila's text stays English unless a test sets `LANG`),
+  `NOTIFY_SOCKET` and D-Bus variables, and returns only after fonts finish loading (since font
+  loading triggers a full redraw). Input and state queries go through the control socket; tests wait
+  for conditions via polling (`wait`, `wait_window`, `settle`) rather than fixed sleeps, and check
+  that something does *not* happen with `stays`.
+- **`Client` (`tests/common/client.rs`):** A synthetic Wayland client running on its own thread that
+  acknowledges configures, draws solid-color buffers at the configured size, and records configures
+  and input events. Includes GTK 4-style helpers: `csd_shadow` draws a client-side shadow around the
+  window geometry, and `gtk_drag` mimics a GTK header-bar drag (crossing a threshold, calling
+  `unset_fullscreen`, then starting a `move`). Use these helpers when real client behavior matters.
+- **Diagnostics and environment overrides:** Failed tests dump state and Pila's log. Useful env
+  vars: `PILA_TEST_LOG` sets Pila's `RUST_LOG`, `PILA_TEST_KEEP=1` preserves failed test
+  directories, and `PILA_HEADLESS_DEVICE=software` forces `llvmpipe` rendering (matching CI). Any
+  unexpected Pila panic fails the test unless the test explicitly triggers a crash (control socket
+  `panic` after `TestPila::expect_crash`). Pila runs without `RUST_BACKTRACE` (it captures crash
+  backtraces itself); `Options::soft_file_limit` lowers the soft open-file limit for testing.
+- **Automated invariant checks:** The harness enables two continuous checks:
+  - `PILA_HEADLESS_CHECK_REDRAWS=1`: panics (`"changed and no redraw was asked for it"`) if an
+    output's rendered pixels change without a matching redraw request (`headless.rs`,
+    `check_redraws`). Fix by adding the missing redraw call where state changes (`redraw.rs`).
+  - `PILA_HEADLESS_CHECK_INVARIANTS=1`: panics (`"invariant broken"`) if any invariant stays
+    violated for 500 ms (`headless.rs`, `broken_invariant`): a popup grab outliving its popup,
+    keyboard focus on a non-interactive layer surface, keyboard or pointer focus on anything other
+    than a lock surface while locked, a window tracked in two places at once (space, parked,
+    minimized, unmapped) or a focused window in none, or a regular window stacked above an
+    always-on-top window (but an active fullscreen window, above those on its output:
+    `Pila::kept_on_top`) or X11 menu.
 
-`tests/FEATURES.md` maps every feature to its tests (or says why it has none), and
-`features_inventory_is_complete` fails if a test it names is gone or an integration test
-isn't named there. Known bugs are `#[ignore = "bug: ..."]` tests, listed at its end.
+- **X's stacking order (`x11.rs`, `wait_x_stacking_agrees`):** X11 tests compare X's own stacking
+  of the X11 windows on screen (`QueryTree` of the root, a managed window by its frame) with
+  Pila's (`x11_window` ids in the state), after whatever changes it.
 
-What breaks silently:
+- **Random sequences (`random_sequences.rs`, `proptest`):** Random steps of window management
+  (windows opened, some maximized or fullscreen from the start, closed, unmapped, minimized and
+  focused; every binding's action; apps asking for fill states; clients dying; outputs plugged
+  and unplugged; lock and unlock; the pointer moved and its buttons pressed and released, with
+  Mod or not; menus opened with a grab), each followed
+  by the control socket's `invariants` (`broken_invariant` now, not after its grace) and checks
+  that Pila manages exactly the windows the apps have mapped. A failing sequence is shrunk to the
+  shortest that still fails and kept in `random_sequences.regressions`, which is replayed first
+  on every run: commit it. Each bug found that way also gets a test of its own, written from the
+  shrunk sequence, in its subsystem's file and in `FEATURES.md`. A normal run tries a few cases;
+  `PROPTEST_CASES=500 cargo test --test random_sequences` hunts longer, and the weekly `Fuzz`
+  workflow runs 2,000 (its artifact on a failure is the regressions file with the new seed). A
+  new kind of step (a new action, a new way to change a window) goes into `Step` or `ACTIONS`; a
+  step that turns out to be invalid (a test bug, not Pila's) is fixed in the test.
 
-- The client's `wait` closures run with its lock held: read the `Shared` given, never call
-  the client (that deadlocks).
-- Input injected through the control socket (`move_by`, `press`, ...) and a client's
-  requests (acks, commits) reach Pila through different sockets, in no set order: a test
-  whose input must come after a client's earlier requests settles Pila and roundtrips the
-  client first (`pila.settle(); client.roundtrip();`). CI's slower runners lose that race
-  where a local run never does.
-- A test expecting a protocol error calls `Client::expect_error` before the bad request
-  (`wait_error` insists): it stops the client's thread from writing, since a write after Pila
-  closes the connection fails and wayland-backend then never reads the protocol error waiting
-  in the socket.
+`tests/FEATURES.md` maps every feature to its tests (or explains why it cannot be automated).
+`features_inventory_is_complete` fails if any listed test disappears or any integration test is
+unlisted. Known bugs are checked in as `#[ignore = "bug: ..."]` tests and listed at the end of
+`tests/FEATURES.md`.
 
-`docs_names::the_docs_name_only_code_that_exists` fails when `docs/ARCHITECTURE.md`,
-`docs/MULTI_GPU.md`, a `CLAUDE.md`, `CONTRIBUTING.md` or a comment in `src/` names a file,
-or a path into Pila's code (`module::item`, `Type::method`), that's gone: rename it there too.
-It checks that the last name exists somewhere in the code, not on that type: `Type::field`
-passes after the field is removed if any other item, local or field shares its name.
+## Subtle pitfalls
 
-`scripts/coverage [--html]` reports line coverage per file (instrumented build in
-`target/coverage`; needs `llvm-profdata`/`llvm-cov` of rustc's LLVM major version), a guide
-to what the tests miss.
+- **`Client::wait` deadlocks:** `wait` closures run while holding the client's internal lock. Read
+  only the `Shared` state passed to the closure; never call methods on `Client` inside it.
+- **Cross-socket ordering races:** Control-socket input (`move_by`, `press`, …) and Wayland client
+  requests (acks, commits) arrive over separate sockets with no guaranteed relative order. Whenever
+  injected input depends on earlier client requests, synchronize first with
+  `pila.settle(); client.roundtrip();`. Slower CI runners trigger these races even when local runs
+  pass.
+- **Protocol error tests:** Call `Client::expect_error` before sending the invalid request
+  (`wait_error` enforces this). It stops the client thread from sending further writes; otherwise, a
+  write after Pila closes the socket fails before `wayland-backend` reads the pending protocol error.
+
+## Documentation and coverage checks
+
+- `docs_names::the_docs_name_only_code_that_exists` fails if `docs/ARCHITECTURE.md`,
+  `docs/MULTI_GPU.md`, any `CLAUDE.md`, `CONTRIBUTING.md`, or a `src/` comment references a removed
+  file or Pila symbol (`module::item`, `Type::method`) in backticks. Keep docs updated when
+  renaming. Note that it checks whether the final identifier exists *anywhere* in the codebase, not
+  strictly on the named type, so grep when removing a common field name.
+- `scripts/coverage [--html]` reports per-file line coverage (instrumented build in
+  `target/coverage`; requires `llvm-profdata` and `llvm-cov`, preferring rustup's `llvm-tools`,
+  which match `rustc`; other LLVM tools of a different major version only get a warning).

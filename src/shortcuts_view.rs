@@ -11,62 +11,49 @@
 //! (`Pila::draw_shortcuts_text`), a single texture, and the panel shows once
 //! it's there; all of it goes when it's hidden.
 
+use crate::i18n::{tr, tr_later, tr_with};
 use std::{cell::RefCell, rc::Rc};
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::{SolidColorBuffer, SolidColorRenderElement},
-                Kind,
-            },
-            gles::GlesRenderer,
-        },
-    },
+    backend::renderer::gles::GlesRenderer,
     input::keyboard::{xkb, Keysym},
-    reexports::calloop,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Point, Rectangle, Scale, Size},
 };
 
 use crate::{
     config::{Action, Colors, Config, KeyCombo, ModKey, Trigger, WorkspaceTarget},
+    panel::{self, Align, ContentImage, FrameBuffers, Item, TextKey},
     render::PilaRenderElement,
     Pila,
 };
 
-/// The panel's border.
-const BORDER: i32 = 1;
 /// The room kept around a panel shrunk to fit its monitor (`fit`).
 const FIT_MARGIN: i32 = 32;
-/// A keycap's height, its rounding and its padding around the label.
-const CAP_HEIGHT: i32 = 22;
-const CAP_RADIUS: i32 = 4;
-const CAP_PADDING: i32 = 7;
-/// Between keycaps, where a "+" goes.
-const CAP_GAP: i32 = 18;
 
 /// The welcome: its width, where its rows start, each row's height, where
-/// the keys and what they do go, and the room under the rows.
+/// the keys and what they do go, and the room under the rows (the
+/// footer's: where the settings are).
 const WELCOME_WIDTH: i32 = 560;
 const WELCOME_ROWS_AT: i32 = 120;
 const WELCOME_ROW: i32 = 38;
 const WELCOME_KEYS_AT: i32 = 90;
 const WELCOME_WHAT_AT: i32 = 300;
-const WELCOME_BOTTOM: i32 = 50;
+const WELCOME_BOTTOM: i32 = panel::FOOTER - (WELCOME_ROW - panel::CAP_HEIGHT);
 
 /// The full cheatsheet: its width, its columns, where its sections start,
 /// a section's heading and row heights, where what a row does goes (from
-/// its column) and the room under the columns.
+/// its column) and the room under the columns (`PADDING` under the last
+/// row's keys: it has no footer, its keys are in the manual).
 const SHORTCUTS_WIDTH: i32 = 860;
-const COLUMNS_AT: [i32; 2] = [28, 448];
+const COLUMNS_AT: [i32; 2] = [panel::PADDING, 448];
 const SECTIONS_AT: i32 = 72;
 const SECTION_HEADING: i32 = 22;
 const SECTION_ROW: i32 = 32;
 const SECTION_GAP: i32 = 14;
 const SECTION_WHAT_AT: i32 = 200;
-const SHORTCUTS_BOTTOM: i32 = 16;
+/// A column's width: its keys, then what they do.
+const COLUMN_WIDTH: i32 = 380;
+const SHORTCUTS_BOTTOM: i32 = panel::PADDING - (SECTION_ROW - panel::CAP_HEIGHT);
 
 /// What the panel is shown as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +68,8 @@ pub enum Heading {
 impl Heading {
     fn text(self) -> &'static str {
         match self {
-            Heading::Welcome => "Welcome to Pila",
-            Heading::Shortcuts => "Shortcuts",
+            Heading::Welcome => tr_later("Welcome to Pila"),
+            Heading::Shortcuts => tr_later("Shortcuts"),
         }
     }
 }
@@ -91,8 +78,6 @@ impl Heading {
 #[derive(Default)]
 pub struct ShortcutsView {
     shown: Option<Shown>,
-    /// Where the panel was last drawn, redrawn when it goes.
-    drawn: Option<Rectangle<i32, Logical>>,
     /// The content being drawn on a thread (`Pila::draw_shortcuts_text`).
     pending: Option<TextKey>,
     buffers: Rc<RefCell<Buffers>>,
@@ -108,12 +93,16 @@ struct Shown {
 /// Kept between frames while it's shown: an unchanged panel adds no damage.
 #[derive(Default)]
 struct Buffers {
-    background: Option<SolidColorBuffer>,
-    border: Option<SolidColorBuffer>,
+    frame: FrameBuffers,
+    /// The dim over each output, by name.
+    dims: std::collections::HashMap<
+        String,
+        smithay::backend::renderer::element::solid::SolidColorBuffer,
+    >,
     /// Everything on the panel, its text and keycaps, in one image the size
     /// of the panel: one texture, made on a thread
     /// (`Pila::draw_shortcuts_text`).
-    text: Option<TextImage>,
+    text: Option<ContentImage>,
 }
 
 /// One of a row's keys: what its keycap says ("Super", "Q", "1…4").
@@ -133,159 +122,89 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-/// How a text sits in its box.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Align {
-    Left,
-    Center,
-    Right,
-}
-
-/// Something drawn on the panel, at a place from its top-left (logical).
-#[derive(Debug, Clone, PartialEq)]
-enum Item {
-    /// A line of text in a box `w` by `h`, at `size` px, bold or not.
-    Text {
-        text: String,
-        at: (i32, i32),
-        w: i32,
-        h: i32,
-        size: u8,
-        bold: bool,
-        align: Align,
-        color: [u32; 3],
-    },
-    /// Keycaps from left to right, a "+" between them, within `w`.
-    Keys {
-        caps: Vec<Cap>,
-        at: (i32, i32),
-        w: i32,
-        size: u8,
-    },
-}
-
-/// What a content image shows: its items in the panel's palette, the
-/// panel's size and the buffer scale it's drawn at.
-#[derive(Debug, Clone, PartialEq)]
-struct TextKey {
-    items: Vec<Item>,
-    /// A keycap's label, its fill, its edge and the "+" between them.
-    caps: [[u32; 3]; 4],
-    size: (i32, i32),
-    scale: i32,
-}
-
-/// The panel's content drawn into one premultiplied ARGB8888 image.
-struct TextImage {
-    key: TextKey,
-    pixels: Vec<u8>,
-    /// Made from `pixels` by the first frame that shows it.
-    buffer: Option<MemoryRenderBuffer>,
-}
-
-/// An opaque color as the content image's key keeps it.
-fn bits(color: [f32; 3]) -> [u32; 3] {
-    color.map(f32::to_bits)
-}
-
-/// The panel's palette: text, dimmed text and the accent.
-fn text_colors(colors: &Colors) -> ([u32; 3], [u32; 3], [u32; 3]) {
-    let [r, g, b, _] = crate::switcher_view::opaque(colors.snap_preview);
-    (
-        bits(colors.icon),
-        bits(colors.icon_inactive),
-        bits([r, g, b]),
-    )
-}
-
 /// The welcome's items: the title, a line under it, its rows centered, and
-/// `notes` at the bottom, for a panel `height` high.
-fn welcome_items(rows: &[Row], notes: &[String], height: i32, colors: &Colors) -> Vec<Item> {
-    let (text, dim, _) = text_colors(colors);
-    let center = |text: String, y, h, size, bold, color| Item::Text {
+/// the footer with `notes`, for a panel `height` high.
+fn welcome_items(
+    rows: &[Row],
+    notes: &[String],
+    height: i32,
+    extra: Extra,
+    colors: &Colors,
+) -> Vec<Item> {
+    let (text, dim, _) = panel::text_colors(colors);
+    let width = WELCOME_WIDTH + extra.column[0];
+    let what_at = WELCOME_WHAT_AT + extra.keys[0];
+    let center = |text: String, y, h, font, color| Item::Text {
         text,
         at: (0, y),
-        w: WELCOME_WIDTH,
+        w: width,
         h,
-        size,
-        bold,
+        font,
         align: Align::Center,
         color,
     };
     let mut items = vec![
-        center(Heading::Welcome.text().into(), 34, 40, 26, true, text),
-        center("A few keys to get going".into(), 74, 20, 14, false, dim),
+        center(
+            tr(Heading::Welcome.text()).into(),
+            34,
+            40,
+            panel::WELCOME_TITLE,
+            text,
+        ),
+        center(
+            tr("A few keys to get going").into(),
+            74,
+            20,
+            panel::NOTE,
+            dim,
+        ),
     ];
     for (i, row) in rows.iter().enumerate() {
         let y = WELCOME_ROWS_AT + i as i32 * WELCOME_ROW;
         items.push(Item::Keys {
             caps: row.keys.clone(),
             at: (WELCOME_KEYS_AT, y),
-            w: WELCOME_WHAT_AT - WELCOME_KEYS_AT - 10,
-            size: 14,
+            w: what_at - WELCOME_KEYS_AT - 10,
+            size: panel::KEY,
         });
         items.push(Item::Text {
-            text: row.what.into(),
-            at: (WELCOME_WHAT_AT, y),
-            w: WELCOME_WIDTH - WELCOME_WHAT_AT - 20,
-            h: CAP_HEIGHT,
-            size: 15,
-            bold: false,
+            text: tr(row.what).into(),
+            at: (what_at, y),
+            w: width - what_at - 20,
+            h: panel::CAP_HEIGHT,
+            font: panel::BODY,
             align: Align::Left,
             color: text,
         });
     }
-    // With room at the sides: a long settings path ends in "…" before them.
-    items.push(Item::Text {
-        text: notes.join("  ·  "),
-        at: (20, height - 36),
-        w: WELCOME_WIDTH - 40,
-        h: 20,
-        size: 12,
-        bold: false,
-        align: Align::Center,
-        color: dim,
-    });
+    if !notes.is_empty() {
+        let y = height - panel::PADDING - panel::FOOTER_HEIGHT;
+        items.push(panel::footer(&notes.join("  ·  "), y, width, colors));
+    }
     items
 }
 
-/// The full cheatsheet's items: the title and `notes` across the top, then
-/// its sections in two columns.
-fn shortcuts_items(columns: &[Vec<Section>; 2], notes: &[String], colors: &Colors) -> Vec<Item> {
-    let (text, dim, accent) = text_colors(colors);
-    let x = COLUMNS_AT[0];
-    let mut items = vec![
-        Item::Text {
-            text: Heading::Shortcuts.text().into(),
-            at: (x, 20),
-            w: 300,
-            h: 34,
-            size: 22,
-            bold: true,
-            align: Align::Left,
-            color: text,
-        },
-        Item::Text {
-            text: notes.join("  ·  "),
-            at: (SHORTCUTS_WIDTH / 2, 27),
-            w: SHORTCUTS_WIDTH / 2 - x,
-            h: 20,
-            size: 12,
-            bold: false,
-            align: Align::Right,
-            color: dim,
-        },
-    ];
-    for (column, sections) in COLUMNS_AT.iter().zip(columns) {
+/// The full cheatsheet's items: the title and its sections in two
+/// columns.
+fn shortcuts_items(columns: &[Vec<Section>; 2], extra: Extra, colors: &Colors) -> Vec<Item> {
+    let (text, _, accent) = panel::text_colors(colors);
+    let mut items = vec![panel::title(
+        tr(Heading::Shortcuts.text()),
+        SHORTCUTS_WIDTH + extra.column[0] + extra.column[1],
+        colors,
+    )];
+    let columns_at = [COLUMNS_AT[0], COLUMNS_AT[1] + extra.column[0]];
+    for (i, (column, sections)) in columns_at.iter().zip(columns).enumerate() {
+        let column_width = COLUMN_WIDTH + extra.column[i];
+        let what_at = SECTION_WHAT_AT + extra.keys[i];
         let mut y = SECTIONS_AT;
         for section in sections {
             items.push(Item::Text {
-                text: section.title.to_uppercase(),
+                text: tr(section.title).to_uppercase(),
                 at: (*column, y),
-                w: 380,
+                w: column_width,
                 h: 16,
-                size: 11,
-                bold: true,
+                font: panel::SECTION,
                 align: Align::Left,
                 color: accent,
             });
@@ -294,18 +213,17 @@ fn shortcuts_items(columns: &[Vec<Section>; 2], notes: &[String], colors: &Color
                 items.push(Item::Keys {
                     caps: row.keys.clone(),
                     at: (*column, y),
-                    w: SECTION_WHAT_AT - 10,
-                    size: 13,
+                    w: what_at - 10,
+                    size: panel::KEY,
                 });
                 items.push(Item::Text {
-                    text: row.what.into(),
-                    at: (column + SECTION_WHAT_AT, y),
-                    w: 380 - SECTION_WHAT_AT,
-                    h: CAP_HEIGHT,
-                    size: 14,
-                    bold: false,
+                    text: tr(row.what).into(),
+                    at: (column + what_at, y),
+                    w: column_width - what_at,
+                    h: panel::CAP_HEIGHT,
+                    font: panel::BODY,
                     align: Align::Left,
-                    color: dim,
+                    color: text,
                 });
                 y += SECTION_ROW;
             }
@@ -322,148 +240,6 @@ fn column_height(sections: &[Section]) -> i32 {
         + rows as i32 * SECTION_ROW
 }
 
-/// Draw `src` (premultiplied, its alpha `alpha`) over the pixel at `i` of
-/// premultiplied BGRA `pixels`.
-fn blend(pixels: &mut [u8], i: usize, bgr: [f32; 3], alpha: f32) {
-    if alpha <= 0.0 {
-        return;
-    }
-    let keep = 1.0 - alpha;
-    for (c, value) in bgr.iter().enumerate() {
-        let dst = f32::from(pixels[i + c]) / 255.0;
-        pixels[i + c] = ((value * alpha + dst * keep) * 255.0).round() as u8;
-    }
-    let dst = f32::from(pixels[i + 3]) / 255.0;
-    pixels[i + 3] = ((alpha + dst * keep) * 255.0).round() as u8;
-}
-
-/// A rounded rect (physical pixels) filled with `color`, anti-aliased, over
-/// the image `width` wide.
-fn fill_rounded(
-    pixels: &mut [u8],
-    width: i32,
-    rect: (f32, f32, f32, f32),
-    radius: f32,
-    color: [f32; 3],
-) {
-    let (x, y, w, h) = rect;
-    let height = pixels.len() as i32 / 4 / width.max(1);
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    let bgr = [color[2], color[1], color[0]];
-    for py in (y.floor() as i32).max(0)..((y + h).ceil() as i32).min(height) {
-        for px in (x.floor() as i32).max(0)..((x + w).ceil() as i32).min(width) {
-            // Distance from the pixel's center to the rounded rect.
-            let qx = (px as f32 + 0.5 - cx).abs() - w / 2.0 + radius;
-            let qy = (py as f32 + 0.5 - cy).abs() - h / 2.0 + radius;
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-            let d = outside + qx.max(qy).min(0.0) - radius;
-            let coverage = (0.5 - d).clamp(0.0, 1.0);
-            blend(pixels, ((py * width + px) * 4) as usize, bgr, coverage);
-        }
-    }
-}
-
-/// A rendered line of text over the image at (`x`, `y`) (physical pixels).
-fn blit_text(pixels: &mut [u8], width: i32, text: &crate::text::Title, x: i32, y: i32) {
-    let height = pixels.len() as i32 / 4 / width.max(1);
-    let rows = text.pixels.len() as i32 / 4 / text.width.max(1);
-    for row in 0..rows {
-        let py = y + row;
-        if py < 0 || py >= height {
-            continue;
-        }
-        for col in 0..text.width {
-            let px = x + col;
-            if px < 0 || px >= width {
-                continue;
-            }
-            let from = ((row * text.width + col) * 4) as usize;
-            let a = f32::from(text.pixels[from + 3]) / 255.0;
-            if a <= 0.0 {
-                continue;
-            }
-            // Premultiplied already: un-premultiply to blend.
-            let bgr = [0, 1, 2].map(|c| f32::from(text.pixels[from + c]) / 255.0 / a);
-            blend(pixels, ((py * width + px) * 4) as usize, bgr, a);
-        }
-    }
-}
-
-/// `key`'s items drawn into one image (`None` until the fonts have loaded).
-/// On a thread: shaping and rasterizing them all takes a few milliseconds.
-fn draw_text(key: &TextKey) -> Option<Vec<u8>> {
-    use crate::text::{render_text, Style};
-    let scale = key.scale;
-    let s = scale as f32;
-    let (width, height) = (key.size.0 * scale, key.size.1 * scale);
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
-    let [label, fill, edge, plus] = key.caps.map(|c| c.map(f32::from_bits));
-    for item in &key.items {
-        match item {
-            Item::Text {
-                text,
-                at,
-                w,
-                h,
-                size,
-                bold,
-                align,
-                color,
-            } => {
-                let style = Style {
-                    size: f32::from(*size),
-                    bold: *bold,
-                };
-                let line = render_text(text, color.map(f32::from_bits), *w, *h, scale, style)?;
-                let room = w * scale - line.width;
-                let x = at.0 * scale
-                    + match align {
-                        Align::Left => 0,
-                        Align::Center => room / 2,
-                        Align::Right => room,
-                    };
-                blit_text(&mut pixels, width, &line, x, at.1 * scale);
-            }
-            Item::Keys { caps, at, w, size } => {
-                let style = Style {
-                    size: f32::from(*size),
-                    bold: false,
-                };
-                let end = (at.0 + w) * scale;
-                let mut x = at.0 * scale;
-                let y = at.1 * scale;
-                for (i, cap) in caps.iter().enumerate() {
-                    if i > 0 {
-                        let sign = render_text("+", plus, CAP_GAP, CAP_HEIGHT, scale, style)?;
-                        let room = CAP_GAP * scale - sign.width;
-                        blit_text(&mut pixels, width, &sign, x + room / 2, y);
-                        x += CAP_GAP * scale;
-                    }
-                    let text = render_text(cap, label, 200, CAP_HEIGHT, scale, style)?;
-                    let cap_w = (text.width + 2 * CAP_PADDING * scale).max(CAP_HEIGHT * scale);
-                    // Keys that don't fit their room stop at its edge.
-                    if x + cap_w > end {
-                        break;
-                    }
-                    let rect = (
-                        x as f32,
-                        y as f32,
-                        cap_w as f32,
-                        (CAP_HEIGHT * scale) as f32,
-                    );
-                    let radius = CAP_RADIUS as f32 * s;
-                    fill_rounded(&mut pixels, width, rect, radius, edge);
-                    let inner = (rect.0 + s, rect.1 + s, rect.2 - 2.0 * s, rect.3 - 2.0 * s);
-                    fill_rounded(&mut pixels, width, inner, radius - s, fill);
-                    blit_text(&mut pixels, width, &text, x + (cap_w - text.width) / 2, y);
-                    x += cap_w;
-                }
-            }
-        }
-    }
-    Some(pixels)
-}
-
 /// What `Pila::scene` gives the renderer of the panel shown.
 #[derive(Clone)]
 pub struct SceneShortcuts {
@@ -473,11 +249,14 @@ pub struct SceneShortcuts {
     /// Its size as laid out (`panel_size`), which its content is drawn at:
     /// `rect` is that, shrunk to fit its monitor (`fit`).
     pub layout_size: Size<i32, Logical>,
+    /// How much wider than its design it's laid out (`extra`).
+    pub extra: Extra,
     pub heading: Heading,
     /// Its sections: the welcome's one, untitled; the full cheatsheet's in
     /// two columns, the first section the first column.
     pub sections: Vec<Section>,
-    /// The lines that go with them: where the settings are, how to close it.
+    /// What the footer says beside its hint: where the settings are (the
+    /// welcome's).
     pub notes: Vec<String>,
     /// Its corners, the windows' (`corner-radius`, `rounded-corners`);
     /// `None`: square.
@@ -498,53 +277,72 @@ type Matches = fn(&Action) -> bool;
 /// The welcome's rows: what they do, and the bindings that count as it. A
 /// row whose action has no binding is left out.
 const WELCOME: &[(&str, Matches)] = &[
-    ("Open a terminal", |a| *a == Action::Terminal),
-    ("Open the launcher", |a| *a == Action::Launcher),
-    ("Switch windows", |a| *a == Action::CycleFocus),
-    ("Close a window", |a| *a == Action::CloseFocused),
-    ("Quit Pila", |a| *a == Action::Quit),
-    ("All the shortcuts", |a| *a == Action::ShowShortcuts),
+    (tr_later("Open a terminal"), |a| *a == Action::Terminal),
+    (tr_later("Open the launcher"), |a| *a == Action::Launcher),
+    (tr_later("Switch windows"), |a| *a == Action::CycleFocus),
+    (tr_later("Close a window"), |a| *a == Action::CloseFocused),
+    (tr_later("Quit Pila"), Action::quits),
+    (tr_later("All the shortcuts"), |a| {
+        *a == Action::ShowShortcuts
+    }),
 ];
 
 /// The full cheatsheet's sections, the first in the left column, the others
 /// in the right one. "Mouse" has Mod's drags, which aren't bindings.
 const SECTIONS: &[(&str, &[(&str, Matches)])] = &[
     (
-        "Windows",
+        tr_later("Windows"),
         &[
-            ("Terminal", |a| *a == Action::Terminal),
-            ("Launcher", |a| *a == Action::Launcher),
-            ("Switch windows", |a| *a == Action::CycleFocus),
-            ("Overview", |a| {
+            (tr_later("Terminal"), |a| *a == Action::Terminal),
+            (tr_later("Launcher"), |a| *a == Action::Launcher),
+            (tr_later("Switch windows"), |a| *a == Action::CycleFocus),
+            (tr_later("Overview"), |a| {
                 *a == Action::Overview(crate::config::OverviewAction::Toggle)
             }),
-            ("Close", |a| *a == Action::CloseFocused),
-            ("Maximize", |a| *a == Action::ToggleMaximize),
-            ("Fullscreen", |a| *a == Action::ToggleFullscreen),
-            ("Minimize", |a| *a == Action::Minimize),
-            ("Snap to halves", |a| matches!(a, Action::SnapToward(_))),
+            (tr_later("Close"), |a| *a == Action::CloseFocused),
+            (tr_later("Maximize"), |a| *a == Action::ToggleMaximize),
+            (tr_later("Fullscreen"), |a| *a == Action::ToggleFullscreen),
+            (tr_later("Minimize"), |a| *a == Action::Minimize),
+            (tr_later("Snap to halves"), |a| {
+                matches!(a, Action::SnapToward(_))
+            }),
         ],
     ),
     (
-        "Workspaces",
+        tr_later("Workspaces"),
         &[
-            ("Go to one", |a| {
+            (tr_later("Go to one"), |a| {
                 matches!(a, Action::Workspace(WorkspaceTarget::Index(_)))
             }),
-            ("Move the window there", |a| {
-                matches!(a, Action::MoveToWorkspace(WorkspaceTarget::Index(_)))
+            (tr_later("Move the window there"), |a| {
+                matches!(a, Action::MoveToWorkspace(WorkspaceTarget::Index(_), false))
             }),
         ],
     ),
-    ("Mouse", &[]),
+    (tr_later("Mouse"), &[]),
     (
         "Pila",
         &[
-            ("Show the desktop", |a| *a == Action::ShowDesktop),
-            ("Quit", |a| *a == Action::Quit),
+            (tr_later("Show the desktop"), |a| *a == Action::ShowDesktop),
+            (
+                tr_later("Lock the screen"),
+                |a| matches!(a, Action::Spawn(command) if locks(command)),
+            ),
+            (tr_later("Quit"), Action::quits),
         ],
     ),
 ];
+
+/// Whether `command` locks the screen: swaylock (the default `Mod+L`) or
+/// Noctalia's lock screen, asked for anywhere in a shell line
+/// (`resources/noctalia.toml` starts Noctalia first if it isn't running).
+fn locks(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.first() == Some(&"swaylock")
+        || words
+            .windows(4)
+            .any(|w| w == ["noctalia", "msg", "session", "lock"])
+}
 
 /// The modifier `mod_key` is, as the cheatsheet names it.
 fn mod_name(mod_key: ModKey) -> &'static str {
@@ -586,7 +384,7 @@ pub fn combo_caps(combo: &KeyCombo) -> Vec<Cap> {
             } else {
                 "Ctrl"
             };
-            return vec![format!("{name} (tap)")];
+            return vec![tr_with("{key} (tap)", &[("key", name)])];
         }
     }
     let mut caps: Vec<Cap> = [
@@ -604,10 +402,10 @@ pub fn combo_caps(combo: &KeyCombo) -> Vec<Cap> {
         Trigger::Wheel(direction) => {
             use crate::config::WheelDirection;
             match direction {
-                WheelDirection::Up => "wheel ↑",
-                WheelDirection::Down => "wheel ↓",
-                WheelDirection::Left => "wheel ←",
-                WheelDirection::Right => "wheel →",
+                WheelDirection::Up => tr("wheel ↑"),
+                WheelDirection::Down => tr("wheel ↓"),
+                WheelDirection::Left => tr("wheel ←"),
+                WheelDirection::Right => tr("wheel →"),
             }
             .into()
         }
@@ -719,12 +517,12 @@ pub fn sections(config: &Config) -> Vec<Section> {
             if *title == "Mouse" {
                 rows = vec![
                     Row {
-                        keys: vec![mod_name.into(), "drag".into()],
-                        what: "Move a window",
+                        keys: vec![mod_name.into(), tr("drag").into()],
+                        what: tr_later("Move a window"),
                     },
                     Row {
-                        keys: vec![mod_name.into(), "right drag".into()],
-                        what: "Resize it",
+                        keys: vec![mod_name.into(), tr("right drag").into()],
+                        what: tr_later("Resize it"),
                     },
                 ];
             }
@@ -760,21 +558,93 @@ fn fit(size: Size<i32, Logical>, area: Size<i32, Logical>) -> f64 {
         .clamp(0.1, 1.0)
 }
 
-/// The panel's size as `heading` with `sections`.
-fn panel_size(heading: Heading, sections: &[Section]) -> Size<i32, Logical> {
+/// The panel's size as `heading` with `sections`, `extra` wider.
+fn panel_size(heading: Heading, sections: &[Section], extra: Extra) -> Size<i32, Logical> {
     match heading {
         Heading::Welcome => {
             let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
             let height = WELCOME_ROWS_AT + rows as i32 * WELCOME_ROW + WELCOME_BOTTOM;
-            (WELCOME_WIDTH, height).into()
+            (WELCOME_WIDTH + extra.column[0], height).into()
         }
         Heading::Shortcuts => {
             let [left, right] = columns(sections);
             let height =
                 SECTIONS_AT + column_height(&left).max(column_height(&right)) + SHORTCUTS_BOTTOM;
-            (SHORTCUTS_WIDTH, height).into()
+            (SHORTCUTS_WIDTH + extra.column[0] + extra.column[1], height).into()
         }
     }
+}
+
+/// How much wider than its design the cheatsheet is laid out for its texts
+/// in a longer language (measured: `text::width`; none in English), each
+/// column on its own (the welcome has one): its keys' room, and the whole
+/// column (keys, what they do, a section's heading; the welcome's title and
+/// the line under it too).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extra {
+    keys: [i32; 2],
+    column: [i32; 2],
+}
+
+fn extra(heading: Heading, sections: &[Section]) -> Extra {
+    match heading {
+        Heading::Welcome => {
+            let (keys, column) = column_extra(heading, sections);
+            Extra {
+                keys: [keys, 0],
+                column: [column, 0],
+            }
+        }
+        Heading::Shortcuts => {
+            let [left, right] = columns(sections);
+            let (left, right) = (column_extra(heading, &left), column_extra(heading, &right));
+            Extra {
+                keys: [left.0, right.0],
+                column: [left.1, right.1],
+            }
+        }
+    }
+}
+
+/// A column's `Extra`: its keys', and its own.
+fn column_extra(heading: Heading, sections: &[Section]) -> (i32, i32) {
+    let over = |width: Option<i32>, room: i32| width.map_or(0, |w| (w - room).max(0));
+    let measured = |text: &str, font: panel::Font| crate::text::width(text, font.size, font.bold);
+    let (keys_room, what_room, column) = match heading {
+        Heading::Welcome => (
+            WELCOME_WHAT_AT - WELCOME_KEYS_AT - 10,
+            WELCOME_WIDTH - WELCOME_WHAT_AT - 20,
+            WELCOME_WIDTH,
+        ),
+        Heading::Shortcuts => (
+            SECTION_WHAT_AT - 10,
+            COLUMN_WIDTH - SECTION_WHAT_AT,
+            COLUMN_WIDTH,
+        ),
+    };
+    let rows = || sections.iter().flat_map(|s| &s.rows);
+    let keys = rows()
+        .map(|row| over(panel::caps_width(&row.keys, panel::KEY), keys_room))
+        .fold(0, i32::max);
+    let what = rows()
+        .map(|row| over(measured(tr(row.what), panel::BODY), what_room))
+        .fold(0, i32::max);
+    let headings = match heading {
+        Heading::Welcome => vec![
+            over(measured(tr(heading.text()), panel::WELCOME_TITLE), column),
+            over(measured(tr("A few keys to get going"), panel::NOTE), column),
+        ],
+        Heading::Shortcuts => sections
+            .iter()
+            .map(|s| {
+                over(
+                    measured(&tr(s.title).to_uppercase(), panel::SECTION),
+                    column,
+                )
+            })
+            .collect(),
+    };
+    (keys, headings.into_iter().fold(keys + what, i32::max))
 }
 
 impl Pila {
@@ -812,85 +682,33 @@ impl Pila {
         let Some(view) = self.scene_shortcuts() else {
             return;
         };
-        let scale = self
-            .space
-            .outputs()
-            .find(|o| o.name() == view.output)
-            .map(|o| crate::scale::buffer_scale(Scale::from(o.current_scale().fractional_scale())))
-            .unwrap_or(1);
+        let scale = self.panel_text_scale(&view.output);
         let colors = &self.config.colors;
         let items = match view.heading {
             Heading::Welcome => {
                 let rows: Vec<Row> = view.rows().cloned().collect();
-                welcome_items(&rows, &view.notes, view.layout_size.h, colors)
+                welcome_items(&rows, &view.notes, view.layout_size.h, view.extra, colors)
             }
-            Heading::Shortcuts => shortcuts_items(&columns(&view.sections), &view.notes, colors),
+            Heading::Shortcuts => shortcuts_items(&columns(&view.sections), view.extra, colors),
         };
         let key = TextKey {
             items,
-            caps: [
-                bits(colors.icon),
-                {
-                    let [r, g, b, _] = crate::switcher_view::opaque(colors.bar);
-                    bits([r, g, b])
-                },
-                bits(colors.hover),
-                bits(colors.icon_inactive),
-            ],
+            caps: crate::panel::key_caps(colors),
             size: (view.layout_size.w, view.layout_size.h),
             scale,
         };
         let drawn = view.buffers.borrow().text.as_ref().map(|t| &t.key) == Some(&key);
-        if drawn || self.shortcuts_view.pending.as_ref() == Some(&key) {
-            return;
-        }
-        self.shortcuts_view.pending = Some(key.clone());
-        let (sender, channel) = calloop::channel::channel();
-        let job = key.clone();
-        let spawned = std::thread::Builder::new()
-            .name("pila-shortcuts".into())
-            .spawn(move || {
-                let _ = sender.send(draw_text(&job));
-            });
-        if let Err(err) = spawned {
-            tracing::warn!(?err, "can't draw the shortcuts' text");
-            self.shortcuts_view.pending = None;
-            return;
-        }
-        // One message, then the channel closes and its source goes.
-        let inserted = self
-            .loop_handle
-            .insert_source(channel, move |event, _, state| {
-                let calloop::channel::Event::Msg(pixels) = event else {
-                    return;
-                };
-                if state.shortcuts_view.pending.as_ref() != Some(&key) {
-                    return;
-                }
-                let Some(pixels) = pixels else {
-                    // No fonts yet: their arrival asks again
-                    // (`shortcuts_need_content`). With them, it failed: it
-                    // stays pending, not asked again on every turn of the
-                    // loop, until what it says changes.
-                    if crate::text::loaded() {
-                        tracing::warn!("can't draw the shortcuts' text");
-                    } else {
-                        state.shortcuts_view.pending = None;
-                    }
-                    return;
-                };
-                state.shortcuts_view.pending = None;
-                state.shortcuts_view.buffers.borrow_mut().text = Some(TextImage {
-                    key: key.clone(),
-                    pixels,
-                    buffer: None,
-                });
+        self.draw_panel_text(
+            key,
+            drawn,
+            "pila-shortcuts",
+            |state| &mut state.shortcuts_view.pending,
+            Self::draw_shortcuts_text,
+            |state, text| {
+                state.shortcuts_view.buffers.borrow_mut().text = Some(text);
                 state.redraw_shortcuts_view();
-            });
-        if let Err(err) = inserted {
-            tracing::warn!(?err, "can't wait for the shortcuts' text");
-            self.shortcuts_view.pending = None;
-        }
+            },
+        );
     }
 
     /// Whether the cheatsheet is shown with no content and none on the way,
@@ -911,13 +729,8 @@ impl Pila {
         if !self.shortcuts_shown() {
             return;
         }
-        {
-            let mut buffers = self.shortcuts_view.buffers.borrow_mut();
-            buffers.background = None;
-            buffers.border = None;
-        }
+        self.shortcuts_view.buffers.borrow_mut().frame = FrameBuffers::default();
         self.redraw_shortcuts_view();
-        self.draw_shortcuts_text();
     }
 
     /// Hide the cheatsheet, if it's shown.
@@ -943,15 +756,9 @@ impl Pila {
         self.shortcuts_view.shown.is_some()
     }
 
-    /// Redraw where the panel was and where it is now.
+    /// Redraw every output: the panel dims them all while it's shown.
     fn redraw_shortcuts_view(&mut self) {
-        if let Some(rect) = self.shortcuts_view.drawn.take() {
-            self.queue_redraw_rect(rect);
-        }
-        if let Some((rect, ..)) = self.shortcuts_layout() {
-            self.shortcuts_view.drawn = Some(rect);
-            self.queue_redraw_rect(rect);
-        }
+        self.queue_redraw();
     }
 
     /// The panel (where it shows, and its size as laid out), its sections,
@@ -962,18 +769,13 @@ impl Pila {
     ) -> Option<(
         Rectangle<i32, Logical>,
         Size<i32, Logical>,
+        Extra,
         Vec<Section>,
         Vec<String>,
         String,
     )> {
         let shown = self.shortcuts_view.shown.as_ref()?;
-        let output = shown
-            .output
-            .as_ref()
-            .and_then(|name| self.space.outputs().find(|o| &o.name() == name))
-            .or_else(|| self.space.outputs().next())?
-            .clone();
-        let area = self.space.output_geometry(&output)?;
+        let (output, area) = self.output_named_or_first(shown.output.as_deref())?;
         let sections = match shown.heading {
             Heading::Welcome => vec![Section {
                 title: "",
@@ -984,20 +786,24 @@ impl Pila {
         let mut notes = Vec::new();
         if shown.heading == Heading::Welcome {
             if let Some(path) = &self.config_path {
-                notes.push(format!("Settings: {}", home_relative(path)));
+                notes.push(tr_with(
+                    "Settings: {path}",
+                    &[("path", &home_relative(path))],
+                ));
             }
         }
-        notes.push("Any key or click closes this".into());
-        let layout_size = panel_size(shown.heading, &sections);
+        let extra = extra(shown.heading, &sections);
+        let layout_size = panel_size(shown.heading, &sections, extra);
         let scale = fit(layout_size, area.size);
         let size = Size::from((
             (f64::from(layout_size.w) * scale).round() as i32,
             (f64::from(layout_size.h) * scale).round() as i32,
         ));
-        let loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+        let loc = crate::panel::centered(area, size).loc;
         Some((
             Rectangle::new(loc, size),
             layout_size,
+            extra,
             sections,
             notes,
             output.name(),
@@ -1007,20 +813,19 @@ impl Pila {
     /// The cheatsheet for `Pila::scene`, while it's shown.
     pub(crate) fn scene_shortcuts(&self) -> Option<SceneShortcuts> {
         let heading = self.shortcuts_view.shown.as_ref()?.heading;
-        let (rect, layout_size, sections, notes, output) = self.shortcuts_layout()?;
+        let (rect, layout_size, extra, sections, notes, output) = self.shortcuts_layout()?;
         // Its corners shrink with it.
         let shrunk = f64::from(rect.size.w) / f64::from(layout_size.w.max(1));
         Some(SceneShortcuts {
             output,
             rect,
             layout_size,
+            extra,
             heading,
             sections,
             notes,
-            rounding: (self.config.corner_radius > 0).then_some((
-                f64::from(self.config.corner_radius) * shrunk,
-                self.config.rounded_corners,
-            )),
+            rounding: crate::panel::rounding(&self.config)
+                .map(|(radius, corners)| (radius * shrunk, corners)),
             buffers: self.shortcuts_view.buffers.clone(),
         })
     }
@@ -1037,14 +842,15 @@ impl Pila {
         match self.scene_shortcuts() {
             None => serde_json::json!({ "shown": false }),
             Some(view) => {
-                let r = view.rect;
                 serde_json::json!({
                     "shown": true,
-                    "heading": view.heading.text(),
+                    "text": self.shortcuts_view.buffers.borrow().text.is_some(),
+                    // As drawn, in the language in use.
+                    "heading": tr(view.heading.text()),
                     "output": view.output,
-                    "rect": { "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h },
-                    "rows": view.rows().map(|row| serde_json::json!([row.keys.join("+"), row.what])).collect::<Vec<_>>(),
-                    "sections": view.sections.iter().map(|s| s.title).collect::<Vec<_>>(),
+                    "rect": crate::introspect::rect(view.rect),
+                    "rows": view.rows().map(|row| serde_json::json!([row.keys.join("+"), tr(row.what)])).collect::<Vec<_>>(),
+                    "sections": view.sections.iter().map(|s| tr(s.title)).collect::<Vec<_>>(),
                     "notes": view.notes,
                 })
             }
@@ -1052,97 +858,48 @@ impl Pila {
     }
 }
 
-/// The cheatsheet's elements, front to back, relative to `origin`.
+/// The cheatsheet's elements for the output `output_name` at `output_geo`,
+/// front to back: the panel on its output, and the dim on every one, once
+/// its content is there.
 pub fn elements(
     renderer: &mut GlesRenderer,
     view: &SceneShortcuts,
     colors: &Colors,
-    origin: Point<i32, Logical>,
+    output_name: &str,
+    output_geo: Rectangle<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
+    let origin = output_geo.loc;
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
-    let physical = |loc: Point<i32, Logical>| -> Point<i32, Physical> {
-        (loc - origin).to_physical_precise_round(scale)
-    };
     let mut elements = Vec::new();
     // Drawn only with its text, which comes from a thread
     // (`Pila::draw_shortcuts_text`): never an empty panel.
     let Some(text) = buffers.text.as_mut() else {
         return elements;
     };
-    let (width, height) = text.key.size;
-    let text_scale = text.key.scale;
-    let pixels = &text.pixels;
-    let buffer = text.buffer.get_or_insert_with(|| {
-        MemoryRenderBuffer::from_slice(
-            pixels,
-            Fourcc::Argb8888,
-            (width * text_scale, height * text_scale),
-            text_scale,
-            Transform::Normal,
-            None,
-        )
-    });
-    // Shown at the panel's size: smaller than drawn where it was shrunk to
-    // fit its monitor.
-    let loc = (view.rect.loc - origin).to_f64().to_physical(scale);
-    if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-        renderer,
-        loc,
-        buffer,
-        None,
-        // All of it, at its size as laid out (without a source, Smithay
-        // takes `size` for it and crops).
-        Some(Rectangle::from_size(view.layout_size.to_f64())),
-        Some(view.rect.size),
-        Kind::Unspecified,
-    ) {
-        elements.push(PilaRenderElement::Memory(element));
-    }
-    // The windows' corners, if their shaders compiled; else square.
-    let shaders = view
-        .rounding
-        .and_then(|_| crate::rounded::Shaders::get(renderer));
-    let mut solid = |slot: &mut Option<SolidColorBuffer>,
-                     rect: Rectangle<i32, Logical>,
-                     color: [f32; 4],
-                     rounding: Option<(f64, crate::rounded::Corners)>| {
-        let buffer = slot.get_or_insert_with(|| SolidColorBuffer::new(rect.size, color));
-        buffer.update(rect.size, color);
-        let element = SolidColorRenderElement::from_buffer(
-            buffer,
-            physical(rect.loc),
+    if output_name == view.output {
+        // Shown at the panel's size: smaller than drawn where it was shrunk
+        // to fit its monitor.
+        elements.extend(text.element(renderer, view.rect, origin, scale));
+        elements.extend(crate::panel::frame(
+            renderer,
+            &mut buffers.frame,
+            view.rect,
+            view.rounding,
+            colors,
+            origin,
             scale,
-            1.0,
-            Kind::Unspecified,
-        );
-        elements.push(match (rounding, &shaders) {
-            (Some((radius, corners)), Some(shaders)) => PilaRenderElement::RoundedSolid(
-                crate::rounded::RoundedSolid::new(element, shaders, radius, corners, scale),
-            ),
-            _ => PilaRenderElement::Solid(element),
-        });
-    };
-    solid(
-        &mut buffers.background,
-        view.rect,
-        crate::switcher_view::opaque(colors.bar_inactive),
-        view.rounding,
-    );
-    // One pixel around it, its corners a pixel wider to follow the curve.
-    let outer = Rectangle::new(
-        view.rect.loc - Point::from((BORDER, BORDER)),
-        view.rect.size + Size::from((2 * BORDER, 2 * BORDER)),
-    );
-    let [r, g, b] = colors.hover;
-    solid(
-        &mut buffers.border,
-        outer,
-        [r, g, b, 1.0],
-        view.rounding
-            .map(|(radius, corners)| (radius + f64::from(BORDER), corners)),
-    );
+        ));
+    }
+    elements.push(crate::panel::dim(
+        &mut buffers.dims,
+        output_name,
+        output_geo,
+        1.0,
+        origin,
+        scale,
+    ));
     elements
 }
 
@@ -1233,7 +990,23 @@ mod tests {
             Some("Super+Shift+1…4")
         );
         assert_eq!(find("Move a window").as_deref(), Some("Super+drag"));
+        assert_eq!(find("Lock the screen").as_deref(), Some("Super+L"));
         assert_eq!(find("Quit").as_deref(), Some("Super+Shift+E"));
+    }
+
+    /// The Noctalia preset locks with Noctalia's own lock screen: the
+    /// cheatsheet still names its key.
+    #[test]
+    fn the_noctalia_presets_lock_key_is_on_the_cheatsheet() {
+        let sections = sections(&config(
+            include_str!("../resources/noctalia.toml"),
+            ModKey::Super,
+        ));
+        let all: Vec<&Row> = sections.iter().flat_map(|s| &s.rows).collect();
+        assert_eq!(
+            find(all.iter().copied(), "Lock the screen").as_deref(),
+            Some("Super+L")
+        );
     }
 
     #[test]
@@ -1271,6 +1044,45 @@ mod tests {
         assert_eq!(merged(&caps(&[&["Super", "1"], &["Alt", "2"]])), None);
     }
 
+    /// The welcome's footer says where the settings are, at its right, in
+    /// the footer's row; no key hints (no panel has them).
+    #[test]
+    fn the_welcome_footer_says_where_the_settings_are() {
+        let config = config("", ModKey::Super);
+        let notes = vec!["Settings: ~/.config/pila/config.toml".to_string()];
+        let height = 400;
+        let welcome = welcome_items(
+            &welcome_rows(&config),
+            &notes,
+            height,
+            Extra::default(),
+            &config.colors,
+        );
+        let footer = welcome.iter().find_map(|item| match item {
+            Item::Text {
+                text, at, align, ..
+            } if *text == notes[0] => Some((at.1, *align)),
+            _ => None,
+        });
+        assert_eq!(
+            footer,
+            Some((
+                height - panel::PADDING - panel::FOOTER_HEIGHT + 1,
+                Align::Right
+            )),
+            "{welcome:?}"
+        );
+        // Without a settings file to name, nothing there.
+        let bare = welcome_items(
+            &welcome_rows(&config),
+            &[],
+            height,
+            Extra::default(),
+            &config.colors,
+        );
+        assert_eq!(bare.len(), welcome.len() - 1);
+    }
+
     #[test]
     fn the_panels_fit_their_rows() {
         let row = |what| Row {
@@ -1282,7 +1094,7 @@ mod tests {
             rows: vec![row("a"), row("b")],
         }];
         assert_eq!(
-            panel_size(Heading::Welcome, &welcome),
+            panel_size(Heading::Welcome, &welcome, Extra::default()),
             (
                 WELCOME_WIDTH,
                 WELCOME_ROWS_AT + 2 * WELCOME_ROW + WELCOME_BOTTOM
@@ -1299,7 +1111,7 @@ mod tests {
         let left = SECTION_HEADING + 3 * SECTION_ROW;
         let right = 2 * SECTION_HEADING + SECTION_GAP + 2 * SECTION_ROW;
         assert_eq!(
-            panel_size(Heading::Shortcuts, &sheet).h,
+            panel_size(Heading::Shortcuts, &sheet, Extra::default()).h,
             SECTIONS_AT + left.max(right) + SHORTCUTS_BOTTOM
         );
     }
@@ -1316,22 +1128,5 @@ mod tests {
         assert!(f64::from(welcome.h) * shrunk <= f64::from(400 - 2 * FIT_MARGIN) + 0.5);
         let sheet = Size::from((SHORTCUTS_WIDTH, 374));
         assert!(f64::from(sheet.w) * fit(sheet, (640, 400).into()) <= 576.5);
-    }
-
-    /// A keycap is drawn over what's under it, its label over the cap.
-    #[test]
-    fn text_blends_over_what_is_under_it() {
-        let mut pixels = vec![0u8; 4 * 4];
-        fill_rounded(&mut pixels, 2, (0.0, 0.0, 2.0, 2.0), 0.0, [1.0, 0.0, 0.0]);
-        // Opaque red, as BGRA.
-        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
-        let half_green = crate::text::Title {
-            pixels: vec![0, 128, 0, 128],
-            width: 1,
-            whole: true,
-        };
-        blit_text(&mut pixels, 2, &half_green, 1, 1);
-        let i = (2 + 1) * 4;
-        assert_eq!(&pixels[i..i + 4], &[0, 128, 127, 255]);
     }
 }

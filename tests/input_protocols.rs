@@ -83,6 +83,328 @@ fn an_inhibitor_on_a_minimized_window_doesnt_count() {
     client.wait_logged("idle", "Idled");
 }
 
+/// Pila on a session bus of the test's own, where it serves
+/// `org.freedesktop.ScreenSaver` (`screensaver.rs`), and a client.
+fn on_a_bus() -> (TestPila, notifications::Bus, Client) {
+    let bus = notifications::Bus::start();
+    let pila = TestPila::start_with(Options {
+        env: vec![bus.env()],
+        ..Default::default()
+    });
+    let client = pila.client();
+    (pila, bus, client)
+}
+
+/// An app on `bus`, as Firefox calls the screensaver.
+fn app_on(bus: &notifications::Bus) -> zbus::Connection {
+    zbus::block_on(zbus::connection::Builder::address(bus.address.as_str()).build()).unwrap()
+}
+
+/// `Inhibit` at `path`: tried again until Pila has taken the name.
+fn inhibit(app: &zbus::Connection, path: &str) -> u32 {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let reply = zbus::block_on(app.call_method(
+            Some("org.freedesktop.ScreenSaver"),
+            path,
+            Some("org.freedesktop.ScreenSaver"),
+            "Inhibit",
+            &("Firefox", "video-playing"),
+        ));
+        match reply {
+            Ok(reply) => return reply.body().deserialize().unwrap(),
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("no screensaver on the bus: {err}"),
+        }
+    }
+}
+
+fn uninhibit(app: &zbus::Connection, path: &str, cookie: u32) {
+    zbus::block_on(app.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        path,
+        Some("org.freedesktop.ScreenSaver"),
+        "UnInhibit",
+        &(cookie,),
+    ))
+    .unwrap();
+}
+
+/// `method` of the screensaver at its full path, with `body`.
+fn screensaver_call<B>(
+    app: &zbus::Connection,
+    method: &str,
+    body: &B,
+) -> zbus::Result<zbus::Message>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    zbus::block_on(app.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        "/org/freedesktop/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        method,
+        body,
+    ))
+}
+
+/// `GetActive`'s answer.
+fn screensaver_active(app: &zbus::Connection) -> bool {
+    screensaver_call(app, "GetActive", &())
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap()
+}
+
+/// An idle notification of 100 ms.
+fn idle_notification(
+    client: &Client,
+) -> wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1
+{
+    let notifier: ExtIdleNotifierV1 = client.bind("ext_idle_notifier_v1", 1);
+    let n = notifier.get_idle_notification(100, &client.seat(), &client.qh, "idle".into());
+    client.flush();
+    n
+}
+
+#[test]
+fn a_dbus_screensaver_inhibit_stops_idling() {
+    let (mut pila, bus, client) = on_a_bus();
+    let app = app_on(&bus);
+    for path in ["/org/freedesktop/ScreenSaver", "/ScreenSaver"] {
+        let cookie = inhibit(&app, path);
+        let state = pila.wait("inhibited", |s| s["idle_inhibited"] == true);
+        assert_eq!(state["idle_inhibitors"][0]["app"], "Firefox");
+        assert_eq!(state["idle_inhibitors"][0]["reason"], "video-playing");
+        let _n = idle_notification(&client);
+        std::thread::sleep(Duration::from_millis(400));
+        client.roundtrip();
+        assert!(
+            !client.has_logged("idle", "Idled"),
+            "idled despite the inhibit at {path}"
+        );
+        uninhibit(&app, path, cookie);
+        client.wait_logged("idle", "Idled");
+        pila.wait("not inhibited", |s| s["idle_inhibited"] == false);
+        client.lock().log.clear();
+    }
+}
+
+#[test]
+fn a_dbus_inhibit_ends_when_its_app_leaves_the_bus() {
+    let (mut pila, bus, client) = on_a_bus();
+    let app = app_on(&bus);
+    inhibit(&app, "/org/freedesktop/ScreenSaver");
+    pila.wait("inhibited", |s| s["idle_inhibited"] == true);
+    drop(app);
+    pila.wait("not inhibited", |s| {
+        s["idle_inhibited"] == false && s["idle_inhibitors"] == serde_json::json!([])
+    });
+    let _n = idle_notification(&client);
+    client.wait_logged("idle", "Idled");
+}
+
+#[test]
+fn a_dbus_inhibit_cookie_is_given_back_only_by_its_app() {
+    let (mut pila, bus, _client) = on_a_bus();
+    let app = app_on(&bus);
+    let other = app_on(&bus);
+    let cookie = inhibit(&app, "/org/freedesktop/ScreenSaver");
+    pila.wait("inhibited", |s| s["idle_inhibited"] == true);
+    uninhibit(&other, "/org/freedesktop/ScreenSaver", cookie);
+    pila.stays("inhibited", Duration::from_millis(300), |s| {
+        s["idle_inhibited"] == true
+    });
+    uninhibit(&app, "/org/freedesktop/ScreenSaver", cookie);
+    pila.wait("not inhibited", |s| s["idle_inhibited"] == false);
+}
+
+/// Apps that call `Inhibit` and leave the bus at once, without waiting for
+/// the answer: their leaving may reach Pila before their call is served,
+/// and no cookie of theirs is left keeping the screen on.
+#[test]
+fn a_dbus_inhibit_from_an_app_already_gone_doesnt_stay() {
+    let (mut pila, bus, client) = on_a_bus();
+    // Served once an inhibit gets through.
+    let first = app_on(&bus);
+    let cookie = inhibit(&first, "/org/freedesktop/ScreenSaver");
+    uninhibit(&first, "/org/freedesktop/ScreenSaver", cookie);
+    for _ in 0..40 {
+        let app = app_on(&bus);
+        let call = zbus::Message::method_call("/org/freedesktop/ScreenSaver", "Inhibit")
+            .destination("org.freedesktop.ScreenSaver")
+            .interface("org.freedesktop.ScreenSaver")
+            .build(&("Firefox", "video-playing"))
+            .unwrap();
+        zbus::block_on(async {
+            app.send(&call).await.unwrap();
+            app.close().await.unwrap();
+        });
+    }
+    pila.wait("not inhibited", |s| {
+        s["idle_inhibited"] == false && s["idle_inhibitors"] == serde_json::json!([])
+    });
+    pila.stays("not inhibited", Duration::from_millis(300), |s| {
+        s["idle_inhibited"] == false
+    });
+    let _n = idle_notification(&client);
+    client.wait_logged("idle", "Idled");
+}
+
+/// One connection holds at most `MAX_PER_APP` cookies: the next is
+/// refused, until it gives one back; another app's still get through.
+#[test]
+fn a_dbus_app_holds_a_limited_number_of_inhibits() {
+    let (mut pila, bus, _client) = on_a_bus();
+    let max = pila::screensaver::MAX_PER_APP;
+    let app = app_on(&bus);
+    let cookies: Vec<u32> = (0..max)
+        .map(|_| inhibit(&app, "/org/freedesktop/ScreenSaver"))
+        .collect();
+    let refused = screensaver_call(&app, "Inhibit", &("Firefox", "one too many"));
+    assert!(
+        matches!(&refused, Err(zbus::Error::FDO(err)) if matches!(**err, zbus::fdo::Error::LimitsExceeded(_))),
+        "not refused: {refused:?}"
+    );
+    let state = pila.wait("every cookie listed", |s| {
+        s["idle_inhibitors"].as_array().map(Vec::len) == Some(max)
+    });
+    assert_eq!(state["idle_inhibited"], true);
+
+    let other = app_on(&bus);
+    inhibit(&other, "/org/freedesktop/ScreenSaver");
+    uninhibit(&app, "/org/freedesktop/ScreenSaver", cookies[0]);
+    inhibit(&app, "/org/freedesktop/ScreenSaver");
+    pila.wait("both apps' cookies listed", |s| {
+        s["idle_inhibitors"].as_array().map(Vec::len) == Some(max + 1)
+    });
+}
+
+/// `SimulateUserActivity` counts as activity: an idle client resumes.
+#[test]
+fn a_dbus_simulate_user_activity_counts_as_activity() {
+    let (_pila, bus, client) = on_a_bus();
+    let app = app_on(&bus);
+    // Served once an inhibit gets through.
+    let cookie = inhibit(&app, "/org/freedesktop/ScreenSaver");
+    uninhibit(&app, "/org/freedesktop/ScreenSaver", cookie);
+    let _n = idle_notification(&client);
+    client.wait_logged("idle", "Idled");
+    screensaver_call(&app, "SimulateUserActivity", &()).unwrap();
+    client.wait_logged("idle", "Resumed");
+}
+
+/// `GetActive` answers whether the screen is locked.
+#[test]
+fn the_dbus_screensaver_is_active_while_the_session_is_locked() {
+    let (mut pila, bus, _client) = on_a_bus();
+    let app = app_on(&bus);
+    let cookie = inhibit(&app, "/org/freedesktop/ScreenSaver");
+    uninhibit(&app, "/org/freedesktop/ScreenSaver", cookie);
+    assert!(!screensaver_active(&app));
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 0, 255]);
+    locker.wait_logged("lock", "Locked");
+    pila.wait("locked", |s| s["locked"] == true);
+    assert!(screensaver_active(&app));
+    lock.unlock_and_destroy();
+    locker.flush();
+    pila.wait("unlocked", |s| s["locked"] == false);
+    assert!(!screensaver_active(&app));
+}
+
+/// `pila msg idle-inhibitors` lists what keeps the screen on: an app's
+/// D-Bus cookie, a visible window's Wayland inhibitor, not a minimized one's.
+#[test]
+fn pila_msg_lists_what_keeps_the_screen_on() {
+    let (mut pila, bus, client) = on_a_bus();
+    let listed = |pila: &TestPila| -> serde_json::Value {
+        let out = pila.msg(&["--json", "idle-inhibitors"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["idle_inhibitors"].clone()
+    };
+    assert_eq!(listed(&pila), serde_json::json!([]));
+    let out = pila.msg(&["idle-inhibitors"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "nothing keeps the screen on"
+    );
+
+    let app = app_on(&bus);
+    let cookie = inhibit(&app, "/org/freedesktop/ScreenSaver");
+    let manager: ZwpIdleInhibitManagerV1 = client.bind("zwp_idle_inhibit_manager_v1", 1);
+    let video = client.window("video").create();
+    pila.wait_window("video");
+    let _shown = manager.create_inhibitor(&client.surface(video), &client.qh, "shown".into());
+    let hidden = client.window("hidden").create();
+    pila.wait_focus("hidden");
+    let _hidden = manager.create_inhibitor(&client.surface(hidden), &client.qh, "hidden".into());
+    client.flush();
+    pila.combo("Super+n");
+    pila.wait("minimized", |s| {
+        window_in(s, "hidden").unwrap()["minimized"] == true
+    });
+    let expected = serde_json::json!([
+        { "source": "dbus", "app": "Firefox", "reason": "video-playing" },
+        { "source": "wayland", "app": "video", "reason": null },
+    ]);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while listed(&pila) != expected {
+        assert!(std::time::Instant::now() < deadline, "{}", listed(&pila));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = String::from_utf8_lossy(&pila.msg(&["idle-inhibitors"]).stdout).to_string();
+    assert_eq!(out.trim(), "dbus  Firefox  (video-playing)\nwayland  video");
+
+    uninhibit(&app, "/org/freedesktop/ScreenSaver", cookie);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while listed(&pila)[0]["source"] != "wayland" {
+        assert!(std::time::Instant::now() < deadline, "{}", listed(&pila));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Another program has `org.freedesktop.ScreenSaver`: Pila leaves it to
+/// them, and serves nothing at its paths on its own connection either.
+#[test]
+fn a_screensaver_name_someone_else_has_leaves_no_objects_behind() {
+    let bus = notifications::Bus::start();
+    let other = app_on(&bus);
+    zbus::block_on(other.request_name("org.freedesktop.ScreenSaver")).unwrap();
+    let mut pila = TestPila::start_with(Options {
+        env: vec![bus.env()],
+        ..Default::default()
+    });
+    // Logged once the screensaver's serving is over.
+    pila.wait_log("portal: serving ScreenCast");
+    let app = app_on(&bus);
+    let reply = zbus::block_on(app.call_method(
+        Some("org.freedesktop.impl.portal.desktop.pila"),
+        "/org/freedesktop/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        "Inhibit",
+        &("Firefox", "video-playing"),
+    ));
+    assert!(
+        matches!(&reply, Err(zbus::Error::FDO(err))
+            if matches!(**err, zbus::fdo::Error::UnknownObject(_))),
+        "{reply:?}"
+    );
+    // The other program still has the name.
+    let owner = zbus::block_on(async {
+        zbus::fdo::DBusProxy::new(&app)
+            .await?
+            .get_name_owner("org.freedesktop.ScreenSaver".try_into().unwrap())
+            .await
+    })
+    .unwrap();
+    assert_eq!(owner.as_str(), other.unique_name().unwrap().as_str());
+}
+
 // --- Pointer constraints -----------------------------------------------------
 
 #[test]
@@ -217,6 +539,120 @@ fn a_confined_pointer_stays_inside_the_surface() {
         px < (x + w) as f64 && py < (y + h) as f64 && px >= x as f64 && py >= y as f64,
         "pointer at {px},{py} left {x},{y} {w}x{h}"
     );
+}
+
+/// A window confining the pointer shrinks away from under it (a game leaves
+/// fullscreen with Alt+Enter): the next motion brings the pointer back
+/// inside it, instead of leaving it free while the client thinks it's
+/// confined.
+#[test]
+fn a_confined_pointer_left_outside_a_shrinking_window_comes_back_in() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    client.request(window, |t| t.set_fullscreen(None));
+    pila.wait("fullscreen", |s| {
+        rect(&window_in(s, "game").unwrap()["geometry"]) == (0, 0, 1280, 800)
+    });
+    pila.move_to(1200.0, 750.0);
+    let constraints: ZwpPointerConstraintsV1 = client.bind("zwp_pointer_constraints_v1", 1);
+    let _confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        None,
+        Lifetime::Persistent,
+        &client.qh,
+        "confined".into(),
+    );
+    client.flush();
+    client.wait_logged("confined", "Confined");
+    client.request(window, |t| t.unset_fullscreen());
+    let state = pila.wait("restored", |s| {
+        window_in(s, "game").unwrap()["geometry"]["w"] == 400
+    });
+    let (x, y, w, h) = rect(&window_in(&state, "game").unwrap()["geometry"]);
+    assert!(x + w < 1200 || y + h < 750, "still under the pointer");
+    pila.move_by(5.0, 5.0);
+    let state = pila.settle();
+    let (px, py) = (
+        state["pointer"]["x"].as_f64().unwrap(),
+        state["pointer"]["y"].as_f64().unwrap(),
+    );
+    assert!(
+        px < (x + w) as f64 && py < (y + h) as f64 && px >= x as f64 && py >= y as f64,
+        "pointer at {px},{py} outside {x},{y} {w}x{h}"
+    );
+    assert!(!client.has_logged("confined", "Unconfined"));
+}
+
+/// A confined pointer that would leave goes as far as the edge, and slides
+/// along it with what's left of the motion (a game scrolling at the screen's
+/// edge): it doesn't stop short. Inside a region too.
+#[test]
+fn a_confined_pointer_reaches_the_edge_and_slides_along_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    let (x, y, w, h) = rect(&pila.window("game")["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    let constraints: ZwpPointerConstraintsV1 = client.bind("zwp_pointer_constraints_v1", 1);
+    let confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        None,
+        Lifetime::Persistent,
+        &client.qh,
+        "confined".into(),
+    );
+    client.flush();
+    client.wait_logged("confined", "Confined");
+    let at = |pila: &mut TestPila| {
+        let state = pila.settle();
+        (
+            state["pointer"]["x"].as_f64().unwrap(),
+            state["pointer"]["y"].as_f64().unwrap(),
+        )
+    };
+    let near = |(px, py): (f64, f64), (ex, ey): (i64, i64)| {
+        (px - ex as f64).abs() <= 1.0 && (py - ey as f64).abs() <= 1.0
+    };
+    // Past the right edge, a little down: at the edge, and down.
+    pila.move_by(1000.0, 30.0);
+    let p = at(&mut pila);
+    assert!(
+        near(p, (x + w - 1, y + 130)),
+        "{p:?}, window {x},{y} {w}x{h}"
+    );
+    // Past the bottom-right corner: in the corner.
+    pila.move_by(1000.0, 1000.0);
+    let p = at(&mut pila);
+    assert!(
+        near(p, (x + w - 1, y + h - 1)),
+        "{p:?}, window {x},{y} {w}x{h}"
+    );
+
+    // A region (50,50 100x100): the same at its edges.
+    confined.destroy();
+    client.flush();
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    let compositor = client.lock().compositor.clone().unwrap();
+    let region = compositor.create_region(&client.qh, "region".into());
+    region.add(50, 50, 100, 100);
+    let _confined = constraints.confine_pointer(
+        &client.surface(window),
+        &pointer(&client),
+        Some(&region),
+        Lifetime::Persistent,
+        &client.qh,
+        "region".into(),
+    );
+    client.flush();
+    client.wait_logged("region", "Confined");
+    pila.move_by(-1000.0, 20.0);
+    let p = at(&mut pila);
+    assert!(near(p, (x + 50, y + 120)), "{p:?}, window {x},{y}");
 }
 
 /// A locked client draws its own cursor and may say where it is
@@ -454,6 +890,47 @@ fn an_inhibitor_keeps_a_mod_tap_from_running() {
     assert_eq!(pila.state()["children"], 1);
 }
 
+/// Mod+click and Mod+drag are the client's too while it inhibits shortcuts
+/// (a virtual machine gets Alt+click): no move or resize starts, and the
+/// buttons reach it.
+#[test]
+fn an_inhibitor_gets_mod_clicks_and_no_move_or_resize_starts() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("vm").create();
+    pila.wait_focus("vm");
+    let manager: ZwpKeyboardShortcutsInhibitManagerV1 =
+        client.bind("zwp_keyboard_shortcuts_inhibit_manager_v1", 1);
+    let _inhibitor = manager.inhibit_shortcuts(
+        &client.surface(window),
+        &client.seat(),
+        &client.qh,
+        "inhibitor".into(),
+    );
+    client.flush();
+    client.wait_logged("inhibitor", "Active");
+    let (x, y, w, h) = rect(&window_in(&pila.state(), "vm").unwrap()["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    for button in ["left", "right"] {
+        pila.press(button);
+        pila.move_by(-30.0, 20.0);
+        pila.stays("no move or resize", Duration::from_millis(100), |s| {
+            !matches!(s["pointer"]["grab"].as_str(), Some("move" | "resize"))
+        });
+        pila.release(button);
+        pila.move_by(30.0, -20.0);
+    }
+    pila.key_release("Super");
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(
+        rect(&window_in(&pila.state(), "vm").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+    assert_eq!(client.buttons().len(), 4, "{:?}", client.buttons());
+}
+
 #[test]
 fn quit_still_works_with_an_inhibitor() {
     let mut pila = TestPila::start();
@@ -470,8 +947,49 @@ fn quit_still_works_with_an_inhibitor() {
     );
     client.flush();
     client.wait_logged("inhibitor", "Active");
+    // Its dialog opens, and takes the keys from the inhibiting window.
     pila.combo("Super+Shift+e");
+    pila.wait("the quit dialog", |s| {
+        s["quit_dialog"]["shown"]["text"] == true
+    });
+    pila.key("Return");
     assert!(pila.wait_exit().success());
+}
+
+/// The way out of a window that inhibits shortcuts (a VM, a remote desktop):
+/// `toggle-shortcuts-inhibit` (Mod+Escape) gets past the inhibitor, gives
+/// Pila its keys back and, pressed again, gives them to the window again.
+#[test]
+fn toggle_shortcuts_inhibit_escapes_an_inhibitor_and_restores_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("vm").create();
+    pila.wait_focus("vm");
+    let manager: ZwpKeyboardShortcutsInhibitManagerV1 =
+        client.bind("zwp_keyboard_shortcuts_inhibit_manager_v1", 1);
+    let _inhibitor = manager.inhibit_shortcuts(
+        &client.surface(window),
+        &client.seat(),
+        &client.qh,
+        "inhibitor".into(),
+    );
+    client.flush();
+    client.wait_logged("inhibitor", "Active");
+    pila.wait("inhibited", |s| s["shortcuts_inhibited"] == true);
+    pila.combo("Super+Escape");
+    client.wait_logged("inhibitor", "Inactive");
+    pila.wait("Pila's keys", |s| s["shortcuts_inhibited"] == false);
+    pila.combo("Super+Shift+q");
+    client.wait("close request", |s| s.windows[window.0].close_requested);
+    pila.combo("Super+Escape");
+    client.wait("the inhibitor active again", |s| {
+        s.logged("inhibitor")
+            .iter()
+            .filter(|event| event.contains("Active"))
+            .count()
+            == 2
+    });
+    pila.wait("inhibited again", |s| s["shortcuts_inhibited"] == true);
 }
 
 #[test]
@@ -501,8 +1019,8 @@ fn an_inhibitor_only_counts_while_its_surface_has_focus() {
 // --- Drag and drop -------------------------------------------------------------
 
 /// A client drags text from its window and drops it on another client's:
-/// the target is offered it while the pointer is over it, gets the drop and
-/// reads the text.
+/// the target is offered it while the pointer is over it (told when it
+/// leaves), gets the drop and reads the text.
 #[test]
 fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
@@ -539,6 +1057,9 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
         serial,
     );
     source_client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    source_client.roundtrip();
 
     // Pressing raised the source: the target shows past its far corner.
     pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
@@ -553,10 +1074,366 @@ fn a_drag_reaches_another_window_follows_the_pointer_and_drops() {
     // coordinates, to show where it would drop.
     pila.move_by(-20.0, -15.0);
     target_client.wait_logged("dnd", &format!("x: {}.0, y: {}.0", tw - 28, th - 23));
+    // Out over the source and back: the target is told the drag left, then
+    // offered it again.
+    pila.move_to(sx as f64 + 8.0, sy as f64 + 8.0);
+    target_client.wait_logged("dnd", "Leave");
+    target_client.lock().dnd_offer = None;
+    pila.move_to((tx + tw - 28) as f64, (ty + th - 23) as f64);
+    target_client.wait("the drag entering again", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
     pila.release("left");
     target_client.wait_logged("dnd", "Drop");
     let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));
     assert_eq!(text, "dragged text");
+}
+
+/// A source window and a target window (with a data device tagged "dnd"),
+/// the left button pressed on the source's visible corner and a drag
+/// started from it with `source` (`Some(text)`: a source offering it as
+/// text/plain; `None`: a drag within the app, with no source): the clients,
+/// the target's geometry.
+struct Dragging {
+    pila: TestPila,
+    source_client: Client,
+    target_client: Client,
+    target_window: common::client::Window,
+    target: (i64, i64, i64, i64),
+    /// Where the drag started, on the source.
+    start: (f64, f64),
+}
+
+fn dragging(source: Option<&str>) -> Dragging {
+    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    let mut pila = TestPila::start();
+    let source_client = pila.client();
+    let source_window = source_client.window("source").size(400, 300).create();
+    pila.wait_focus("source");
+    let target_client = pila.client();
+    let target_window = target_client.window("target").size(400, 300).create();
+    let state = pila.wait_focus("target");
+    let manager: WlDataDeviceManager = target_client.bind("wl_data_device_manager", 3);
+    let _device = manager.get_data_device(&target_client.seat(), &target_client.qh, "dnd".into());
+    target_client.flush();
+    let (sx, sy, ..) = rect(&window_in(&state, "source").unwrap()["geometry"]);
+    let target = rect(&window_in(&state, "target").unwrap()["geometry"]);
+    pila.move_to(sx as f64 + 8.0, sy as f64 + 8.0);
+    pila.press("left");
+    source_client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let data_source = source.map(|text| {
+        let data_source = source_client.data_source("drag", text);
+        data_source.set_actions(DndAction::Copy);
+        data_source
+    });
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "src".into());
+    let serial = source_client.last_serial();
+    device.start_drag(
+        data_source.as_ref(),
+        &source_client.surface(source_window),
+        None,
+        serial,
+    );
+    source_client.flush();
+    source_client.roundtrip();
+    pila.wait("the drag's grab", |s| s["pointer"]["grabbed"] == true);
+    Dragging {
+        pila,
+        source_client,
+        target_client,
+        target_window,
+        target,
+        start: (sx as f64 + 8.0, sy as f64 + 8.0),
+    }
+}
+
+/// After a drag ended: no grab, and a click on the target reaches it.
+fn clicks_reach_the_target(
+    pila: &mut TestPila,
+    target_client: &Client,
+    target: (i64, i64, i64, i64),
+) {
+    pila.wait("the drag over", |s| s["pointer"]["grabbed"] == false);
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    let releases = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { pressed: false, .. }))
+            .count()
+    };
+    let before = releases(&target_client.lock());
+    pila.click("left");
+    target_client.wait("the click", |s| releases(s) > before);
+}
+
+/// A drag with no source (within the app, as the protocol allows) is
+/// offered to no other app, and ends with the release.
+#[test]
+fn a_drag_with_no_source_stays_within_its_app_and_ends() {
+    let Dragging {
+        mut pila,
+        source_client: _source_client,
+        target_client,
+        target,
+        ..
+    } = dragging(None);
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    pila.move_by(-5.0, -5.0);
+    pila.release("left");
+    clicks_reach_the_target(&mut pila, &target_client, target);
+    target_client.roundtrip();
+    assert!(
+        !target_client.has_logged("dnd", "Enter"),
+        "offered to another app: {:?}",
+        target_client.logged("dnd")
+    );
+}
+
+/// The source's app dying mid-drag: the target hears the drag leave, and
+/// the drag's grab is over.
+#[test]
+fn a_drag_whose_source_app_dies_ends() {
+    let Dragging {
+        mut pila,
+        mut source_client,
+        target_client,
+        target,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    source_client.disconnect();
+    target_client.wait_logged("dnd", "Leave");
+    pila.release("left");
+    clicks_reach_the_target(&mut pila, &target_client, target);
+}
+
+/// The target's app dying under the drag: the drop is on nothing, the
+/// source hears it cancelled, and clicks reach windows again.
+#[test]
+fn a_drag_whose_target_app_dies_under_it_is_cancelled() {
+    let Dragging {
+        mut pila,
+        source_client,
+        mut target_client,
+        target,
+        start,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    target_client.disconnect();
+    pila.wait("the target gone", |s| window_in(s, "target").is_none());
+    pila.release("left");
+    source_client.wait_logged("drag", "Cancelled");
+    pila.wait("the drag over", |s| s["pointer"]["grabbed"] == false);
+    // A click reaches the source again.
+    pila.move_to(start.0, start.1);
+    let releases = |s: &common::client::Shared| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { pressed: false, .. }))
+            .count()
+    };
+    let before = releases(&source_client.lock());
+    pila.click("left");
+    source_client.wait("the click", |s| releases(s) > before);
+}
+
+/// An offer the drag left is void: the source hears no action chosen any
+/// more, and the target reading the old offer gets nothing. An offer
+/// dropped on and destroyed unfinished cancels the drag for the source.
+#[test]
+fn an_offer_the_drag_left_is_void_and_one_dropped_unfinished_cancels() {
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
+    let Dragging {
+        mut pila,
+        source_client,
+        target_client,
+        target,
+        start,
+        ..
+    } = dragging(Some("dragged text"));
+    let (tx, ty, tw, th) = target;
+    // The source's last `action` event.
+    let last_action = |s: &common::client::Shared| {
+        s.log
+            .iter()
+            .rev()
+            .find(|l| l.tag == "drag" && l.event.starts_with("Action"))
+            .map(|l| l.event.clone())
+    };
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    source_client.wait("copy chosen", |s| {
+        last_action(s).is_some_and(|a| a.contains("Copy"))
+    });
+    // Off the target: the source is told nothing would be done.
+    pila.move_to(start.0, start.1);
+    target_client.wait_logged("dnd", "Leave");
+    source_client.wait("no action now", |s| {
+        last_action(s).is_some_and(|a| !a.contains("Copy"))
+    });
+    let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "", "the offer the drag left still gave its data");
+
+    target_client.lock().dnd_offer = None;
+    pila.move_to((tx + tw - 8) as f64, (ty + th - 8) as f64);
+    target_client.wait("the drag entering again", |s| s.dnd_offer.is_some());
+    let (offer, enter_serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(enter_serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    pila.release("left");
+    target_client.wait_logged("dnd", "Drop");
+    offer.destroy();
+    target_client.flush();
+    source_client.wait_logged("drag", "Cancelled");
+}
+
+/// Dropped on a subsurface of the target (a video over a page, a canvas):
+/// the target gets the drop and the data.
+#[test]
+fn a_drop_on_a_subsurface_reaches_its_window() {
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
+    let Dragging {
+        mut pila,
+        source_client: _source_client,
+        target_client,
+        target_window,
+        target,
+        start,
+    } = dragging(Some("dragged text"));
+    let (tx, ty, ..) = target;
+    // The source, raised by the press, covers the target but past its far
+    // corner (400x300, from 8 px into it): the subsurface goes there.
+    let (sx, sy) = (start.0 as i64 - 8, start.1 as i64 - 8);
+    let at = ((sx + 404 - tx) as i32, (sy + 304 - ty) as i32);
+    let parent = target_client.surface(target_window);
+    let (sub, _subsurface) =
+        target_client.subsurface(&parent, "sub", at, (20, 20), [255, 0, 255, 0]);
+    let sub_id = format!(
+        "wl_surface@{}",
+        wayland_client::Proxy::id(&target_client.wl_surface_of(sub)).protocol_id()
+    );
+    parent.commit();
+    target_client.flush();
+    target_client.roundtrip();
+    pila.settle();
+    pila.move_to(
+        (tx + at.0 as i64 + 10) as f64,
+        (ty + at.1 as i64 + 10) as f64,
+    );
+    target_client.wait("the drag entering", |s| s.dnd_offer.is_some());
+    assert!(
+        target_client.has_logged("dnd", &sub_id),
+        "not entered on the subsurface ({sub_id}): {:?}",
+        target_client.logged("dnd")
+    );
+    let (offer, serial) = target_client.lock().dnd_offer.clone().unwrap();
+    offer.accept(serial, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    target_client.flush();
+    target_client.roundtrip();
+    pila.move_by(-2.0, -2.0);
+    pila.release("left");
+    target_client.wait_logged("dnd", "Drop");
+    let text = target_client.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "dragged text");
+}
+
+/// A client that stops reading for a while (stalled, or busy) while events
+/// pile up for it, as a fast mouse's motions do, keeps its connection: what
+/// it hasn't read waits for it, up to a megabyte, rather than libwayland's
+/// default 4 KiB past what the socket holds.
+#[test]
+fn a_client_that_stops_reading_a_while_keeps_its_connection() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    pila.move_to(x as f64 + 10.0, y as f64 + 10.0);
+    pila.settle();
+    client.roundtrip();
+    {
+        // Its thread waits for this lock before reading again.
+        let _stalled = client.lock();
+        // A motion and a frame, 28 bytes each time: some 420 KB, past the
+        // socket's own room (some 200 KB) and well within a megabyte.
+        for i in 0..15_000 {
+            let dx = (i % 200) as f64;
+            pila.move_to(x as f64 + 10.0 + dx, y as f64 + 10.0);
+        }
+        pila.settle();
+    }
+    client.roundtrip();
+    assert!(client.lock().error.is_none(), "{:?}", client.lock().error);
+    // And it gets what comes after.
+    client.clear_events();
+    pila.move_to(x as f64 + 20.0, y as f64 + 20.0);
+    client.wait("a motion after", |s| {
+        s.events.iter().any(|e| matches!(e, Ev::Motion { .. }))
+    });
+}
+
+/// A move asked for with the serial of the press that started a drag (as
+/// GTK can, a header bar's drag turning into a move) doesn't take the drag
+/// over: the window stays where it is while the drag goes on.
+#[test]
+fn a_move_with_a_drags_serial_leaves_the_window_in_place() {
+    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("source").size(400, 300).create();
+    let state = pila.wait_focus("source");
+    let (x, y, ..) = rect(&window_in(&state, "source").unwrap()["geometry"]);
+    pila.move_to(x as f64 + 50.0, y as f64 + 50.0);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let source = client.data_source("drag", "dragged text");
+    source.set_actions(DndAction::Copy);
+    let manager: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
+    let serial = client.last_serial();
+    device.start_drag(Some(&source), &client.surface(window), None, serial);
+    client.toplevel(window)._move(&client.seat(), serial);
+    client.flush();
+    client.roundtrip();
+
+    pila.move_by(120.0, 80.0);
+    pila.stays("the window in place", Duration::from_millis(300), |state| {
+        rect(&window_in(state, "source").unwrap()["geometry"]).0 == x
+    });
+    pila.release("left");
+    let state = pila.settle();
+    assert_eq!(
+        rect(&window_in(&state, "source").unwrap()["geometry"]).0,
+        x,
+        "{state}"
+    );
 }
 
 /// A drop nobody accepted cancels the drag: the source hears it, the window
@@ -596,6 +1473,9 @@ fn a_drop_nobody_accepts_is_cancelled_and_clicks_work_again() {
         serial,
     );
     source_client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    source_client.roundtrip();
 
     // Over the target, which never accepts.
     let (fx, fy) = ((tx + tw - 8) as f64, (ty + th - 8) as f64);
@@ -648,6 +1528,9 @@ fn locking_cancels_a_drag_and_takes_its_icon_away() {
     let serial = client.last_serial();
     device.start_drag(Some(&source), &client.surface(window), Some(&icon), serial);
     client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    client.roundtrip();
     pila.move_to(x as f64 + 150.0, y as f64 + 120.0);
     client.roundtrip();
     pila.settle();
@@ -697,6 +1580,9 @@ fn a_drag_shows_its_icon_under_the_pointer() {
     let serial = client.last_serial();
     device.start_drag(Some(&source), &client.surface(window), Some(&icon), serial);
     client.flush();
+    // Pila has the drag before the pointer moves: input and requests come
+    // over separate sockets (tests/CLAUDE.md).
+    client.roundtrip();
 
     pila.move_to(x as f64 + 150.0, y as f64 + 120.0);
     client.roundtrip();
@@ -1050,6 +1936,32 @@ fn a_focused_client_can_activate_another_window() {
     other_activation.activate(token_string, &other.surface(target));
     other.flush();
     pila.wait_focus("target");
+}
+
+/// A program Pila starts gets an activation token in XDG_ACTIVATION_TOKEN
+/// (and DESKTOP_STARTUP_ID, which older toolkits read): an app already
+/// running that it hands the launch to (a single-instance app) brings its
+/// window to the front with it.
+#[test]
+fn a_started_program_gets_an_activation_token() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+x\" = \"spawn printf '%s %s' \\\"$XDG_ACTIVATION_TOKEN\\\" \\\"$DESKTOP_STARTUP_ID\\\" > $XDG_RUNTIME_DIR/token\"\n",
+    );
+    let app = pila.client();
+    let window = app.window("app").create();
+    pila.wait_focus("app");
+    let other = pila.client();
+    other.window("other").create();
+    pila.wait_focus("other");
+    pila.combo("Super+x");
+    let file = pila.wait_file("token");
+    let (token, startup_id) = file.split_once(' ').expect("two values");
+    assert!(!token.is_empty(), "no XDG_ACTIVATION_TOKEN");
+    assert_eq!(token, startup_id);
+    let activation: XdgActivationV1 = app.bind("xdg_activation_v1", 1);
+    activation.activate(token.to_string(), &app.surface(window));
+    app.flush();
+    pila.wait_focus("app");
 }
 
 /// A token a client got: `serial` of its `seat`, the string once done.

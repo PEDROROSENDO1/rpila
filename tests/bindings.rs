@@ -9,6 +9,7 @@ use common::*;
 
 // Evdev key codes, as clients get them.
 const KEY_Q: u32 = 16;
+const KEY_F4: u32 = 62;
 const KEY_J: u32 = 36;
 const KEY_A: u32 = 30;
 const KEY_5: u32 = 6;
@@ -34,10 +35,6 @@ fn one_window(
     (pila, client, window, geometry)
 }
 
-fn geometry_of(pila: &mut TestPila, app_id: &str) -> (i64, i64, i64, i64) {
-    rect(&pila.window(app_id)["geometry"])
-}
-
 #[test]
 fn mod_shift_q_closes_and_the_client_never_sees_q() {
     let (mut pila, client, window, _) = one_window("");
@@ -47,6 +44,21 @@ fn mod_shift_q_closes_and_the_client_never_sees_q() {
     assert!(
         !client.keys().iter().any(|(k, _)| *k == KEY_Q),
         "q reached the client: {:?}",
+        client.keys()
+    );
+}
+
+/// Alt+F4 closes the focused window, as on other desktops, whatever `mod`
+/// is; the app doesn't see F4.
+#[test]
+fn alt_f4_closes() {
+    let (mut pila, client, window, _) = one_window("");
+    pila.combo("Alt+F4");
+    client.wait("close request", |s| s.windows[window.0].close_requested);
+    client.roundtrip();
+    assert!(
+        !client.keys().iter().any(|(k, _)| *k == KEY_F4),
+        "F4 reached the client: {:?}",
         client.keys()
     );
 }
@@ -153,13 +165,13 @@ fn mod_m_and_mod_up_maximize_and_toggle_back() {
         let w = window_in(s, "a").unwrap();
         w["maximized"] == true && w["geometry"]["w"] == 1280
     });
-    assert_eq!(geometry_of(&mut pila, "a"), (0, BAR, 1280, 800 - BAR));
+    assert_eq!(pila.geometry("a"), (0, BAR, 1280, 800 - BAR));
     client.wait_configure(window, "maximized", |c| c.has(states::MAXIMIZED));
     pila.combo("Super+m");
     pila.wait("restored", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 400
     });
-    assert_eq!(geometry_of(&mut pila, "a"), before);
+    assert_eq!(pila.geometry("a"), before);
     pila.combo("Super+Up");
     pila.wait("maximized again", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 1280
@@ -168,7 +180,7 @@ fn mod_m_and_mod_up_maximize_and_toggle_back() {
     pila.wait("restored again", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 400
     });
-    assert_eq!(geometry_of(&mut pila, "a"), before);
+    assert_eq!(pila.geometry("a"), before);
 }
 
 #[test]
@@ -180,14 +192,14 @@ fn mod_f_toggles_fullscreen_over_the_whole_output() {
         w["fullscreen"] == true && w["geometry"]["w"] == 1280
     });
     // No title bar: the whole output.
-    assert_eq!(geometry_of(&mut pila, "a"), (0, 0, 1280, 800));
+    assert_eq!(pila.geometry("a"), (0, 0, 1280, 800));
     assert_eq!(pila.window("a")["title_bar"], false);
     client.wait_configure(window, "fullscreen", |c| c.has(states::FULLSCREEN));
     pila.combo("Super+f");
     pila.wait("back", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 400
     });
-    assert_eq!(geometry_of(&mut pila, "a"), before);
+    assert_eq!(pila.geometry("a"), before);
     assert_eq!(pila.window("a")["title_bar"], true);
 }
 
@@ -210,7 +222,7 @@ fn mod_left_and_right_snap_to_halves_and_again_restores() {
         let w = window_in(s, "a").unwrap();
         w["snapped"] == "left" && w["geometry"]["w"] == 640
     });
-    assert_eq!(geometry_of(&mut pila, "a"), (0, BAR, 640, 800 - BAR));
+    assert_eq!(pila.geometry("a"), (0, BAR, 640, 800 - BAR));
     let c = client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
     assert!(c.has(states::TILED_TOP) && c.has(states::TILED_BOTTOM));
     pila.combo("Super+Right");
@@ -218,7 +230,7 @@ fn mod_left_and_right_snap_to_halves_and_again_restores() {
         let w = window_in(s, "a").unwrap();
         w["snapped"] == "right" && w["geometry"]["x"] == 640
     });
-    assert_eq!(geometry_of(&mut pila, "a"), (640, BAR, 640, 800 - BAR));
+    assert_eq!(pila.geometry("a"), (640, BAR, 640, 800 - BAR));
     // The same side again restores the size from before the first snap.
     pila.combo("Super+Right");
     pila.wait("unsnapped", |s| {
@@ -227,7 +239,7 @@ fn mod_left_and_right_snap_to_halves_and_again_restores() {
     pila.wait("its old size", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 400
     });
-    assert_eq!(geometry_of(&mut pila, "a"), before);
+    assert_eq!(pila.geometry("a"), before);
     client.wait_configure(window, "untiled", |c| !c.has(states::TILED_RIGHT));
 }
 
@@ -252,11 +264,7 @@ fn a_maximized_or_fullscreen_window_snaps_out_of_it() {
             let w = window_in(s, "a").unwrap();
             w["snapped"] == "left" && w[field] == false && w["geometry"]["w"] == 640
         });
-        assert_eq!(
-            geometry_of(&mut pila, "a"),
-            (0, BAR, 640, 800 - BAR),
-            "{field}"
-        );
+        assert_eq!(pila.geometry("a"), (0, BAR, 640, 800 - BAR), "{field}");
         let c = client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
         assert!(!c.has(state), "{field}: still {field} in {c:?}");
         pila.combo("Super+Left");
@@ -266,7 +274,7 @@ fn a_maximized_or_fullscreen_window_snaps_out_of_it() {
         pila.wait("its size from before", |s| {
             window_in(s, "a").unwrap()["geometry"]["w"] == 400
         });
-        assert_eq!(geometry_of(&mut pila, "a"), before, "{field}");
+        assert_eq!(pila.geometry("a"), before, "{field}");
         assert_eq!(pila.window("a")[field], false, "{field}");
     }
 }
@@ -282,7 +290,7 @@ fn the_restore_action_undoes_a_snap() {
     pila.wait("restored", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 400
     });
-    assert_eq!(geometry_of(&mut pila, "a"), before);
+    assert_eq!(pila.geometry("a"), before);
 }
 
 /// Waits for window "a" to be snapped to `side` (`None`: not snapped) with
@@ -398,7 +406,7 @@ fn mod_shift_arrows_unsnap_a_snapped_window_where_it_is() {
         let a = window_in(s, "a").unwrap();
         a["snapped"] == "left" && a["geometry"]["w"] == 640
     });
-    assert_eq!(geometry_of(&mut pila, "a"), (0, BAR, 640, 800 - BAR));
+    assert_eq!(pila.geometry("a"), (0, BAR, 640, 800 - BAR));
     pila.combo("Super+Shift+Right");
     pila.wait("unsnapped, moved by 40", |s| {
         let a = window_in(s, "a").unwrap();
@@ -423,6 +431,33 @@ fn mod_shift_arrows_move_by_40() {
     }
 }
 
+/// Keyboard moves stop where a move with the pointer does: the title bar
+/// stays below the top of the usable area, and the window doesn't leave
+/// every output.
+#[test]
+fn keyboard_moves_keep_the_window_reachable() {
+    let (mut pila, _client, _, (_, _, w, h)) = one_window("");
+    for _ in 0..30 {
+        pila.combo("Super+Shift+Up");
+    }
+    pila.wait("its title bar at the top", |s| {
+        window_in(s, "a").unwrap()["geometry"]["y"] == BAR
+    });
+    for _ in 0..40 {
+        pila.combo("Super+Shift+Left");
+    }
+    pila.settle();
+    let (x, y, ..) = pila.geometry("a");
+    assert!(x + w > 0, "left every output: x = {x}");
+    assert_eq!(y, BAR);
+    for _ in 0..40 {
+        pila.combo("Super+Shift+Down");
+    }
+    pila.settle();
+    let (_, y, ..) = pila.geometry("a");
+    assert!(y - BAR < 800, "below every output: y = {y}, h = {h}");
+}
+
 #[test]
 fn mod_ctrl_arrows_resize_by_40() {
     let (mut pila, _client, _, (x, y, w, h)) = one_window("");
@@ -439,15 +474,119 @@ fn mod_ctrl_arrows_resize_by_40() {
     }
 }
 
+/// Of a window drawing its own decorations: one with Pila's title bar stops
+/// at its buttons (`grabs::a_window_with_a_title_bar_is_no_narrower_than_its_buttons`).
 #[test]
 fn keyboard_resizes_stop_at_40() {
-    let (mut pila, _client, _, (x, y, _, _)) = one_window("");
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let _window = client
+        .window("a")
+        .size(400, 300)
+        .decorations(common::client::Decorations::Client)
+        .create();
+    pila.wait_focus("a");
+    let (x, y, _, _) = pila.geometry("a");
     for _ in 0..12 {
         pila.combo("Super+Ctrl+Left");
     }
     pila.wait("40 wide", |s| {
         rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 40, 300)
     });
+}
+
+/// Keyboard resizes keep within the window's minimum and maximum size, as
+/// the pointer's do: shrinking past the minimum asks for nothing smaller,
+/// so the next grow shows at once.
+#[test]
+fn keyboard_resizes_keep_within_the_size_limits() {
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .min_size(300, 200)
+        .max_size(480, 400)
+        .create();
+    pila.wait_focus("a");
+    let (x, y, _, _) = pila.geometry("a");
+    for _ in 0..10 {
+        pila.combo("Super+Ctrl+Left");
+    }
+    pila.wait("at its minimum width", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 300, 300)
+    });
+    pila.settle();
+    client.roundtrip();
+    let narrowest = client
+        .configures(window)
+        .iter()
+        .map(|c| c.size.0)
+        .filter(|w| *w > 0)
+        .min();
+    assert_eq!(narrowest, Some(300), "{:?}", client.configures(window));
+    pila.combo("Super+Ctrl+Right");
+    pila.wait("40 wider at once", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 300)
+    });
+    for _ in 0..5 {
+        pila.combo("Super+Ctrl+Down");
+    }
+    pila.wait("at its maximum height", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 400)
+    });
+    pila.settle();
+    client.roundtrip();
+    let tallest = client.configures(window).iter().map(|c| c.size.1).max();
+    assert_eq!(tallest, Some(400), "{:?}", client.configures(window));
+}
+
+/// A window of a fixed size (minimum = maximum) isn't resized from the
+/// keyboard: it gets no configure at all.
+#[test]
+fn keyboard_resizes_leave_a_fixed_size_window_alone() {
+    let mut pila = TestPila::with_config("");
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    let before = pila.geometry("a");
+    pila.settle();
+    client.roundtrip();
+    let configures = client.configures(window).len();
+    pila.combo("Super+Ctrl+Right");
+    pila.combo("Super+Ctrl+Up");
+    pila.stays(
+        "the same size",
+        std::time::Duration::from_millis(200),
+        |s| rect(&window_in(s, "a").unwrap()["geometry"]) == before,
+    );
+    client.roundtrip();
+    assert_eq!(client.configures(window).len(), configures);
+}
+
+/// `force-close` ends the focused window's app (Wayland: disconnected);
+/// nothing else.
+#[test]
+fn the_force_close_action_disconnects_the_focused_windows_app() {
+    let mut pila = TestPila::with_config("[bindings]\n\"Mod+k\" = \"force-close\"\n");
+    let other = pila.client();
+    other.window("b").size(200, 200).create();
+    pila.wait_focus("b");
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    client.expect_error();
+    pila.combo("Super+k");
+    client.wait_error();
+    pila.wait("a gone", |s| window_in(s, "a").is_none());
+    other.roundtrip();
+    assert_eq!(other.error(), None);
+    assert!(window_in(&pila.state(), "b").is_some());
 }
 
 #[test]

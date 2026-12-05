@@ -9,7 +9,7 @@
 //! Nested, winit only reports absolute positions: relative motion is derived
 //! from the host pointer's movement, a locked pointer keeps pila's pointer in
 //! place while the host pointer still moves (until it leaves the window), and
-//! a confined pointer ignores motion that would leave the region.
+//! a confined pointer stops at the region's edge (`confined_motion`).
 
 use smithay::{
     desktop::WindowSurfaceType,
@@ -19,7 +19,7 @@ use smithay::{
     wayland::{
         compositor::RegionAttributes,
         pointer_constraints::{
-            with_pointer_constraint, PointerConstraint, PointerConstraintsHandler,
+            with_pointer_constraint, ConstraintRemove, PointerConstraint, PointerConstraintsHandler,
         },
         seat::WaylandFocus,
         shell::wlr_layer::Layer,
@@ -146,6 +146,99 @@ impl Pila {
         });
     }
 
+    /// Where a pointer confined to `surface` (origin `origin`, inside
+    /// `region` if there's one) at `from` goes for a motion to `to`: there
+    /// if that stays inside, else as far as the edge on the way, then along
+    /// the edge with what's left of each axis (a game scrolling at the
+    /// screen's edge gets there). Found by bisection, as the region may be
+    /// any shape; `from` is inside (the constraint is active there).
+    pub fn confined_motion(
+        &self,
+        surface: &WlSurface,
+        origin: Point<f64, Logical>,
+        region: Option<&RegionAttributes>,
+        from: Point<f64, Logical>,
+        to: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let inside = |p: Point<f64, Logical>| {
+            self.constraint_surface_under(p)
+                .is_some_and(|(under, _)| under == *surface)
+                && in_region(region, p - origin)
+        };
+        if inside(to) {
+            return to;
+        }
+        // The farthest point from `a` toward `b` that's inside, within a
+        // sixty-fourth of a pixel on a whole screen's way.
+        let farthest = |a: Point<f64, Logical>, b: Point<f64, Logical>| {
+            if inside(b) {
+                return b;
+            }
+            let (mut inside_t, mut outside_t) = (0.0, 1.0);
+            for _ in 0..18 {
+                let t = (inside_t + outside_t) / 2.0;
+                if inside(a + (b - a).upscale(t)) {
+                    inside_t = t;
+                } else {
+                    outside_t = t;
+                }
+            }
+            a + (b - a).upscale(inside_t)
+        };
+        let edge = farthest(from, to);
+        let along_x = farthest(edge, Point::from((to.x, edge.y)));
+        farthest(along_x, Point::from((along_x.x, to.y)))
+    }
+
+    /// Where the pointer at `pos` goes back to when the surface whose
+    /// constraint is active no longer is under it (its window shrank away:
+    /// a game left fullscreen): the nearest point of what the surface shows
+    /// (in the constraint's region: its first rectangle there), so it isn't
+    /// left free while the client believes it's held. `None` while it's
+    /// still on it, or during one of Pila's own grabs.
+    pub fn pull_into_constraint(&self, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        let surface = self.input.constrained.clone().filter(|s| s.is_alive())?;
+        let pointer = self.seat.get_pointer()?;
+        if pointer.is_grabbed() {
+            return None;
+        }
+        let region = with_pointer_constraint(&surface, &pointer, |constraint| {
+            constraint
+                .filter(|c| c.is_active())
+                .map(|c| c.region().cloned())
+        })?;
+        let (origin, shown) = self.surface_origin(&surface)?;
+        let on_it = self
+            .constraint_surface_under(pos)
+            .is_some_and(|(under, _)| under == surface);
+        if on_it && in_region(region.as_ref(), pos - origin) {
+            return None;
+        }
+        let area = region
+            .as_ref()
+            .and_then(|region| {
+                region.rects.iter().find_map(|(kind, rect)| {
+                    matches!(kind, smithay::wayland::compositor::RectangleKind::Add)
+                        .then(|| rect.intersection(shown))
+                        .flatten()
+                })
+            })
+            .unwrap_or(shown);
+        if area.is_empty() {
+            return None;
+        }
+        let local = pos - origin;
+        let clamp =
+            |v: f64, start: i32, len: i32| v.clamp(start as f64, (start + len) as f64 - 1.0);
+        Some(
+            origin
+                + Point::from((
+                    clamp(local.x, area.loc.x, area.size.w),
+                    clamp(local.y, area.loc.y, area.size.h),
+                )),
+        )
+    }
+
     /// Global origin of a window's or layer surface's main surface, and
     /// the part of it that's shown (surface-local: a window's geometry, a
     /// layer surface's size).
@@ -156,7 +249,7 @@ impl Pila {
         let window = self
             .space
             .elements()
-            .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface));
+            .find(|w| w.wl_surface().is_some_and(|s| *s == *surface));
         if let Some(window) = window {
             let geometry = window.geometry();
             let loc = self.space.element_location(window)? - geometry.loc;
@@ -179,6 +272,19 @@ impl PointerConstraintsHandler for Pila {
             if under == *surface {
                 self.maybe_activate_constraint(surface, origin, pos);
             }
+        }
+    }
+
+    fn remove_constraint(
+        &mut self,
+        surface: &WlSurface,
+        _pointer: &PointerHandle<Self>,
+        _removed: ConstraintRemove,
+    ) {
+        // The client let go (Xwayland, once a game shows its cursor again):
+        // nothing is constrained any more.
+        if self.input.constrained.as_ref() == Some(surface) {
+            self.input.constrained = None;
         }
     }
 

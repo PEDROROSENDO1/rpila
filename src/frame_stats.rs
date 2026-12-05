@@ -70,7 +70,10 @@
 //! `spare_avg_ms`, `spare_min_ms`: the room the margin left), and the latency of the frames
 //! with something new: from the first redraw asked for with it (a client's
 //! commit, input, an animation) to the vblank that showed it, average and
-//! worst (`latency_avg_ms`, `latency_max_ms`).
+//! worst (`latency_avg_ms`, `latency_max_ms`). And the part of the CPU time
+//! the frame's KMS commit took (`queue_avg_ms`, `queue_max_ms`: Smithay's
+//! `queue_frame`, the page flip's ioctl, which a driver may make wait), so a
+//! slow frame says whether Pila or the kernel took the time.
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
@@ -110,6 +113,8 @@ pub struct FrameStats {
     latency_frames: u32,
     latency_total: Duration,
     latency_max: Duration,
+    queue_total: Duration,
+    queue_max: Duration,
     /// When the GPU last finished one of its frames (`gpu_time`), kept
     /// across reports.
     last_gpu_signal: Option<Duration>,
@@ -157,6 +162,10 @@ pub struct Report {
     pub latency_frames: u32,
     pub latency_avg: Duration,
     pub latency_max: Duration,
+    /// The frames' KMS commits (bare metal), part of their CPU time:
+    /// average and worst.
+    pub queue_avg: Duration,
+    pub queue_max: Duration,
 }
 
 impl FrameStats {
@@ -224,6 +233,11 @@ impl FrameStats {
                 .checked_div(self.latency_frames)
                 .unwrap_or_default(),
             latency_max: self.latency_max,
+            queue_avg: self
+                .queue_total
+                .checked_div(self.frames)
+                .unwrap_or_default(),
+            queue_max: self.queue_max,
         };
         *self = Self {
             start: Some(now),
@@ -272,6 +286,13 @@ impl FrameStats {
 
     /// The frame about to be recorded was held to be drawn `margin` before
     /// its vblank.
+    /// The frame recorded next took `queue` of its CPU time in its KMS
+    /// commit.
+    pub fn queue(&mut self, queue: Duration) {
+        self.queue_total += queue;
+        self.queue_max = self.queue_max.max(queue);
+    }
+
     pub fn held(&mut self, margin: Duration) {
         self.held += 1;
         self.margin_total += margin;
@@ -601,6 +622,8 @@ fn log_report(output: &str, report: &Report) {
         latency_frames = report.latency_frames,
         latency_avg_ms = ms(report.latency_avg),
         latency_max_ms = ms(report.latency_max),
+        queue_avg_ms = ms(report.queue_avg),
+        queue_max_ms = ms(report.queue_max),
         "frames"
     );
 }
@@ -613,6 +636,17 @@ fn log_capture_report(report: &Report) {
         cpu_avg_ms = ms(report.cpu_avg),
         cpu_max_ms = ms(report.cpu_max),
         "captures"
+    );
+}
+
+fn log_copy_report(report: &Report) {
+    debug!(
+        target: "pila::frames",
+        secs = (report.secs * 10.0).round() / 10.0,
+        copies = report.frames,
+        cpu_avg_ms = ms(report.cpu_avg),
+        cpu_max_ms = ms(report.cpu_max),
+        "copies"
     );
 }
 
@@ -692,8 +726,28 @@ impl Pila {
         }
     }
 
+    /// A capture's copy, finished once the GPU was done (written into the
+    /// client's shm buffer, or a portal share's; `Pila::when_copied`), took
+    /// `cpu` on the event loop.
+    pub fn record_copy(&mut self, cpu: Duration) {
+        let now = self.animation_time();
+        if let Some(report) = self.copy_stats.record(now, cpu) {
+            log_copy_report(&report);
+        }
+    }
+
     /// A client's buffers, uploaded at its commit (`upload.rs`), took `cpu`.
-    pub fn record_upload(&mut self, cpu: Duration) {
+    pub fn record_upload(&mut self, cpu: Duration, size: Option<(i32, i32)>) {
+        // Matches `scripts/check`'s per-upload budget (half a 60 Hz period).
+        if cpu > Duration::from_millis(8) {
+            debug!(
+                target: "pila::frames",
+                cpu_ms = ms(cpu),
+                width = size.map(|(w, _)| w),
+                height = size.map(|(_, h)| h),
+                "slow upload"
+            );
+        }
         let now = self.animation_time();
         if let Some(report) = self.upload_stats.record(now, cpu) {
             log_upload_report(&report);
@@ -720,6 +774,9 @@ impl Pila {
         }
         if let Some(report) = self.capture_stats.take(now) {
             log_capture_report(&report);
+        }
+        if let Some(report) = self.copy_stats.take(now) {
+            log_copy_report(&report);
         }
         if let Some(report) = self.upload_stats.take(now) {
             log_upload_report(&report);
@@ -808,6 +865,15 @@ impl Pila {
             .entry(output.name())
             .or_default()
             .latency(latency);
+    }
+
+    /// The frame of `output` recorded next took `queue` in its KMS commit
+    /// (see the module docs).
+    pub fn record_queue(&mut self, output: &Output, queue: Duration) {
+        self.frame_stats
+            .entry(output.name())
+            .or_default()
+            .queue(queue);
     }
 
     /// A frame of `output` was shown at once, torn (`tearing.rs`).
@@ -937,6 +1003,25 @@ mod tests {
         assert_eq!(stats.record_gpu(5000 * MS, 5001 * MS, 1005 * MS), None);
         let report = stats.record(10_000 * MS, MS).expect("due again");
         assert_eq!((report.gpu_frames, report.gpu_avg), (0, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_kms_commits_time_is_reported_with_the_frames() {
+        let mut stats = FrameStats::default();
+        stats.queue(MS);
+        stats.record(Duration::ZERO, 2 * MS);
+        stats.queue(3 * MS);
+        stats.record(1000 * MS, 4 * MS);
+        // A frame whose commit took no time (no measure: none recorded).
+        let report = stats.record(5000 * MS, MS).expect("due after 5 s");
+        assert_eq!(report.frames, 3);
+        assert_eq!(report.queue_avg, 4 * MS / 3);
+        assert_eq!(report.queue_max, 3 * MS);
+        let report = stats.record(10_000 * MS, MS).expect("due again");
+        assert_eq!(
+            (report.queue_avg, report.queue_max),
+            (Duration::ZERO, Duration::ZERO)
+        );
     }
 
     #[test]

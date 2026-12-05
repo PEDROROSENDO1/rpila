@@ -18,7 +18,8 @@ ENV TZ="${TZ}" \
 
 # System packages:
 #   - general dev tooling
-#   - Rust toolchain manager + fast linker
+#   - Rust toolchain manager + fast linker; cargo-fuzz for fuzz/ (with the
+#     nightly toolchain installed below)
 #   - Smithay build/runtime deps (winit + future DRM/udev/libinput backends)
 #   - Wayland test clients to run inside your compositor
 #   - a machine id: without one D-Bus can't start a session bus, and
@@ -30,18 +31,26 @@ ENV TZ="${TZ}" \
 #   - ffmpeg: scripts/demo-video encodes the demo videos
 #   - otf-font-awesome: the symbols in the waybar config Pila writes
 #     (tool-configs), to see them in screenshots
+#   - GStreamer's PipeWire source and the elements after it in Kooha's
+#     recording pipeline (videoflip, videorate): to take a portal share as
+#     GStreamer recorders do (discussion #12: Kooha recorded 0 seconds)
+#   - wf-recorder: a wlr-screencopy recorder, to record alongside a portal
+#     share (discussion #17: it exited when Kooha started recording)
 #   - swayidle, ironbar and nwg-panel: desktop tools to try on Pila for the
 #     manual's list of what works ("Building your desktop")
+#   - noctalia: a whole desktop shell, supported with resources/noctalia.toml
+#     (scripts/apps noctalia)
 RUN pacman -Syu --noconfirm --needed \
         git openssh github-cli less vim nano jq ripgrep fd unzip \
-        rustup clang mold pkgconf gdb shellcheck cargo-audit \
+        rustup clang mold pkgconf gdb shellcheck cargo-audit cargo-fuzz \
         wayland wayland-protocols libxkbcommon libinput systemd-libs seatd \
         mesa libglvnd libdisplay-info pixman \
         foot kitty weston wayland-utils mesa-utils ttf-dejavu gtk4-demos \
         fuzzel waybar otf-font-awesome swaybg mako libnotify swaylock swayidle wl-clipboard wlr-randr \
-        ironbar nwg-panel \
+        ironbar nwg-panel noctalia \
         xorg-xwayland xterm xorg-xeyes xorg-xdpyinfo \
-        grim slurp wtype wlopm wlsunset ffmpeg \
+        grim slurp wtype wlopm wlsunset ffmpeg wf-recorder \
+        gst-plugin-pipewire gst-plugins-base gst-plugins-good \
         fcitx5 fcitx5-rime rime-luna-pinyin wqy-microhei noto-fonts-cjk \
     && rm -rf /var/cache/pacman/pkg/* \
     && dbus-uuidgen --ensure=/etc/machine-id
@@ -57,6 +66,7 @@ RUN groupadd -g "${USER_GID}" "${USERNAME}" \
     && echo "${USERNAME}:${USERNAME}" | chpasswd \
     && mkdir -p /workspace /commandhistory \
         "/home/${USERNAME}/.claude" \
+        "/home/${USERNAME}/.gemini" \
         "/home/${USERNAME}/.config/gh" \
         "/home/${USERNAME}/.cargo/registry" \
         "/home/${USERNAME}/.local/bin" \
@@ -77,14 +87,22 @@ ENV PATH="/home/${USERNAME}/.local/bin:/home/${USERNAME}/.cargo/bin:${PATH}" \
     EDITOR=vim \
     VISUAL=vim
 
-# Rust stable + editor/lint components; link with mold for faster rebuilds.
+# Rust stable + editor/lint components; nightly (minimal) for the fuzz targets
+# (`cargo +nightly fuzz`, CONTRIBUTING.md); link with mold for faster rebuilds.
 RUN rustup default stable \
     && rustup component add rust-analyzer clippy rustfmt rust-src \
+    && rustup toolchain install nightly --profile minimal \
     && printf '%s\n' \
         '[target.x86_64-unknown-linux-gnu]' \
         'linker = "clang"' \
         'rustflags = ["-C", "link-arg=-fuse-ld=mold"]' \
         > "/home/${USERNAME}/.cargo/config.toml"
+
+# cargo-mutants (mutation testing; CONTRIBUTING.md), from crates.io: Arch
+# doesn't package it. The version the weekly Mutants job installs
+# (.github/workflows/fuzz.yml).
+RUN cargo install cargo-mutants --locked --version 27.1.0 \
+    && rm -rf "/home/${USERNAME}/.cargo/registry"
 
 # Persistent shell history (the /commandhistory volume survives rebuilds).
 RUN printf '%s\n' \
@@ -95,3 +113,8 @@ RUN printf '%s\n' \
 # Claude Code, native installer (installs to ~/.local/bin and auto-updates).
 RUN curl -fsSL https://claude.ai/install.sh | bash \
     && claude --version
+
+# Google's Antigravity CLI (`agy`), native installer (installs to ~/.local/bin
+# and updates itself; its login and settings live in ~/.gemini, a volume).
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
+    && test -x "/home/${USERNAME}/.local/bin/agy"

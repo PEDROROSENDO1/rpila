@@ -85,6 +85,15 @@ pub struct WindowRuleFile {
     shadow: Option<bool>,
     always_on_top: Option<bool>,
     all_workspaces: Option<bool>,
+    block_out_from: Option<BlockOutFrom>,
+}
+
+/// What a window or layer surface is drawn as a black box in
+/// (`block-out-from`): screen captures of every kind (`Pila::capture_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockOutFrom {
+    Capture,
 }
 
 /// The range of `opacity`: never fully transparent.
@@ -152,6 +161,12 @@ pub struct WindowProps {
     /// When it opens: above the others, or on all workspaces (`stacking.rs`).
     pub always_on_top: Option<bool>,
     pub all_workspaces: Option<bool>,
+    /// Black in captures, as it and its popups are.
+    pub block_out_from: Option<BlockOutFrom>,
+    /// Where its app asked it to open, in global coordinates (an X11
+    /// window's USPosition or PPosition: `map_window_request`): never from a
+    /// rule, whose `position` wins over it.
+    pub app_position: Option<smithay::utils::Point<i32, smithay::utils::Logical>>,
 }
 
 impl WindowProps {
@@ -173,6 +188,7 @@ impl WindowProps {
         self.shadow = other.shadow.or(self.shadow);
         self.always_on_top = other.always_on_top.or(self.always_on_top);
         self.all_workspaces = other.all_workspaces.or(self.all_workspaces);
+        self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 
     /// Whether `kind` plays for this window.
@@ -183,7 +199,10 @@ impl WindowProps {
             AnimationKind::WindowClose => a.close,
             AnimationKind::Minimize => a.minimize,
             AnimationKind::Maximize => a.maximize,
-            AnimationKind::Layer | AnimationKind::Workspace | AnimationKind::Overview => None,
+            AnimationKind::Layer
+            | AnimationKind::Workspace
+            | AnimationKind::Overview
+            | AnimationKind::HotCorner => None,
         }
         .unwrap_or(true)
     }
@@ -197,12 +216,15 @@ pub struct LayerProps {
     /// `true`: blur behind all of it; `false`: never; unset: where the
     /// client asks (ext-background-effect).
     pub blur: Option<bool>,
+    /// Black in captures.
+    pub block_out_from: Option<BlockOutFrom>,
 }
 
 impl LayerProps {
     fn merge(&mut self, other: &LayerProps) {
         self.animations = other.animations.or(self.animations);
         self.blur = other.blur.or(self.blur);
+        self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 }
 
@@ -217,11 +239,12 @@ pub struct WindowRule {
 
 /// A `[[layer-rule]]` (nothing in it to validate).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LayerRule {
     namespace: Option<String>,
     animations: Option<bool>,
     blur: Option<bool>,
+    block_out_from: Option<BlockOutFrom>,
 }
 
 impl WindowRuleFile {
@@ -305,6 +328,8 @@ impl WindowRuleFile {
                 shadow: self.shadow,
                 always_on_top: self.always_on_top,
                 all_workspaces: self.all_workspaces,
+                block_out_from: self.block_out_from,
+                app_position: None,
             },
         })
     }
@@ -329,6 +354,7 @@ pub fn resolve_layer(rules: &[LayerRule], namespace: &str) -> LayerProps {
             props.merge(&LayerProps {
                 animations: rule.animations,
                 blur: rule.blur,
+                block_out_from: rule.block_out_from,
             });
         }
     }
@@ -387,7 +413,12 @@ impl Pila {
     pub fn resolve_window_rules(&self, window: &Window) -> WindowProps {
         let (title, app_id) = crate::foreign_toplevel::title_and_app_id(window);
         let tag = window_tag(window);
-        let props = resolve_window(&self.config.window_rules, &app_id, &title, &tag);
+        let mut props = resolve_window(&self.config.window_rules, &app_id, &title, &tag);
+        // An X11 menu or tooltip, often of no class of its own, is blocked
+        // out of captures with its app (`block_out.rs`).
+        if props.block_out_from.is_none() {
+            props.block_out_from = self.x11_app_blocks_out(window);
+        }
         debug!(target: "pila::rules", app_id, title, tag, ?props, "window rules");
         let stored = window.user_data().get_or_insert(WindowRuleProps::default);
         *stored.0.borrow_mut() = props.clone();
@@ -400,6 +431,7 @@ impl Pila {
     /// is handled when it's mapped, `place_new_window`.)
     pub fn apply_initial_rules(&mut self, window: &Window) {
         let props = self.resolve_window_rules(window);
+        self.apply_title_bar_rule(window);
         let app_id = crate::foreign_toplevel::app_id(window);
         if let (Some((w, h)), Some(toplevel)) = (props.size, window.toplevel()) {
             debug!(target: "pila::rules", app_id, w, h, "initial size");
@@ -411,7 +443,7 @@ impl Pila {
     /// Maximize or fullscreen a window opening, if its rules say so (on top
     /// of what the client asked for).
     pub fn apply_open_fill(&mut self, window: &Window, props: &WindowProps) {
-        let (maximized, fullscreen) = crate::state::fill_state(window);
+        let (maximized, fullscreen) = crate::fill::fill_state(window);
         let wanted = (
             maximized || props.open_maximized == Some(true),
             fullscreen || props.open_fullscreen == Some(true),
@@ -500,24 +532,33 @@ impl Pila {
             return;
         }
         if before.is_some_and(|before| before.title_bar != after.title_bar) {
+            self.apply_title_bar_rule(window);
             // A title bar shown or hidden changes where filled windows go.
             self.refit_to_usable_area();
         }
-        self.queue_redraw();
+        self.queue_redraw_window(window);
     }
 
     /// The config changed: resolve the rules again for every window and
     /// layer surface there is (what applies only when they open stays).
     pub fn refresh_rule_props(&mut self) {
-        let windows: Vec<Window> = self
+        // X11 override-redirect windows last: they take `block-out-from`
+        // from their app's window (`Pila::x11_app_blocks_out`).
+        let mut windows: Vec<Window> = self
             .space
             .elements()
             .chain(self.windows.unmapped.iter())
             .chain(self.off_space_windows())
             .cloned()
             .collect();
+        windows.sort_by_key(|window| {
+            window
+                .x11_surface()
+                .is_some_and(|surface| surface.is_override_redirect())
+        });
         for window in &windows {
             self.resolve_window_rules(window);
+            self.apply_title_bar_rule(window);
         }
         let layers: Vec<LayerSurface> = self
             .space
@@ -677,11 +718,13 @@ mod tests {
                 namespace: Some("shell-*".into()),
                 animations: Some(false),
                 blur: None,
+                block_out_from: None,
             },
             LayerRule {
                 namespace: Some("shell-bar-*".into()),
                 animations: None,
                 blur: Some(true),
+                block_out_from: None,
             },
         ];
         let bar = resolve_layer(&rules, "shell-bar-main");

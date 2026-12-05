@@ -11,6 +11,7 @@
 //! (`Pila::notify_missing_programs`). A program that exits 127 itself, with
 //! everything installed, names none and notifies nothing.
 
+use crate::i18n::tr_with;
 use std::{os::unix::fs::PermissionsExt, path::Path};
 
 use crate::Pila;
@@ -202,18 +203,23 @@ impl Pila {
                 command,
                 "a command needs a program that isn't installed"
             );
-            let install = match package_of(&program) {
-                Some(package) => format!("Install it (package {package})"),
-                None => "Install it".to_string(),
-            };
+            let command = shortened(command);
             // The advice first: notification daemons show a few lines.
-            self.notify_error(
-                &format!("{program} isn't installed"),
-                &format!(
-                    "{install}, or change the command that needs it in the configuration: \
-                     \u{201c}{}\u{201d}",
-                    shortened(command)
+            let advice = match package_of(&program) {
+                Some(package) => tr_with(
+                    "Install it (package {package}), or change the command that needs it \
+                     in the configuration: \u{201c}{command}\u{201d}",
+                    &[("package", package), ("command", &command)],
                 ),
+                None => tr_with(
+                    "Install it, or change the command that needs it in the configuration: \
+                     \u{201c}{command}\u{201d}",
+                    &[("command", &command)],
+                ),
+            };
+            self.notify_error(
+                &tr_with("{program} isn't installed", &[("program", &program)]),
+                &advice,
             );
         }
     }

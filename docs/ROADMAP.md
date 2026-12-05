@@ -1,87 +1,145 @@
 # Roadmap
 
-Pila's one roadmap: what comes next and in what order, what waits for testers or for other
-projects, and what isn't planned. It changes with each release; the
-[changelog](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md) says what's done.
+This is Pila's roadmap: what's planned next, what is waiting on hardware testers or upstream
+projects, and what is explicitly out of scope. It is updated with each release; see
+[CHANGELOG.md](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md) for completed work.
 
-Last updated for **0.8.3** (2026-11-22). Pila is alpha and usable day to day on its development
-machine: windows, Xwayland, workspaces, snapping, rules, input methods, screen capture, desktop
-shells and tools (waybar and friends), bare metal with direct scanout, all covered by
-1162 tests and real-app checks. What's left is mostly hardware Pila hasn't met and protocols it
-doesn't speak yet.
+Last updated for **0.11.2** (2026-12-03). Pila is currently alpha and usable day to day on its
+development machine (covering window management, Xwayland, workspaces, snapping, rules, input
+methods, screen capture, browser tabs dragged out into windows, desktop shells and tools like
+waybar, its own text in Spanish and Simplified Chinese, and bare-metal rendering with direct
+scanout), backed by over 1,400 tests and real-app checks. What remains is mostly hardware
+testing and protocols Pila doesn't implement yet.
 
 ## Now: the next release
 
-Small, testable in CI, no new hardware needed.
-
-Nothing open: 0.8.3 took what was here.
+There are no small CI-testable items queued right now. What the test suite still doesn't cover
+(`scripts/coverage`, 86% of lines) is mostly the bare-metal backend—which requires a TTY
+session—and GPU error paths that need a failing driver.
 
 ## Next
 
-A feature users ask for goes here first.
+User-requested features get priority here.
 
-- **The first frames after a game tears cost the GPU 3.5-4.8 ms** (bare metal, amdgpu): when a
-  fullscreen game with vsync off (`vkcube`) closes or leaves fullscreen, Pila's next frames take
-  that long on the GPU, against about 1 ms after the same game with vsync; asked for 4-5.5 ms
-  before a vblank, one misses it (about one `scripts/check` in ten, on either monitor). Not the
-  wallpaper, the animations, the game's process ending, nor waiting behind its work (a
-  high-priority GPU context changed nothing): what's left is in the driver or the switch back
-  from asynchronous flips, which needs a GPU trace (amdgpu tracepoints) to tell.
-- **A desktop portal inside Pila** ([discussion #12](https://github.com/igalmarino/pila/discussions/12)):
-  Pila itself serving the ScreenCast and Screenshot portals, feeding PipeWire from the buffers it
-  already has, with a picker it draws (screens and windows with live previews, like the
-  overview) instead of xdg-desktop-portal-wlr's `slurp`; and GlobalShortcuts, which
-  xdg-desktop-portal-wlr lacks, for apps' global shortcuts (push-to-talk). No program of its own:
-  the service lives in the compositor. First a ScreenCast prototype, kept only if a browser
-  sharing a screen leaves Pila inside its frame budget and nothing it does blocks the event loop.
+- **More built-in desktop portals**
+  ([discussion #12](https://github.com/igalmarino/pila/discussions/12)): Screen sharing has been
+  built into Pila since 0.9.0, followed by single-window sharing, app screenshots, the color
+  picker, and global shortcuts in 0.9.1. Next up, if apps need it: the `RemoteDesktop` portal,
+  its input through libei.
 
 ## Waiting for hardware and testers
 
-Pila is developed on one AMD laptop with an external monitor. These are written, or ready to be,
-once someone can try them; [issue #1](https://github.com/igalmarino/pila/issues/1) is the place
-to say so.
+Pila is developed on a single AMD laptop with an external monitor. These items are either
+implemented or ready to work on once someone can test them on real hardware; comment on
+[issue #1](https://github.com/igalmarino/pila/issues/1) if you can help. What has been tested so
+far, and by whom, is in [TESTERS.md](TESTERS.md).
 
-- **Monitors wired to a second GPU** (`other-gpus = true`, off by default): untried on a real
-  two-GPU machine; then direct scanout on those monitors.
-- **NVIDIA** beyond one GTX 1060, and hybrid laptops.
-- **Touchscreens** (`wl_touch`): touches only count as activity today.
+- **Monitors on a second GPU** (`other-gpus = true`, disabled by default): Untested on a real
+  dual-GPU machine (a cloud NVIDIA T4 rendering for a virtual `vkms` display works, with frames
+  copied through memory). Once basic multi-GPU is verified, with a tester: client buffers scanned
+  out directly on secondary-GPU outputs (a scanout tranche in their dmabuf feedback), no cursor
+  plane on USB DisplayLink monitors (`evdi`), and, as a later step, rendering on the GPU that drives
+  the monitor instead of copying frames from the primary one ([MULTI_GPU.md](MULTI_GPU.md)).
+- **A primary GPU that comes late or goes away:** a machine whose only display device at startup
+  is `simpledrm` (the GPU's driver loads later), or whose rendering GPU is removed. Pila would wait
+  for a GPU that can render without blocking, or exit cleanly so the session restarts.
+- **NVIDIA** beyond the tested GTX 1060 and a cloud Tesla T4 (Turing: NVIDIA's driver and
+  nouveau with NVK), on real monitors, as well as hybrid-graphics laptops.
+- **Built but never run on hardware that takes these paths** (the development machine's doesn't):
+  waiting for the render where KMS can't take its fence (NVIDIA drivers before 560.35.03,
+  legacy KMS; asked for on [issue #1](https://github.com/igalmarino/pila/issues/1); legacy KMS
+  runs weekly on `vkms` in CI, with a software renderer), the reset
+  of a monitor another session left in HDR, a panel mounted sideways or upside down turned
+  upright, and the `[input.trackpoint]` settings.
+- **Touchscreens** (`wl_touch`): Currently, touch events only count as idle-resetting activity.
 - **Drawing tablets** (`tablet-v2`).
-- **VR headsets** (`wp-drm-lease-v1`): only if someone asks.
+- **VR headsets** (`wp-drm-lease-v1`): Only if there is user demand.
+
+## Bare metal, with a symptom or a TTY session
+
+The bare-metal backend (`src/udev/`) can only be tested on real hardware from a TTY, so changes
+there wait for a reported problem or a session set aside for testing them. Two are being watched:
+
+- **Two refreshes missed once in a `scripts/check` run, not repeated in the next:** before 0.11.2,
+  a frame held to render late was drawn 0.6 ms before its vblank while the session's first
+  screenshot took 5.6 ms of CPU, and a workspace switch asked for 4.06 ms before a vblank missed it
+  by its render and commit. If either comes back, those scenarios get a look with
+  `RUST_LOG=pila::frames=trace`.
+- **One refresh missed as Noctalia's blurred panel closed (after 0.11.2, one in 4,394 frames):**
+  the frame was asked for 4.57 ms before the vblank, just past the 4 ms that counts as in time,
+  and drawn at once, but showed one refresh late: with up to 1.5 ms of CPU and 2.1 ms of GPU per
+  frame then, it could be ready only a few tenths of a millisecond before the vblank began. If it
+  comes back, the `noctalia` scenario gets a look with `RUST_LOG=pila::frames=trace`.
+
+## Under consideration
+
+Behaviors and features that could reasonably go either way. Each remains as it is unless users ask
+for a change.
+
+- **Virtual keyboards on the lock screen:** Programs using `virtual-keyboard-unstable-v1`
+  (`wtype`, on-screen keyboards, remote input) can type into the lock screen. Sandboxed apps
+  cannot see this protocol, and blocking it would prevent on-screen keyboards from entering the
+  password.
+- **Screen sharing while locked:** An approved monitor share keeps streaming while the session is
+  locked, showing the lock screen and pointer. Pausing it instead would be a small change if users
+  prefer the other side to see nothing.
+- **Turning off the last monitor:** `wlr-randr` (or any output-management client) can disable
+  every monitor, leaving a black screen until a monitor is re-enabled by another command or from a
+  TTY. Refusing to disable the last monitor would prevent mistakes, but would break scripts that do
+  so intentionally.
+- **Screen magnifier** (accessibility): zooming an output around the pointer, with hit testing
+  mapped through the zoom.
+- **Push-to-talk keys for X11 apps:** forwarding chosen keys to X11 apps without focus (Discord or
+  Mumble under Xwayland). It would be off by default and limited to apps the user names, since it
+  lets an app see keys typed elsewhere.
+- **An option to quit when the `-c` command exits**, with the command's exit code, for kiosk
+  setups and scripts. Without it, `pila -c` would keep running after its command ends, as today.
 
 ## Waiting for other projects
 
-- **xdg-session-management** in a release of the `wayland-protocols` crate: Pila then drops the
-  bindings it generates itself (`src/session_protocol.rs`).
-- **Standard replacements for the wlroots protocols** Pila accepts (layer shell, screencopy,
-  foreign toplevel management, gamma, output management and power, virtual keyboard, input
-  method): each is swapped for its `ext-` version once one lands in wayland-protocols and
-  Smithay.
-- **Smithay with the changes Pila's fork carries** (a text cursor with no width, asynchronous
-  page flips, the X display reserved apart from Xwayland): Pila goes back to Smithay's own
-  repository.
-- **Direct scanout of EGL apps on AMD GPUs**: a fullscreen app drawn with OpenGL (kitty,
-  weston-simple-egl) keeps the render-only compressed (DCC) buffer layout Mesa 26.3's radeonsi
-  picks, which the display can't read, after Pila tells it the layouts the screen takes (a
-  scanout tranche of dmabuf feedback), so Pila draws its frames instead of showing them as they
-  are. Seen on a Renoir laptop with Mesa 26.3.1; Pila's part is logged (`direct scanout
-  refused`, `dmabuf feedback` on `pila::frames`).
-- **A maintained font parser in cosmic-text**: `cargo audit` reports `ttf-parser`, which
-  cosmic-text uses, unmaintained (RUSTSEC-2026-0192; no vulnerability). Moving up with
-  cosmic-text's next release.
+- **`xdg-session-management` in `wayland-protocols`:** Once a crate release includes the generated
+  module, Pila will drop its local scanner bindings (`src/session_protocol.rs`).
+- **Standard replacements for wlroots protocols:** Each accepted wlroots protocol (layer shell,
+  screencopy, foreign toplevel management, gamma control, output management and power, virtual
+  keyboard, and input method) will be replaced by its `ext-` successor once available in
+  `wayland-protocols` and Smithay.
+- **Upstreaming Smithay fork patches:** Once Smithay merges the fixes Pila currently carries
+  (async page flips, reserving X displays separately from Xwayland, striped shared-memory uploads
+  with preallocated pixel unpack buffers, and `xdg-foreign` surface lookup), Pila will switch back
+  to upstream Smithay.
+- **Direct scanout of OpenGL apps on AMD GPUs:** On AMD Renoir with Mesa 26.3.1 (`radeonsi`),
+  fullscreen OpenGL apps (such as `kitty` or `weston-simple-egl`) keep a render-only compressed
+  (DCC) buffer layout that the display engine cannot scan out, even after Pila advertises
+  scanout-compatible formats via dmabuf feedback, forcing composited fallback. Pila logs these
+  rejections under `pila::frames` (`direct scanout refused`, `dmabuf feedback`).
+- **Post-close frame stall after torn fullscreen games on AMD APUs:** When a fullscreen game with
+  vsync off (`vkcube`) exits on bare-metal `amdgpu`, Pila's next frame stalls for ~2.4 ms on the
+  GPU copy engine (`sdma0`) while the kernel migrates or clears the game's memory and page tables
+  wait (measured across 8 traces; the frame itself takes ~1 ms). At peak GPU clocks the stall
+  halves, and with vsync enabled it doesn't happen. Roughly once in ten closes, it lands right
+  before vblank and drops a refresh. This happens inside the driver, outside Pila's control.
+- **Maintained font parser in `cosmic-text`:** `cargo audit` flags `ttf-parser` (pulled in by
+  `cosmic-text`) as unmaintained (`RUSTSEC-2026-0192`, no security vulnerability). Pila will pick
+  up the replacement in a future `cosmic-text` release.
 
 ## Not planned
 
-- A bar, launcher, on-screen display or screenshot tool of Pila's own: standard tools (waybar,
-  fuzzel, swayosd, grim and slurp, ...) do those jobs, and Pila is the compositor alone. Pila
-  draws what a compositor must or does best itself: title bars, the window switcher and the overview. Idle
-  (swayidle) and the wallpaper (swaybg) are standard tools' too.
-- Vendor protocols (KDE, GNOME, Hyprland, …), even when Smithay implements them; wlroots ones only
-  as the protocol policy in
-  [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md) allows.
-  Features with no protocol go through Pila's configuration and `pila msg`. Nor GNOME's private
-  D-Bus interfaces (Mutter's ScreenCast and DisplayConfig, GNOME Shell's Screenshot), which
-  xdg-desktop-portal-gnome needs to capture the screen.
-- A build without X11 support: `[xwayland] enabled = false` and Xwayland left uninstalled give a
-  session with no X at all, and the X11 code Pila compiles in is pure Rust, with no X libraries.
-- Breaking configuration or `pila msg`: keys, actions and fields are only added to
-  ("Compatibility" in CONTRIBUTING.md).
+- **Built-in desktop shell components:** Pila will not ship its own bar, launcher, on-screen
+  display, wallpaper daemon, idle daemon, or screenshot tool. Standard tools (`waybar`, `fuzzel`,
+  `swayosd`, `swaybg`, `swayidle`, `grim`, `slurp`) handle those well. Pila only draws what belongs
+  in the compositor, such as title bars, the window switcher, and the overview.
+- **Vendor protocols:** KDE, GNOME, and Hyprland protocols won't be added even if Smithay supports
+  them (wlroots protocols are accepted only under the policy in
+  [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md)). Features
+  without a standard protocol go through Pila's config and `pila msg`. GNOME's private D-Bus
+  interfaces (Mutter's `ScreenCast` and `DisplayConfig`, GNOME Shell's `Screenshot`) are also out
+  of scope.
+- **Builds without X11 support:** Setting `[xwayland] enabled = false` and leaving Xwayland
+  uninstalled already gives a completely X11-free session, and Pila's X11 code is pure Rust with no
+  X library dependencies.
+- **Breaking config or IPC changes without notice:** Config keys, actions, and `pila msg` requests
+  and fields can be renamed or removed when a better design calls for it (0.10.0 removed two
+  capture-permission requests), but never silently: each such change gets a `(breaking)` entry in
+  `CHANGELOG.md` with how to adapt, and IPC changes bump `protocol` (see *Compatibility* in
+  [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md) and *Stability
+  guarantees* in [IPC.md](IPC.md)).

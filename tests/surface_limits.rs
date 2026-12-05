@@ -84,6 +84,36 @@ fn nested_subsurfaces_cant_add_up_past_the_limit() {
     refused(&mut pila, &client, "a subsurface at");
 }
 
+/// A subsurface's position applies on its parent's commit: one moved back
+/// near its parent but not yet applied doesn't make room for a child placed
+/// far from where it still is.
+#[test]
+fn a_subsurface_moved_back_but_not_applied_makes_no_room_for_its_child() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").color(RED).create();
+    pila.wait_focus("a");
+    // The window commits when the test says, never on a frame callback:
+    // that commit would apply sub1's move back.
+    client.set_auto_draw(window, false);
+    let root = client.surface(window);
+    let (sub1, sub1_object) = client.subsurface(&root, "sub1", (30_000, 0), (1, 1), RED);
+    // The window's commit applies sub1's place.
+    root.commit();
+    client.roundtrip();
+    pila.settle();
+    let sub1 = client.surface_data(sub1, |s| s.surface.clone());
+    // Moved back, applied only on the window's next commit, which never
+    // comes.
+    sub1_object.set_position(0, 0);
+    client.expect_error();
+    // sub2's own commit is refused: once sub1's commit applies its place,
+    // it would be 60000 from the window. Nothing written after it (a write
+    // to the closed connection would lose the error, tests/CLAUDE.md).
+    client.subsurface(&sub1, "sub2", (30_000, 0), (1, 1), RED);
+    refused(&mut pila, &client, "a subsurface as far as");
+}
+
 #[test]
 fn a_buffer_past_the_limit_is_an_error() {
     let mut pila = TestPila::start();
@@ -330,4 +360,108 @@ fn damage_of_a_negative_size_harms_nothing() {
     surface.commit();
     client.roundtrip();
     assert!(pila.alive());
+}
+
+/// Out of file descriptors (a client holding thousands of shm pools), the
+/// clients that connect meanwhile are turned away; Pila goes on, without
+/// spinning on the connection it can't take, and takes new clients again once
+/// descriptors are free.
+#[test]
+fn running_out_of_file_descriptors_turns_clients_away_and_goes_on() {
+    let mut pila = TestPila::start();
+    let socket = pila.dir.join(&pila.display);
+    pila.limit_open_files(8);
+    let streams: Vec<_> = (0..40)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    pila.wait_log("out of file descriptors: a Wayland client was turned away");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(pila.alive(), "{}", pila.log_tail());
+    let warnings = pila.log().matches("out of file descriptors").count();
+    assert!(warnings < 10, "{warnings} warnings: {}", pila.log_tail());
+    drop(streams);
+    pila.settle();
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_window("a");
+}
+
+/// A chain of subsurfaces each the child of the last, deeper than any app
+/// nests them, is a protocol error: applying a commit down such a chain
+/// takes time that grows with its depth's cube (a thousand levels froze the
+/// desktop for seconds).
+#[test]
+fn a_deep_chain_of_subsurfaces_is_an_error() {
+    many_subsurfaces(true, 33, "deeper than 32 levels");
+}
+
+/// So is a tree of more subsurfaces than any app uses: each commit of it
+/// takes time that grows with its count's square.
+#[test]
+fn a_tree_of_too_many_subsurfaces_is_an_error() {
+    many_subsurfaces(false, 257, "more than 256 subsurfaces");
+}
+
+/// Up to the limits all is fine: 32 levels deep, 256 in a tree.
+#[test]
+fn subsurfaces_up_to_the_limits_are_fine() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").color(RED).create();
+    pila.wait_focus("a");
+    let (compositor, sub) = subcompositor(&client);
+    let mut parent = client.surface(window);
+    for i in 0..256 {
+        let surface = compositor.create_surface(&client.qh, ());
+        let parent_now = if i < 32 {
+            parent.clone()
+        } else {
+            client.surface(window)
+        };
+        sub.get_subsurface(&surface, &parent_now, &client.qh, "wl_subsurface".into());
+        if i < 32 {
+            parent = surface;
+        }
+    }
+    client.surface(window).commit();
+    client.roundtrip();
+    assert!(pila.alive());
+    pila.wait_window("a");
+}
+
+fn subcompositor(
+    client: &Client,
+) -> (
+    wayland_client::protocol::wl_compositor::WlCompositor,
+    wayland_client::protocol::wl_subcompositor::WlSubcompositor,
+) {
+    let compositor = client.lock().compositor.clone().unwrap();
+    (compositor, client.bind("wl_subcompositor", 1))
+}
+
+/// `count` subsurfaces on a window, each the child of the last (`chain`) or
+/// all of the window: the last is past a limit, which the error names.
+fn many_subsurfaces(chain: bool, count: usize, what: &str) {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let window = client.window("a").color(RED).create();
+    pila.wait_focus("a");
+    let (compositor, sub) = subcompositor(&client);
+    client.expect_error();
+    let mut parent = client.surface(window);
+    for _ in 0..count {
+        let surface = compositor.create_surface(&client.qh, ());
+        sub.get_subsurface(&surface, &parent, &client.qh, "wl_subsurface".into());
+        if chain {
+            parent = surface;
+        }
+    }
+    client.flush();
+    let err = client.wait_error();
+    assert!(err.contains("on object wl_surface"), "{err}");
+    pila.wait_log(what);
+    assert!(pila.alive());
+    let other = pila.client();
+    other.window("b").create();
+    pila.wait_window("b");
 }

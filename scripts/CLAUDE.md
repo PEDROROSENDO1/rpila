@@ -1,131 +1,169 @@
 # scripts/check
 
-`scripts/check` drives a real Pila with real programs (a terminal, xterm, fuzzel, grim,
-waybar if installed: windows opening and closing, minimize, maximize, workspace switches, the
-overview opening and closing, a
-launcher, a capture, a capture stream, a blurred window, a fullscreen one, and a fullscreen foot
-when the terminal was kitty: shm buffers, copied to the GPU at each commit), over a wallpaper
-(swaybg on a 4K gradient it writes with python3, if both are installed), and judges the log: the scenarios finished without a panic, animations
-ran (`starts` on `pila::animation`), swaybg's layer surface came, waybar's surfaces follow their layer rule, grim got a
-picture, the stream got frames, monitors were identified from their EDID (bare metal), and the
-frame statistics (no missed refresh, frames shown late included, CPU per frame on average within 4 ms, for the outputs'
-frames and, on average over all of them, the captures'; each copy of a client's shm buffer at
-its commit, `uploads`, within 8 ms (half a 60 Hz period, render late's margin), since it holds
-the event loop; bare metal, if a night light set gamma,
-its changes within that budget too: commits that don't wait). It prints PASS/FAIL per check
-and exits 1 on a failure (`scripts/check --judge <log>` judges a log again; `PILA_BIN` runs
-another binary; installed as `pila-check` by `scripts/install` and the packages, it runs the
-`pila` next to it on bare metal without `scripts/tty`, its helpers come from
-`share/pila/check` and its logs go to `~/.local/state/pila`, all decided by whether it sits in
-a `scripts` directory; `PILA_CHECK_RUST_LOG` adds `RUST_LOG` directives to the run's own, such as
-`smithay::backend::drm::compositor=trace` for why direct scanout starts and stops); INFO lines report without judging (how long gamma set the blocking
-way took: after a modeset, or a driver without `GAMMA_LUT`; the first frames after outputs were
-set up, which the budget leaves out; whether monitors on another GPU had their frames copied
-through memory; the redraws per output that found nothing new, `idle` in
-the frame statistics, at most one per refresh on bare metal; the GPU's time per frame per
-output, `gpu_avg_ms` and `gpu_max_ms` (where the renderer gives native fences); on bare metal
-the frames' latency per output, how many were held to render late, how far before their vblank
-and how long before it they were ready (`PILA_CHECK_RENDER_LATE=false`
-runs without it, to compare); the event loop's own work after each iteration, `loop`,
-how often it did all of its housekeeping and the CPU it took; on bare metal, how many frames
-were an app's buffer as it is, `direct`: direct scanout, which the fullscreen terminal may
-bring; and how many were torn, `torn`, by `vkcube` with vsync off, fullscreen, where it's installed). `--vrr` (bare metal) asks every
-monitor for adaptive sync and checks it comes on where a monitor can do it, that Pila then
-reports a variable refresh (`refresh reported to clients` on `pila::frames`), and that it's
-still on after `wlopm` powers the monitors off and on; whether the monitor's refresh follows
-the content is still for the eyes.
+`scripts/check` drives a real Pila instance with real programs—a terminal, `xterm`, `fuzzel`,
+`grim`, and `waybar` (when installed)—over a 4K gradient wallpaper (`swaybg` + `python3`, when both are installed), then
+judges the resulting log.
 
-It doesn't test behavior: that's the integration tests' job (`scripts/toplevel-action`,
-`scripts/workspace-action` and `scripts/capture-stream` are its small taskbar, pager and screen
-share clients, standard-library Python).
+## Scenarios and checks
 
-A feature adds a scenario there (a `mark "name begin/end"` section in the workload, checks
-with `section`, `has`, `lacks` on a debug log target) only if it's bare-metal only or puts load
-on rendering; what only eyes can judge (how it looks) is still asked of the user.
+The workload exercises opening and closing windows, minimizing and maximizing, workspace switches,
+opening and closing the overview, a launcher, a single screenshot, a live capture stream, a blurred
+window, a fullscreen window, and—when the main terminal is `kitty`—a fullscreen `foot` window (which
+uses shared-memory buffers uploaded to the GPU on each commit).
+
+`scripts/check` prints `PASS` or `FAIL` for each check and exits `1` on any failure:
+- All scenarios finished without a panic.
+- Animations ran (`starts` on `pila::animation`).
+- `swaybg`'s layer surface mapped, and `waybar`'s surfaces followed their layer rule.
+- When `noctalia` is installed (the `noctalia` scenario: sealed off from a Noctalia of the session
+  with its own `HOME` and runtime directory, its bar up, a notification, the control center and
+  launcher opened and closed), its surfaces followed the preset's `noctalia-*` layer rule.
+- `grim` captured an image, and the capture stream received frames.
+- Bare metal: monitors were identified from EDID.
+- Frame statistics met the performance budget:
+  - No missed refreshes (including late-shown frames).
+  - Average CPU time per frame within 4 ms for outputs and (averaged overall) for captures.
+  - Each client shm commit upload (`uploads`) and each event-loop capture read-back copy (`copies`)
+    within 8 ms (half a 60 Hz refresh period, matching `render-late`'s margin, because both run on
+    the event loop).
+  - Bare metal: if a night-light client set gamma, non-blocking gamma commits stayed within budget.
+
+Additional `INFO` lines report unjudged metrics:
+- Blocking gamma commits (after a modeset, or on drivers without `GAMMA_LUT`).
+- First frames after an output setup (excluded from the frame budget).
+- Whether secondary-GPU outputs fell back to CPU copies.
+- Idle redraw counts per output (`idle`, at most one per refresh on bare metal).
+- GPU frame times per output (`gpu_avg_ms`, `gpu_max_ms`, when native fences are available).
+- Bare metal: the KMS commit's share of each frame's CPU time per output (`queue_avg_ms`,
+  `queue_max_ms`).
+- Bare metal: per-output latency (leaving out intervals that tore, whose frames show at once),
+  late-rendered frame counts, margins, and spare time before vblank.
+- Event-loop post-frame housekeeping (`loop`): full-housekeeping frequency and CPU time.
+- Bare metal: direct scanout frame counts (`direct`) and torn frame counts (`torn`, via fullscreen
+  `vkcube` with vsync off when installed).
+
+## Options and installation
+
+- `scripts/check --judge <log>`: re-judge an existing log without running Pila.
+- `scripts/check --vrr` (bare metal): requests adaptive sync on every monitor and verifies that VRR
+  activates where supported, that Pila reports variable refresh (`refresh reported to clients` on
+  `pila::frames`), and that VRR persists after `wlopm` powers monitors off and back on. (Visual
+  confirmation of variable refresh remains manual.)
+- `PILA_BIN`: run a specific `pila` binary.
+- `PILA_CHECK_RENDER_LATE=false`: disable late rendering to compare latency.
+- `PILA_CHECK_RUST_LOG`: append extra `RUST_LOG` directives (for example,
+  `smithay::backend::drm::compositor=trace` to inspect direct scanout decisions).
+- Installed as `pila-check` (via `scripts/install` and distro packages): detects whether it lives
+  outside a `scripts/` directory, runs the `pila` binary next to it directly on bare metal (without
+  `scripts/tty`), loads its helpers from `share/pila/check`, and writes logs to
+  `~/.local/state/pila`.
+
+`scripts/check` does not replace behavioral integration tests (`scripts/toplevel-action`,
+`scripts/workspace-action`, and `scripts/capture-stream` are tiny stdlib Python helpers for
+taskbar, pager, and capture actions). Add a new scenario (a `mark "name begin/end"` block checked
+with `section`, `has`, and `lacks`) only for bare-metal-only behavior or features that add
+rendering load; visual checks stay with the user.
 
 # scripts/apps
 
-`scripts/apps [gtk4|foot|kitty|weston-terminal|xterm ...]` runs real apps, one at a time, each
-on a sealed headless Pila (a temporary HOME and runtime directory and a private D-Bus session bus,
-so it never touches the session it's run from; one 1920x1080 output, with
-`PILA_HEADLESS_CHECK_INVARIANTS`), and drives their windows with real input through the control
-socket: a drag by the title bar (Pila's, or the app's own) and Mod+drag move them exactly as
-far as the pointer, a click on the title bar moves nothing, and maximized or snapped, a drag
-by the title bar brings them back to their size under the pointer; after each step no grab is
-left, the keyboard is on the window and no popup is open. It judges Pila's log (no
-panic, no client disconnected for a protocol error) and prints PASS/FAIL. Results are in `pila-apps/<app>/`. It's for what
-the synthetic test client can't show, since real apps do things it doesn't (GTK 4 asks to leave
-fullscreen as a drag on its own title bar starts; a bug like that is then reproduced in a test,
-with the GTK-like client of `tests/common/client.rs` where it helps). Run it after changing
-grabs, decorations, fill states or input, and before a release; a behavior that only real apps
-show gets a step. Standard-library Python, like the other helpers.
+`scripts/apps [gtk4|foot|kitty|weston-terminal|xterm|switcher|overview|fcitx5-foot|fcitx5-gtk4|noctalia ...]`
+runs real applications one at a time inside a sealed headless Pila (temporary `HOME`, runtime
+directory, and private D-Bus session bus, on one 1920x1080 output with
+`PILA_HEADLESS_CHECK_INVARIANTS`) and drives them with real input over the control socket. Results
+are saved in `pila-apps/<app>/`, and logs are checked for panics and protocol-error disconnects.
 
-`switcher` drives the window switcher Pila draws (`run_switcher`) with three foot windows
-(`--app-id switch-a` ...), reading it from the state (`switcher_view`): a quick Super+Tab, there
-and back, shows nothing; Super held with a tap of Tab shows it, centered on the output, a tile per
-window in a row, the window switched to keeping the keyboard (`switcher.png`: real apps' live
-previews, shrunk whole); another Tab steps on with it shown; letting go of Super takes it
-away, on the window switched to; and with Alt+Tab held (Alt isn't Mod there), a click on the last
-tile switches to the least recent window and takes it away, with no grab left. Run it after
-changing the switcher, `switcher.rs` or `switcher_view.rs`.
+It catches behaviors that the synthetic test client doesn't exhibit (for instance, GTK 4 requesting
+to leave fullscreen when a header-bar drag starts; once found, reproduce such bugs in an integration
+test using the GTK-like helpers in `tests/common/client.rs`). Run it after changing grabs,
+decorations, fill states, or input; CI also runs it on every push (`ci.yml`'s *Real apps* job,
+uploading `pila-apps/` on failure). A behavior that only real apps show gets a step. Written in
+stdlib Python.
 
-`overview` drives the overview Pila draws (`run_overview`) with two foot windows and GTK 4's
-widget factory (if installed), animations on, reading it from the state (`overview`): Super+w
-opens it, every window in a place of its own inside the output, none over another, under the
-strip, a thumbnail per workspace (`overview.png`: real apps in their places); a click on one picks
-it, closed with that window focused and holding the keyboard, no grab left; opened again, a window
-dragged onto workspace 2's thumbnail goes there with the overview still open and no grab left, and
-Escape closes it; the pointer pushed into the top-left corner opens it and, back again, closes it.
-Run it after changing `overview.rs` or the input paths it takes.
-
-`fcitx5-foot` and `fcitx5-gtk4` type through a real input method instead (`run_ime`; skipped
-where fcitx5 or Rime's `luna_pinyin` isn't installed): fcitx5 starts in the sealed HOME with Rime
-as its input method, on from the start, and that one schema (deploying all of Rime's takes
-minutes; it's ready when Rime's `user.yaml` has a `last_build_time`), and blur on (in its settings
-and in a copy of its default theme, `blurred`); the app is foot writing
-what's typed to a file, or GTK Demo's text field, read back through the clipboard. The checks:
-fcitx5 becomes Pila's input method and takes the keyboard in the app, `nihao` shows the
-candidate window next to the text cursor and on the screen (GTK's text cursor has no width: the
-check that Pila's Smithay keeps such a rectangle) with a blurred backdrop, as fcitx5 asks through
-ext-background-effect (the theme is opaque: `blur.entries` in Pila's state tells), a space puts 你好 into the app, Super+m still
-maximizes, and in GTK a context menu opens and Escape closes it with no grab left. The container
-has CJK fonts (wqy-microhei, noto-fonts-cjk): `candidates.png` shows the candidates readable. Run them after changing
-`input_method.rs`, the keyboard path, grabs, popups' drawing or blur, or the Smithay rev.
+- **Window drag/click checks (`gtk4`, `foot`, `kitty`, `weston-terminal`, `xterm`):** verifies
+  title-bar drags (Pila's or the app's own) and `Mod` + drags move windows by the exact pointer
+  delta, clicks on the title bar don't move the window, and dragging a maximized or snapped window
+  restores its size under the pointer—leaving no active grab, keyboard focus on the window, and no
+  open popups.
+- **`switcher` (`run_switcher`):** launches three `foot` windows (`--app-id switch-a` …) and checks
+  `switcher_view` state: quick `Super+Tab` doesn't show the overlay; holding `Super` + `Tab` shows
+  centered live-preview tiles (`switcher.png`) while keeping keyboard focus on the target; tapping
+  `Tab` advances; releasing `Super` closes it on the selected window; and holding `Alt+Tab` and
+  clicking the last tile switches to the least recent window and leaves no grab. Run after changing
+  `switcher.rs` or `switcher_view.rs`.
+- **`overview` (`run_overview`):** launches two `foot` windows and GTK 4's widget factory (when
+  installed) with animations enabled and checks `overview` state: `Super+w` spreads windows without
+  overlap below the workspace thumbnail strip (`overview.png`); clicking a window focuses it cleanly;
+  reopening and dragging a window onto workspace 2's thumbnail moves it there while keeping the
+  overview open; `Escape` closes it; and pushing the pointer into the top-left hot corner toggles
+  it. Run after changing `overview.rs` or its input paths.
+- **`fcitx5-foot` and `fcitx5-gtk4` (`run_ime`):** skipped if `fcitx5` or Rime's `luna_pinyin` is
+  missing. Starts `fcitx5` in the sealed `HOME` with only `luna_pinyin` (deploying all Rime schemas
+  takes minutes; readiness is detected via `last_build_time` in `user.yaml`) and blur enabled
+  (`blurred` theme copy). Drives `foot` (writing typed text to a file) or GTK Demo's text field
+  (read via clipboard), verifying: `fcitx5` attaches and takes keyboard focus; typing `nihao` shows
+  the candidate popup beside the text cursor on screen (including GTK's zero-width cursor rectangle,
+  which Smithay preserves since 54cf9c10) with a blurred backdrop (`blur.entries`); `Space` commits
+  `你好`; `Super+m` still maximizes; and in GTK a context menu opens and closes on `Escape` without
+  leaving a grab. Container CJK fonts (`wqy-microhei`, `noto-fonts-cjk`) keep `candidates.png`
+  readable. Run after changing `input_method.rs`, keyboard input, grabs, popup rendering/blur, or
+  the Smithay rev.
+- **`noctalia` (`run_noctalia`):** skipped if `noctalia` is missing. Runs Noctalia on two outputs
+  with `resources/noctalia.toml` plus `[permissions] enforce = true` (and an allow rule for `grim`,
+  which takes the screenshots), with its template for Pila's colors enabled in its config
+  (`resources/noctalia-template.toml`, written next to the config for the preset's `include`), and
+  checks, mostly through the preset's bindings: `pila msg colors` leaves the example's colors for
+  its palette's and follows its `theme-mode-toggle` (the workload finds `pila` as
+  `PILA_APPS_BIN`); its bar and wallpaper on every output; `Super+d` gives its launcher the keyboard and `Escape` takes it back;
+  `Super+s` opens its control center; `Super+comma` opens its settings window with Pila's title
+  bar, whose maximize button maximizes it; `notify-send` shows its notification; its
+  `clipboard-copy` reads back with `wl-paste`; its `workspace-switch` moves Pila's workspace;
+  `Super+Ctrl+s` saves a PNG and `Super+l` locks (last: PAM can't unlock), neither with a capture
+  prompt; Noctalia killed while locked leaves the session locked, and `Super+l` starts it again,
+  its lock screen taking the lock over; and the judge finds Pila's layer animation off by rule for every `noctalia-*` surface.
+  Run after changing the preset, layer rules, decorations, capture permissions, `include` or the
+  config reload.
 
 # scripts/demo-video
 
-`scripts/demo-video` makes a demo video on a sealed headless Pila (as `scripts/apps`: one
-1920x1080 output at scale 1.5, default looks: `swaybg`, `waybar` and `mako` started through
-Pila (the control socket's `spawn`) as its autostart starts them, so with its configuration
-for them (`tool-configs`) and its wallpaper, `fuzzel` as the launcher, UTC):
-`scripts/demo-scenes` plays captioned scenes with real input (pointer and Pila's bindings
-through the control socket, text through `wtype`), waiting on Pila's state, never on fixed
-sleeps for something to happen; `scripts/demo-record` records the output at a constant 60 fps
-(an ext-image-copy-capture client: each frame in the tick of its presentation time, ticks with
-nothing new repeated) into a lossless `pila-demo/master.mkv`, and ffmpeg captions it into
-`pila-demo.mp4` (every scene, 1080p60), `pila-demo-short.mp4` (the scenes marked short, 720p,
-under 10 MB) and the README's `docs/demo.webp`: the short one as an animated WebP (1280 px,
-30 fps), because GitHub's README shows a video still, with controls, never playing by itself
-or looping (and a paragraph that is only a link to an attached video becomes its player, so
-the image stands alone). The WebP comes from libwebp's animation encoder through `ctypes`
-(`encode_webp`), not ffmpeg's `libwebp_anim`: libwebp 1.6 skips blocks that changed less than a
-tolerance taken from `quality` since the previous *source* frame, so slow fades left stale
-blocks on the picture; `quality` stays 100 and a target PSNR sets the compression (with sharp
-YUV, for colored text). It's committed (keep it under 5 MB, GitHub's image proxy refuses more;
-the script warns); the mp4 files aren't, they're uploaded as GitHub attachments, which stay
-private until published content (release notes) links them: check a link logged out.
-`--shots` records nothing and takes a screenshot per scene (`pila-demo/shots/`), the quick way
-to check scenes; `--encode` encodes the last recording again. It fails when a scene's wait
-times out, a saved config doesn't load or Pila panics, and lists missed refreshes from
-`pila::frames`. Redo it when the looks, the bar, the launcher or the scenes change, and watch
-it before publishing it: no personal data. A scene that needs a new kind of input or wait gets
-a helper in `demo-scenes`, not a sleep.
+`scripts/demo-video` records captioned demo videos on a sealed headless Pila (one 1920x1080 output
+at scale 1.5, default looks, UTC, spawning `swaybg`, `waybar`, and `mako` via the control socket's
+`spawn` so they receive Pila's `tool-configs` and wallpaper). The scenes show Pila's technical side:
+snapping, blur, the overview and `Mod+Tab` with live previews (`weston-simple-egl` draws all the
+time, then closes so it doesn't weigh on the WebP), `pila msg` (a translucent terminal follows
+`subscribe` from the start; a shell queries and scripts), a config saved and applied then a broken
+one refused with Pila's notification, `pila --check-config`, the globals a sandboxed client doesn't
+see (`wayland-info` through a `scripts/sandbox-socket` socket, `wayland-flatpak`), and a card of
+bare-metal frame figures (`PERF`, from a `scripts/check` TTY run: update it with new figures).
+
+- `scripts/demo-scenes` plays scripted scenes using control-socket input and `wtype`, waiting on
+  Pila's state rather than fixed sleeps. (Add helpers in `demo-scenes` when a new wait or input kind
+  is needed—never sleeps.) Length doesn't matter: scenes aren't cut to fit the WebP.
+- `scripts/demo-record` captures the output at a constant 60 fps (`ext-image-copy-capture`, placing
+  each frame at its presentation timestamp and repeating idle ticks) into lossless
+  `pila-demo/master.mkv`.
+- `ffmpeg` captions and encodes `pila-demo.mp4` (all scenes, 1080p60) and `pila-demo-short.mp4`
+  (short scenes, 720p, under 10 MB; neither MP4 is committed—upload them as GitHub release
+  attachments and check links while logged out, since unlinked attachments stay private).
+- `docs/demo.webp` (committed; kept under 5 MB so GitHub's image proxy accepts it: the encoder
+  lowers its target PSNR from 40 dB in 2 dB steps, down to 32, until it fits) is an animated
+  1280 px, 30 fps WebP of the short cut, used because GitHub READMEs don't autoplay or loop videos.
+  It is encoded directly with `libwebp`'s animation encoder via `ctypes` (`encode_webp`) rather than
+  ffmpeg's `libwebp_anim`, because `libwebp` 1.6 skips blocks that changed less than a
+  quality-derived threshold from the previous source frame, leaving stale artifacts during slow
+  fades; keeping `quality = 100` with a target PSNR and sharp YUV avoids this while keeping colored
+  text crisp.
+- `--shots` skips recording and saves one screenshot per scene (`pila-demo/shots/`) for quick
+  iteration; `--encode` re-encodes the last recording. The script fails on timeouts, failed config
+  reloads, or panics, and reports missed refreshes from `pila::frames`. Re-record when visuals,
+  default tools, or scenes change, and review the output before publishing to verify no personal
+  data appears.
 
 # scripts/install
 
-`scripts/install` builds the release binary (with the host's cargo if there is one, else
-`--container`; `--no-build`) and installs it with the files listed in its `install_files`
-(what they are: `docs/INSTALL.md`), among them `resources/session/` (the `pila-session`
-wrapper, the `wayland-sessions` entry and, where there's systemd, the user units Pila runs
-as); `scripts/uninstall` removes them. Paths come from `scripts/install-paths` (`PREFIX`,
-`BINDIR`, `DATADIR`, `SYSCONFDIR`, `DESTDIR`), sourced by both.
+`scripts/install` builds the release binary with the host's `cargo` if there is one (after
+checking system build dependencies with `check_build_deps`—keep in sync with `docs/INSTALL.md`),
+else in the container (`--container` forces it; `--no-build` reuses an existing binary), and installs everything listed in `install_files` (see
+`docs/INSTALL.md`), including `resources/session/` (`pila-session`, `wayland-sessions` entry, and,
+where there's systemd, the user units). `scripts/uninstall` removes those files. Both scripts source
+`scripts/install-paths` (`PREFIX`, `BINDIR`, `DATADIR`, `SYSCONFDIR`, `SYSTEMDUSERUNITDIR`,
+`DESTDIR`, and the `install_files` and `removed_files` lists).

@@ -4,8 +4,16 @@
 //! Focus-stealing policy: a token is only issued for user input the client
 //! received while it had the keyboard focus, or for a click on it since the
 //! keyboard focus last changed (a notification or panel, which take no
-//! keyboard; not the pointer only resting on it). Tokens are single-use and
+//! keyboard; not the pointer only resting on it), and to what Pila starts
+//! (`Pila::spawn_token`), which the user asked for. Tokens are single-use and
 //! expire after `TOKEN_TIMEOUT`.
+//!
+//! Each token keeps the workspace active when it was made (`LaunchWorkspace`):
+//! a window activated with it before it maps (GTK and Qt activate their first
+//! window with their launch's token), or an X11 window bringing it in
+//! `_NET_STARTUP_ID`, opens there, unfocused if the user has gone elsewhere
+//! meanwhile (`Pila::launch_workspace`), for up to `LAUNCH_TIMEOUT`: a slow
+//! app doesn't land where the user went.
 
 use std::time::Duration;
 
@@ -22,6 +30,18 @@ use tracing::debug;
 use crate::Pila;
 
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a token is kept for its workspace (`LaunchWorkspace`): an app
+/// starting slowly (an office suite, a game launcher) still opens where it
+/// was launched.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The workspace active when a token was made.
+struct LaunchWorkspace(usize);
+
+/// The workspace a window not mapped yet was activated for
+/// (`LaunchWorkspace`), taken when it maps.
+#[derive(Default)]
+struct OpensOnWorkspace(std::cell::Cell<Option<usize>>);
 
 impl XdgActivationHandler for Pila {
     fn activation_state(&mut self) -> &mut XdgActivationState {
@@ -34,7 +54,7 @@ impl XdgActivationHandler for Pila {
         // Unused tokens would otherwise pile up.
         self.protocols
             .xdg_activation
-            .retain_tokens(|_, d| d.timestamp.elapsed() < TOKEN_TIMEOUT);
+            .retain_tokens(|_, d| d.timestamp.elapsed() < LAUNCH_TIMEOUT);
 
         // No serial: no user input asked for it, so it can only make its
         // window urgent (`urgency.rs`; not specified, but what clients mean).
@@ -46,6 +66,8 @@ impl XdgActivationHandler for Pila {
         }
         let valid = self.token_is_valid(&data);
         debug!(valid, app_id = ?data.app_id, "activation token requested");
+        let active = self.workspaces.active;
+        data.user_data.insert_if_missing(|| LaunchWorkspace(active));
         valid
     }
 
@@ -56,13 +78,24 @@ impl XdgActivationHandler for Pila {
         surface: WlSurface,
     ) {
         self.protocols.xdg_activation.remove_token(&token);
+        let Some(window) = self.window_for_surface(&surface) else {
+            return;
+        };
+        // Not mapped yet: it opens on its launch's workspace, however long
+        // the app took (it maps focused anyway, unless that's elsewhere).
+        if self.windows.unmapped.contains(&window) {
+            if let Some(LaunchWorkspace(index)) = token_data.user_data.get::<LaunchWorkspace>() {
+                window
+                    .user_data()
+                    .get_or_insert(OpensOnWorkspace::default)
+                    .0
+                    .set(Some(*index));
+            }
+        }
         if token_data.timestamp.elapsed() >= TOKEN_TIMEOUT {
             debug!("ignoring expired activation token");
             return;
         }
-        let Some(window) = self.window_for_surface(&surface) else {
-            return;
-        };
         if token_data
             .user_data
             .get::<crate::urgency::UrgentOnlyToken>()
@@ -71,26 +104,65 @@ impl XdgActivationHandler for Pila {
             self.set_urgent(&window, true);
             return;
         }
-        // A token from before the screen locked brings nothing back.
+        self.activate_window(&window);
+    }
+}
+
+impl Pila {
+    /// Bring `window` to the front for an activation that passed the
+    /// focus-stealing policy (a token, an X11 app's `_NET_ACTIVE_WINDOW`):
+    /// to its workspace, back from minimized, focused. Nothing while locked:
+    /// a request from before the screen locked brings nothing back.
+    pub(crate) fn activate_window(&mut self, window: &smithay::desktop::Window) {
         if self.is_locked() {
             debug!("ignoring an activation while locked");
             return;
         }
         // On another workspace: go there; minimized: bring it back (as a
         // taskbar's activate does).
-        self.reveal_workspace_of(&window);
-        if self.is_minimized(&window) {
-            self.show_window(&window);
+        self.reveal_workspace_of(window);
+        if self.is_minimized(window) {
+            self.show_window(window);
         }
         // Unmapped windows are focused when they map anyway.
-        if self.space.elements().any(|w| w == &window) {
+        if self.space.elements().any(|w| w == window) {
             debug!("activating window");
-            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
         }
     }
-}
 
-impl Pila {
+    /// A token for a program Pila starts (a binding, the launcher, autostart:
+    /// `Pila::spawn`), in its XDG_ACTIVATION_TOKEN: an app already running
+    /// that it hands the launch to (a single-instance app) brings its window
+    /// to the front with it, as the user asked. Like a client's, it expires
+    /// after `TOKEN_TIMEOUT`.
+    pub(crate) fn spawn_token(&mut self) -> String {
+        let active = self.workspaces.active;
+        let state = &mut self.protocols.xdg_activation;
+        state.retain_tokens(|_, d| d.timestamp.elapsed() < LAUNCH_TIMEOUT);
+        let (token, data) = state.create_external_token(None);
+        data.user_data.insert_if_missing(|| LaunchWorkspace(active));
+        token.to_string()
+    }
+
+    /// The workspace a window that's mapping was launched on, if it brought
+    /// its launch's token: activated with it before mapping (taken: a window
+    /// mapped again later opens where the user is), or an X11 window's
+    /// `_NET_STARTUP_ID`. `None` if that workspace is gone (fewer now).
+    pub(crate) fn launch_workspace(&self, window: &smithay::desktop::Window) -> Option<usize> {
+        let index = match window.x11_surface() {
+            Some(x11) => {
+                let token = XdgActivationToken::from(x11.startup_id()?);
+                let data = self.protocols.xdg_activation.data_for_token(&token)?;
+                (data.timestamp.elapsed() < LAUNCH_TIMEOUT)
+                    .then(|| data.user_data.get::<LaunchWorkspace>().map(|l| l.0))
+                    .flatten()?
+            }
+            None => window.user_data().get::<OpensOnWorkspace>()?.0.take()?,
+        };
+        (index < self.config.workspaces).then_some(index)
+    }
+
     fn token_is_valid(&self, data: &XdgActivationTokenData) -> bool {
         let Some((serial, seat)) = &data.serial else {
             return false;

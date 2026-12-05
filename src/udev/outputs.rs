@@ -105,6 +105,24 @@ pub(super) fn fallback_order(first: usize, modes: &[ModeKey]) -> Vec<usize> {
     order
 }
 
+/// The modes to try, as indices into `modes`, after one asked for that
+/// isn't among them (the connector's modes changed since: a link retrained
+/// at a lower rate drops the modes it can't carry): a listed one of its size
+/// and refresh with its fallbacks, else the lighter ones, as
+/// `fallback_order` would order them.
+pub(super) fn fallback_for_unlisted(asked: ModeKey, modes: &[ModeKey]) -> Vec<usize> {
+    if let Some(same) = modes.iter().position(|m| *m == asked) {
+        return fallback_order(same, modes);
+    }
+    let mut keys = vec![asked];
+    keys.extend_from_slice(modes);
+    fallback_order(0, &keys)
+        .into_iter()
+        .skip(1)
+        .map(|i| i - 1)
+        .collect()
+}
+
 /// Set `surface`'s CRTC up with its mode or, if that fails, with the first
 /// of its `fallback_order` that works, which then becomes its mode (and its
 /// `Output`'s). `None` if none did.
@@ -128,7 +146,16 @@ where
             .into_iter()
             .map(|i| surface.modes[i])
             .collect(),
-        None => vec![surface.mode],
+        // Tried as it is first: the kernel may still take it.
+        None => std::iter::once(surface.mode)
+            .chain(
+                fallback_for_unlisted(ModeKey::from(&surface.mode), &keys)
+                    .into_iter()
+                    .map(|i| surface.modes[i])
+                    .filter(|mode| *mode != surface.mode),
+            )
+            .take(MAX_MODE_ATTEMPTS)
+            .collect(),
     };
     let describe = |mode: &DrmMode| {
         let wl = WlMode::from(*mode);
@@ -221,15 +248,43 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         })
         .collect();
 
-    // Enabling and disabling first: they change what the space holds.
+    // Enabling and disabling first: they change what the space holds. Never
+    // none on: with every output off in the config, the first (leftmost)
+    // stays on, and one isn't turned off while no other is on (those it
+    // turns on failed); the user is told (`Pila::no_output_left_on`).
+    let any_on = configs.iter().any(|(_, c)| c.enabled.unwrap_or(true));
+    let first = configs.first().map(|(id, _)| *id).filter(|_| !any_on);
+    let wanted_on =
+        |id: &OutputId, config: &OutputConfig| config.enabled.unwrap_or(true) || Some(*id) == first;
     for (id, config) in &configs {
-        if config.enabled.unwrap_or(true) {
+        if wanted_on(id, config) {
             applied &= enable_output(state, *id);
         }
     }
+    let mut kept = first;
     for (id, config) in &configs {
-        if !config.enabled.unwrap_or(true) {
+        if wanted_on(id, config) {
+            continue;
+        }
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return false;
+        };
+        let other_on = data
+            .outputs
+            .iter()
+            .any(|(other, s)| other != id && s.enabled());
+        if other_on || !data.outputs.get(id).is_some_and(|s| s.enabled()) {
             disable_output(state, *id);
+        } else {
+            kept = Some(*id);
+        }
+    }
+    if let Some(id) = kept {
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return false;
+        };
+        if let Some(name) = data.outputs.get(&id).map(|s| s.output.name()) {
+            state.no_output_left_on(&name);
         }
     }
 
@@ -249,6 +304,10 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     let mut right_edge = 0;
     for (id, config) in &configs {
         let id = *id;
+        #[expect(
+            clippy::expect_used,
+            reason = "the configs are made from these outputs"
+        )]
         let surface = outputs.get_mut(&id).expect("listed above");
         let name = surface.output.name();
         let config = Some(config);
@@ -301,7 +360,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
                             .output
                             .change_current_state(Some(wl_mode), None, None, None);
                         info!(name, mode = ?wl_mode.size, refresh_mhz = wl_mode.refresh, "output mode changed");
-                        surface.first_frame = true;
+                        surface.crtc_state.first_frame = true;
                         remodeled.push(id);
                     }
                     Err(err) => {
@@ -314,7 +373,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         let scale = config.and_then(|c| c.scale).unwrap_or(1.0);
         let transform = config
             .and_then(|c| c.transform)
-            .unwrap_or(Transform::Normal);
+            .unwrap_or(surface.panel_transform);
         surface.output.change_current_state(
             None,
             Some(transform),
@@ -329,7 +388,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
             .output
             .change_current_state(None, None, None, Some(loc));
         // Rotated a quarter turn, width and height swap.
-        let width = logical_width(&surface.output, transform, scale);
+        let width = crate::scale::logical_width(&surface.output, transform, scale);
         if let Some(on) = config.and_then(|c| c.adaptive_sync) {
             vrr.push((id, on));
         }
@@ -337,7 +396,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
             continue;
         }
         right_edge = right_edge.max(loc.x + width);
-        surface.redraw_needed = true;
+        surface.needs_redraw();
         placed.push((surface.output.clone(), loc));
     }
     for id in remodeled {
@@ -355,7 +414,13 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
 /// Set up newly connected monitors and drop disconnected ones, on the GPU
 /// `only` or on every GPU; then, with all of them seen, retrain bad links
 /// and keep a screen on.
+///
+/// It runs on the event loop at every udev change event of a GPU, and the
+/// kernel probes every connector for it (an EDID read over DDC for each
+/// monitor), which some drivers send in bursts: its time is logged
+/// (`pila::frames`, `connector scan`), the probe's apart.
 pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
+    let started = std::time::Instant::now();
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
@@ -365,27 +430,52 @@ pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
         .copied()
         .filter(|node| only.is_none_or(|only| only == *node))
         .collect();
+    let mut probe = Duration::ZERO;
+    let mut connectors = 0;
     for node in nodes {
-        scan_device(state, node);
+        let (took, count) = scan_device(state, node);
+        probe += took;
+        connectors += count;
     }
     retrain_bad_links(state);
+    // With the lid closed, a monitor that came or went turns the built-in
+    // screen off or back on (`Pila::lid_rule`).
+    if state.outputs.lid_closed {
+        state.apply_outputs();
+    }
     // Once every new output is set up (or failed to be).
     keep_a_screen_on(state);
+    // And the room for uploads, once for the outputs that came and went.
+    state.reserve_uploads();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    debug!(
+        target: "pila::frames",
+        gpu = only.map(|node| node.to_string()),
+        connectors,
+        probe_ms = ms(probe),
+        total_ms = ms(started.elapsed()),
+        "connector scan"
+    );
 }
 
-/// Connectors connected and disconnected on one GPU.
-fn scan_device(state: &mut Pila, node: DrmNode) {
+/// Connectors connected and disconnected on one GPU. The time the kernel
+/// took to probe its connectors, and how many it has.
+fn scan_device(state: &mut Pila, node: DrmNode) -> (Duration, usize) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
-        return;
+        return Default::default();
     };
     let Some(GpuDevice { drm, scanner, .. }) = data.devices.get_mut(&node) else {
-        return;
+        return Default::default();
     };
-    let events = match scanner.scan_connectors(drm.device()) {
+    let started = std::time::Instant::now();
+    let scanned = scanner.scan_connectors(drm.device());
+    let probe = started.elapsed();
+    let connectors = scanner.connectors().len();
+    let events = match scanned {
         Ok(result) => result.into_iter().collect::<Vec<_>>(),
         Err(err) => {
             warn!(?err, "failed to scan connectors");
-            return;
+            return (probe, connectors);
         }
     };
     for event in events {
@@ -398,6 +488,135 @@ fn scan_device(state: &mut Pila, node: DrmNode) {
                 crtc: Some(crtc), ..
             } => connector_disconnected(state, OutputId { node, crtc }),
             _ => {}
+        }
+    }
+    rescan_connected(state, node);
+    (probe, connectors)
+}
+
+/// What a connector scan found on a connector that stayed connected, which
+/// the scanner says nothing about (`rescanned`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Rescan {
+    /// Nothing that matters changed.
+    Same,
+    /// Its modes changed, the current one still among them: the list is
+    /// taken (display tools see it).
+    Modes,
+    /// Another monitor (a KVM switch, a dock), or the current mode is gone:
+    /// the output is set up again, as if unplugged and plugged.
+    SetUpAgain,
+}
+
+/// What changed on a connector that stayed connected, from what Pila keeps
+/// of it (`stored_monitor`, from its EDID; `stored_modes`, `current`) and
+/// what the scan read (`scanned_monitor`, `scanned_modes`). No modes, or an
+/// EDID that couldn't be read, is taken as a moment of the switch, not as
+/// a change: the output isn't torn down for it.
+pub(super) fn rescanned<M: PartialEq>(
+    stored_monitor: Option<&Monitor>,
+    stored_modes: &[M],
+    current: &M,
+    scanned_monitor: Option<&Monitor>,
+    scanned_modes: &[M],
+) -> Rescan {
+    if scanned_modes.is_empty() {
+        return Rescan::Same;
+    }
+    if scanned_monitor.is_some() && scanned_monitor != stored_monitor {
+        return Rescan::SetUpAgain;
+    }
+    if scanned_modes == stored_modes {
+        Rescan::Same
+    } else if scanned_modes.contains(current) {
+        Rescan::Modes
+    } else {
+        Rescan::SetUpAgain
+    }
+}
+
+/// The connectors of `node` that stayed connected, which the scanner
+/// reports nothing for: one connected with no modes then (no output was
+/// made) gets its output once it lists some; one whose monitor or modes
+/// changed (`rescanned`) has them taken, or its output set up again.
+/// Outputs with a bad link are left to `retrain_bad_links`, which reads
+/// their modes again itself; with the session away nothing can be set up
+/// (the scan at `ActivateSession` sees it all).
+fn rescan_connected(state: &mut Pila, node: DrmNode) {
+    let Some(Backend::Udev(data)) = &mut state.backend else {
+        return;
+    };
+    if !data.session.is_active() {
+        return;
+    }
+    let Some(device) = data.devices.get(&node) else {
+        return;
+    };
+    // The scan just probed them: modes and EDID are fresh.
+    let connected: Vec<(connector::Info, crtc::Handle)> = device
+        .scanner
+        .crtcs()
+        .filter(|(info, _)| info.state() == connector::State::Connected)
+        .map(|(info, crtc)| (info.clone(), crtc))
+        .collect();
+    for (info, crtc) in connected {
+        let id = OutputId { node, crtc };
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return;
+        };
+        let Some(device) = data.devices.get(&node) else {
+            return;
+        };
+        let Some(surface) = data.outputs.get(&id) else {
+            // Skipped when it connected: it had no modes.
+            if !info.modes().is_empty() && !is_non_desktop(&device.drm, &info) {
+                info!(
+                    name = connector_name(&info),
+                    modes = info.modes().len(),
+                    "a connector without modes lists some now"
+                );
+                connector_connected(state, info, id);
+            }
+            continue;
+        };
+        if surface.connector != info.handle()
+            || link_status(&device.drm, info.handle()).is_some_and(|(_, v)| v == LINK_STATUS_BAD)
+        {
+            continue;
+        }
+        let name = surface.output.name();
+        let scanned = read_monitor(&device.drm, &info);
+        let change = rescanned(
+            state.outputs.monitors.get(&name),
+            &surface.modes,
+            &surface.mode,
+            scanned.as_ref(),
+            info.modes(),
+        );
+        match change {
+            Rescan::Same => {}
+            Rescan::Modes => {
+                info!(
+                    name,
+                    modes = info.modes().len(),
+                    "the monitor's modes changed"
+                );
+                if let Some(Backend::Udev(data)) = &mut state.backend {
+                    if let Some(surface) = data.outputs.get_mut(&id) {
+                        surface.modes = info.modes().to_vec();
+                    }
+                }
+                state.refresh_output_heads();
+            }
+            Rescan::SetUpAgain => {
+                info!(
+                    name,
+                    monitor = ?scanned,
+                    "another monitor, or its mode gone: setting the output up again"
+                );
+                connector_disconnected(state, id);
+                connector_connected(state, info, id);
+            }
         }
     }
 }
@@ -422,13 +641,21 @@ fn link_status(
 /// Outputs whose link the kernel marked bad (DisplayPort link training
 /// failed, typically after a resume or through a dock) show nothing until
 /// the compositor sets them up again: it sends a hotplug event and waits.
-/// Checked after every connector scan. On an atomic device the property is
-/// set back to good, which makes the kernel set the mode again (the same
-/// one); otherwise, or if that fails, the output is turned off and on.
+/// Checked after every connector scan with the session active (on another
+/// VT nothing could be set up: the scan at `ActivateSession` checks again).
+/// The connector's modes are read again first, since the kernel drops those
+/// the link can no longer carry. With the mode still listed, on an atomic
+/// device the property is set back to good, which makes the kernel set that
+/// mode again; otherwise, or if that fails, the output is turned off and on,
+/// falling back to a lighter mode if it must (`initialize_with_fallback`),
+/// and what's on it is fitted to the new mode.
 fn retrain_bad_links(state: &mut Pila) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
+    if !data.session.is_active() {
+        return;
+    }
     let bad: Vec<(OutputId, Output, property::Handle)> = data
         .outputs
         .iter()
@@ -438,6 +665,8 @@ fn retrain_bad_links(state: &mut Pila) {
             (value == LINK_STATUS_BAD).then(|| (*id, s.output.clone(), prop))
         })
         .collect();
+    let mut refit = false;
+    let mut stayed_off = Vec::new();
     for (id, output, prop) in bad {
         let name = output.name();
         warn!(name, "the monitor's link went bad: setting it up again");
@@ -445,7 +674,23 @@ fn retrain_bad_links(state: &mut Pila) {
         let Some(device) = data.drm_device(id) else {
             continue;
         };
-        let retrained = device.is_atomic() && {
+        let modes = device
+            .get_connector(connector, false)
+            .map(|info| info.modes().to_vec())
+            .unwrap_or_default();
+        let Some(surface) = data.outputs.get_mut(&id) else {
+            continue;
+        };
+        if !modes.is_empty() && modes != surface.modes {
+            info!(name, modes = modes.len(), "the monitor's modes changed");
+            surface.modes = modes;
+        }
+        let listed = surface.modes.contains(&surface.mode);
+        let mode_before = output.current_mode();
+        let Some(device) = data.drm_device(id) else {
+            continue;
+        };
+        let retrained = listed && device.is_atomic() && {
             let mut request = AtomicModeReq::new();
             request.add_property(
                 connector,
@@ -460,19 +705,39 @@ fn retrain_bad_links(state: &mut Pila) {
                 }
             }
         };
-        if !retrained
-            && !(data.set_output_power(&output, false) && data.set_output_power(&output, true))
-        {
-            warn!(name, "couldn't set the output up again");
-            continue;
+        if !retrained {
+            if !data.set_output_power(&output, false) {
+                warn!(name, "couldn't set the output up again");
+                continue;
+            }
+            if !data.set_output_power(&output, true) {
+                // Off now, as power clients must be told; input or
+                // `power-on-monitors` tries again (`wake_monitors`).
+                warn!(
+                    name,
+                    "couldn't turn the output back on: it stays off until input"
+                );
+                stayed_off.push(output);
+                continue;
+            }
         }
+        refit |= output.current_mode() != mode_before;
         // A frame in flight still gets its vblank (`frame_finish`).
         if let Some(surface) = data.outputs.get_mut(&id) {
-            surface.redraw_needed = true;
+            surface.needs_redraw();
         }
         info!(name, "link set up again");
     }
     data.queue_redraw();
+    // On a lighter mode: windows, panels and lock surfaces follow it.
+    if refit {
+        state.fit_to_outputs();
+    }
+    for output in stayed_off {
+        // Off already: this tells the power clients and IPC.
+        state.set_output_power(&output, false);
+        state.outputs.off_until_input.push(output.name());
+    }
 }
 
 /// `name` for the output `id`, unless an output of another GPU has it (both
@@ -487,6 +752,10 @@ pub(super) fn unique_name(data: &UdevData, id: OutputId, name: String) -> String
 
 /// `name` if it isn't `taken`, else the first of `name-2`, `name-3`, ...
 /// that isn't.
+#[expect(
+    clippy::expect_used,
+    reason = "an unbounded range always has a free name"
+)]
 pub(super) fn free_name(name: String, taken: impl Fn(&str) -> bool) -> String {
     if !taken(&name) {
         return name;
@@ -504,23 +773,6 @@ pub(super) fn connector_name(connector: &connector::Info) -> String {
         connector.interface().as_str(),
         connector.interface_id()
     )
-}
-
-/// An output's width in the global logical space, rotation and scale
-/// applied: rounded up, as `Space::output_geometry` does, so that the next
-/// output starts where the `Space` says this one ends.
-pub(super) fn logical_width(output: &Output, transform: Transform, scale: f64) -> i32 {
-    output
-        .current_mode()
-        .map(|m| {
-            transform
-                .transform_size(m.size)
-                .to_f64()
-                .to_logical(scale)
-                .to_i32_ceil::<i32>()
-                .w
-        })
-        .unwrap_or(0)
 }
 
 pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, id: OutputId) {
@@ -556,7 +808,23 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
         return;
     };
     let scale = output_config.scale.unwrap_or(1.0);
-    let transform = output_config.transform.unwrap_or(Transform::Normal);
+    let (panel, transform) = match &state.backend {
+        Some(Backend::Udev(data)) => match data.devices.get(&id.node) {
+            Some(device) => {
+                reset_color_properties(&device.drm, &connector, id.crtc, &name);
+                let panel = panel_orientation(&device.drm, &connector);
+                (panel, output_config.transform.unwrap_or(panel))
+            }
+            None => (
+                Transform::Normal,
+                output_config.transform.unwrap_or(Transform::Normal),
+            ),
+        },
+        _ => (
+            Transform::Normal,
+            output_config.transform.unwrap_or(Transform::Normal),
+        ),
+    };
     let enabled = output_config.enabled.unwrap_or(true);
 
     // Where the config puts it, else right of the outputs already there.
@@ -569,7 +837,8 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
                 .map(|s| {
                     let o = &s.output;
                     let scale = o.current_scale().fractional_scale();
-                    o.current_location().x + logical_width(o, o.current_transform(), scale)
+                    o.current_location().x
+                        + crate::scale::logical_width(o, o.current_transform(), scale)
                 })
                 .max()
                 .unwrap_or(0),
@@ -618,36 +887,24 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
             connector: connector.handle(),
             mode: drm_mode,
             global: None,
-            frame_pending: false,
-            last_vblank: None,
             last_vblank_time: None,
-            back_to_back: false,
-            redraw_needed: true,
-            lock_frame: LockFrame::None,
+            redraw: Some(crate::redraw::Content::Maybe),
             modes,
             gamma: None,
             gamma_lut,
+            power_on_when_active: false,
             gamma_pending: None,
-            gamma_in_flight: false,
-            recovery: Recovery::default(),
             adaptive_sync: false,
-            presented_variable: false,
-            first_frame: true,
             direct: false,
             swapchain_format: None,
             client_format: None,
             refused_scanout: None,
             scanout_feedback: None,
-            idle_until: None,
             idle_timer: false,
-            idle_streak: 0,
-            redraw_content: crate::redraw::Content::Maybe,
-            request: None,
-            queued_request: None,
             render_timing: Default::default(),
-            render_at: None,
-            queued_held: false,
-            torn: false,
+            panel_transform: panel,
+
+            crtc_state: CrtcState::default(),
         },
     );
     if !enabled {
@@ -674,7 +931,9 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
     {
         set_vrr(data, id, on);
     }
-    state.refit_to_usable_area();
+    state.keep_off_until_input(&output);
+    // Windows follow the outputs that moved, and refit.
+    state.fixup_windows();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
     state.queue_redraw();
@@ -754,11 +1013,7 @@ pub(super) fn enable_output(state: &mut Pila, id: OutputId) -> bool {
         scanout_formats = surface.scanout_feedback.is_some(),
         "direct scanout formats for clients"
     );
-    surface.drm_output = Some(drm_output);
-    surface.frame_pending = false;
-    surface.redraw_needed = true;
-    surface.recovery = Recovery::default();
-    surface.first_frame = true;
+    surface.crtc_set_up(drm_output);
     apply_vrr(surface);
     surface.global = Some(surface.output.create_global::<Pila>(&state.display_handle));
     let output = surface.output.clone();
@@ -766,6 +1021,9 @@ pub(super) fn enable_output(state: &mut Pila, id: OutputId) -> bool {
     data.reapply_gamma(id);
     state.space.map_output(&output, loc);
     layer_map_for_output(&output).arrange();
+    // The room for uploads is made once every output has its mode and
+    // scale (`scan_connectors`, `Pila::fit_to_outputs`), not here for the
+    // mode this one came on with, then again.
     true
 }
 
@@ -782,18 +1040,12 @@ pub(super) fn disable_output(state: &mut Pila, id: OutputId) {
     let Some(global) = surface.global.take() else {
         return;
     };
-    surface.drm_output = None;
+    surface.crtc_cleared();
     surface.scanout_feedback = None;
-    surface.frame_pending = false;
-    surface.gamma_in_flight = false;
-    surface.lock_frame = LockFrame::None;
-    surface.last_vblank = None;
-    surface.presented_variable = false;
     let output = surface.output.clone();
-    crate::state::retire_global(&state.display_handle, &state.loop_handle, global);
     info!(name = output.name(), "output disabled");
-    state.space.unmap_output(&output);
-    state.output_removed(&output);
+    data.restore_modifiers_of(id.node, "disabling an output");
+    state.retire_output(&output, global);
 }
 
 /// Turn variable refresh rate on or off where the monitor supports it,
@@ -837,13 +1089,6 @@ pub(super) fn apply_vrr(surface: &OutputSurface) {
     }
 }
 
-/// A laptop's built-in screen, by its connector type.
-pub(super) fn is_internal(name: &str) -> bool {
-    ["eDP-", "LVDS-", "DSI-"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-}
-
 /// With no output left on (the external monitor went, and the config turns the
 /// built-in screen off), the built-in screen comes back: there'd be nothing to
 /// see otherwise, not even how to change that.
@@ -857,7 +1102,7 @@ pub(super) fn keep_a_screen_on(state: &mut Pila) {
     let internal: Vec<OutputId> = data
         .outputs
         .iter()
-        .filter(|(_, s)| is_internal(&s.output.name()))
+        .filter(|(_, s)| crate::output_management::is_internal(&s.output.name()))
         .map(|(id, _)| *id)
         .collect();
     if internal.is_empty() {
@@ -878,19 +1123,20 @@ pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
-    let Some(surface) = data.outputs.remove(&id) else {
+    let Some(mut surface) = data.outputs.remove(&id) else {
         return;
     };
     info!(name = surface.output.name(), "output disconnected");
+    // Its CRTC freed first: the others may get their modifiers back.
+    surface.crtc_cleared();
+    data.restore_modifiers_of(id.node, "a disconnect");
     state.outputs.monitors.remove(&surface.output.name());
     // Before it's unmapped: the windows of the monitor that went away move
     // onto the built-in screen, if that has to come back.
     keep_a_screen_on(state);
     // Enabled: it has a global, and is mapped.
     if let Some(global) = surface.global {
-        crate::state::retire_global(&state.display_handle, &state.loop_handle, global);
-        state.space.unmap_output(&surface.output);
-        state.output_removed(&surface.output);
+        state.retire_output(&surface.output, global);
     }
     state.refresh_output_heads();
     state.queue_redraw();
@@ -925,33 +1171,171 @@ pub(super) fn is_non_desktop(drm: &PilaDrmOutputManager, connector: &connector::
     })
 }
 
+/// The transform that puts a panel mounted as its `panel orientation` says
+/// upright (a handheld's or a tablet's): as Weston reads it.
+fn panel_transform(orientation: &str) -> Transform {
+    match orientation {
+        "Upside Down" => Transform::_180,
+        "Left Side Up" => Transform::_90,
+        "Right Side Up" => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+/// The connector's `panel orientation` as a transform: its default, which
+/// `[[output]] transform` replaces.
+pub(super) fn panel_orientation(
+    drm: &PilaDrmOutputManager,
+    connector: &connector::Info,
+) -> Transform {
+    let device = drm.device();
+    let Ok(props) = device.get_properties(connector.handle()) else {
+        return Transform::Normal;
+    };
+    props
+        .into_iter()
+        .find_map(|(handle, value)| {
+            let info = device.get_property(handle).ok()?;
+            if info.name().to_str() != Ok("panel orientation") {
+                return None;
+            }
+            match info.value_type().convert_value(value) {
+                property::Value::Enum(Some(orientation)) => {
+                    orientation.name().to_str().ok().map(panel_transform)
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or(Transform::Normal)
+}
+
+/// Put back the color settings another session (a game in gamescope, another
+/// desktop) may have left on the connector and its CRTC, which Pila doesn't
+/// set and would show washed out or tinted: no `HDR_OUTPUT_METADATA`, the
+/// `Default` `Colorspace`, no `DEGAMMA_LUT` or `CTM`
+/// (`color_property_reset`). Only what differs is set, before the output is
+/// set up.
+pub(super) fn reset_color_properties(
+    drm: &PilaDrmOutputManager,
+    connector: &connector::Info,
+    crtc: crtc::Handle,
+    name: &str,
+) {
+    reset_properties_of(drm, connector.handle(), name);
+    reset_properties_of(drm, crtc, name);
+}
+
+/// `reset_color_properties` for one of the connector's DRM objects.
+fn reset_properties_of<H: smithay::reexports::drm::control::ResourceHandle>(
+    drm: &PilaDrmOutputManager,
+    object: H,
+    name: &str,
+) {
+    let device = drm.device();
+    let Ok(props) = device.get_properties(object) else {
+        return;
+    };
+    for (handle, value) in props {
+        let Ok(info) = device.get_property(handle) else {
+            continue;
+        };
+        let default_enum = match info.value_type() {
+            property::ValueType::Enum(values) => {
+                let (raw, names) = values.values();
+                raw.iter()
+                    .zip(names)
+                    .find(|(_, v)| v.name().to_str() == Ok("Default"))
+                    .map(|(raw, _)| *raw)
+            }
+            _ => None,
+        };
+        let property = info.name().to_string_lossy().into_owned();
+        let Some(wanted) = color_property_reset(&property, value, default_enum) else {
+            continue;
+        };
+        match device.set_property(object, handle, wanted) {
+            Ok(()) => info!(name, property, "color setting reset"),
+            Err(err) => warn!(name, property, ?err, "couldn't reset a color setting"),
+        }
+    }
+}
+
+/// What a color property Pila doesn't set must be put back to, if `value`
+/// isn't it: no blob for `HDR_OUTPUT_METADATA`, `DEGAMMA_LUT` and `CTM`, the
+/// enum's `Default` (`default_enum`) for `Colorspace`. `None` for any other
+/// property, or one already right.
+fn color_property_reset(property: &str, value: u64, default_enum: Option<u64>) -> Option<u64> {
+    match property {
+        "HDR_OUTPUT_METADATA" | "DEGAMMA_LUT" | "CTM" => (value != 0).then_some(0),
+        "Colorspace" => default_enum.filter(|default| *default != value),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 1280 px at 1.5 are 853.33 logical: 854, as the `Space` has it, so
-    /// the next output doesn't overlap this one's last column.
     #[test]
-    fn a_logical_width_rounds_up_as_the_space_does() {
-        use smithay::output::{Mode, PhysicalProperties, Subpixel};
-        let output = Output::new(
-            "A".to_string(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: String::new(),
-                model: String::new(),
-                serial_number: String::new(),
-            },
+    fn color_settings_left_by_another_session_are_put_back() {
+        assert_eq!(
+            color_property_reset("HDR_OUTPUT_METADATA", 7, None),
+            Some(0)
         );
-        let mode = Mode {
-            size: (1280, 800).into(),
-            refresh: 60_000,
+        assert_eq!(color_property_reset("DEGAMMA_LUT", 12, None), Some(0));
+        assert_eq!(color_property_reset("CTM", 13, None), Some(0));
+        assert_eq!(color_property_reset("CTM", 0, None), None);
+        assert_eq!(color_property_reset("Colorspace", 9, Some(0)), Some(0));
+        assert_eq!(color_property_reset("Colorspace", 0, Some(0)), None);
+        assert_eq!(color_property_reset("Colorspace", 9, None), None);
+        // Pila's own: gamma ramps (`gamma.rs`), and anything else.
+        assert_eq!(color_property_reset("GAMMA_LUT", 14, None), None);
+        assert_eq!(color_property_reset("max bpc", 8, None), None);
+    }
+
+    /// A connector that stayed connected: its output is set up again for
+    /// another monitor or a mode gone, takes a changed list of modes that
+    /// still has its mode, and isn't touched for a scan that read no modes
+    /// or no EDID (a moment of a switch).
+    #[test]
+    fn a_connector_that_stayed_connected_is_set_up_again_for_another_monitor() {
+        let monitor = |model: &str| Monitor {
+            make: "DEL".into(),
+            model: model.into(),
+            serial: None,
         };
-        output.change_current_state(Some(mode), None, None, None);
-        assert_eq!(logical_width(&output, Transform::Normal, 1.5), 854);
-        assert_eq!(logical_width(&output, Transform::_90, 1.5), 534);
-        assert_eq!(logical_width(&output, Transform::Normal, 1.0), 1280);
+        let (a, b) = (monitor("U2720Q"), monitor("P2419H"));
+        let modes = [1, 2, 3];
+        let check = |scanned: Option<&Monitor>, scanned_modes: &[u32]| {
+            rescanned(Some(&a), &modes, &2, scanned, scanned_modes)
+        };
+        assert_eq!(check(Some(&a), &modes), Rescan::Same);
+        assert_eq!(check(Some(&b), &modes), Rescan::SetUpAgain);
+        assert_eq!(check(Some(&b), &[4, 5]), Rescan::SetUpAgain);
+        assert_eq!(check(Some(&a), &[1, 2]), Rescan::Modes);
+        assert_eq!(
+            check(Some(&a), &[1, 3]),
+            Rescan::SetUpAgain,
+            "its mode gone"
+        );
+        assert_eq!(check(Some(&a), &[]), Rescan::Same, "no modes read");
+        assert_eq!(check(Some(&b), &[]), Rescan::Same, "no modes read");
+        assert_eq!(check(None, &modes), Rescan::Same, "no EDID read");
+        assert_eq!(check(None, &[1, 2]), Rescan::Modes);
+        // An EDID read now that couldn't be when it connected.
+        assert_eq!(
+            rescanned(None, &modes, &2, Some(&a), &modes),
+            Rescan::SetUpAgain
+        );
+    }
+
+    #[test]
+    fn a_panels_orientation_is_the_transform_that_puts_it_upright() {
+        assert_eq!(panel_transform("Normal"), Transform::Normal);
+        assert_eq!(panel_transform("Upside Down"), Transform::_180);
+        assert_eq!(panel_transform("Left Side Up"), Transform::_90);
+        assert_eq!(panel_transform("Right Side Up"), Transform::_270);
+        assert_eq!(panel_transform("Unknown"), Transform::Normal);
     }
 
     #[test]
@@ -1024,6 +1408,23 @@ mod tests {
             fallback_order(5, &[mode(1920, 1080, 60)]),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn a_mode_no_longer_listed_falls_back_to_the_lighter_ones_listed() {
+        // The link now carries no 4K: from 4K at 144 Hz, the 1440p modes.
+        let after: Vec<ModeKey> = monitor().into_iter().skip(3).take(3).collect();
+        assert_eq!(
+            fallback_for_unlisted(mode(3840, 2160, 144), &after),
+            [0, 1, 2]
+        );
+        // Still listed (another timing of it): from there, as usual.
+        assert_eq!(
+            fallback_for_unlisted(mode(2560, 1440, 144), &after),
+            fallback_order(1, &after)
+        );
+        // Nothing lighter left.
+        assert!(fallback_for_unlisted(mode(640, 480, 60), &after).is_empty());
     }
 
     #[test]

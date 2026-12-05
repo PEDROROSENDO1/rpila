@@ -13,22 +13,19 @@
 //! closes with its window (`forget_window`), a lock or a workspace switch.
 //!
 //! It's drawn by pila, above everything but the cursor (`render::output_elements`),
-//! in the title bar's colors; its textures and solid buffers are kept between
-//! frames (`MenuBuffers`), so an open menu costs a few elements and no damage
-//! unless the hover moves.
+//! as Pila's other panels are (`panel.rs`): their frame and corners, the row
+//! under the pointer on the accent. Its textures and solid buffers are kept
+//! between frames (`MenuBuffers`), so an open menu costs a few elements and no
+//! damage unless the hover moves.
 
+use crate::i18n::tr;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
         input::ButtonState,
         renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::{SolidColorBuffer, SolidColorRenderElement},
-                Kind,
-            },
+            element::{memory::MemoryRenderBuffer, solid::SolidColorBuffer},
             gles::GlesRenderer,
         },
     },
@@ -42,16 +39,18 @@ use smithay::{
         RelativeMotionEvent,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Serial, Size, Transform, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Scale, Serial, Size, SERIAL_COUNTER},
 };
 use tracing::debug;
 
-use crate::{config::Colors, render::PilaRenderElement, state::fill_state, Pila};
+use crate::{config::Colors, fill::fill_state, render::PilaRenderElement, Pila};
 
-/// A row's height and the menu's width, in logical pixels.
+/// A row's height and the menu's width (wider for labels in a longer
+/// language: `width`), in logical pixels.
 pub const ITEM_HEIGHT: i32 = 28;
 pub const WIDTH: i32 = 220;
-/// Space above the first row and below the last.
+/// Space around the rows, at least: more with rounder corners
+/// (`padding`).
 const PADDING: i32 = 4;
 /// Left of a label.
 const TEXT_INSET: i32 = 12;
@@ -64,26 +63,47 @@ pub enum Item {
     Maximize,
     AlwaysOnTop,
     AllWorkspaces,
+    ForceClose,
     Close,
 }
 
-const ITEMS: [Item; 5] = [
+/// Close last, where it's expected, and the first that Up gets to: not
+/// Force close, which can lose an app's unsaved work.
+const ITEMS: [Item; 6] = [
     Item::Minimize,
     Item::Maximize,
     Item::AlwaysOnTop,
     Item::AllWorkspaces,
+    Item::ForceClose,
     Item::Close,
 ];
 
+/// The items `window`'s menu shows: no Maximize for a window that can't be
+/// maximized (`fill::resizable`, unless it is already), as its title bar
+/// has no maximize button.
+fn items_for(window: &Window) -> Vec<Item> {
+    let maximizable = crate::fill::resizable(window) || fill_state(window).0;
+    ITEMS
+        .into_iter()
+        .filter(|item| *item != Item::Maximize || maximizable)
+        .collect()
+}
+
 impl Item {
     fn label(self, window: &Window) -> &'static str {
+        self.label_when(fill_state(window).0)
+    }
+
+    /// Its label for a window `maximized` or not.
+    fn label_when(self, maximized: bool) -> &'static str {
         match self {
-            Item::Minimize => "Minimize",
-            Item::Maximize if fill_state(window).0 => "Restore",
-            Item::Maximize => "Maximize",
-            Item::AlwaysOnTop => "Always on top",
-            Item::AllWorkspaces => "On all workspaces",
-            Item::Close => "Close",
+            Item::Minimize => tr("Minimize"),
+            Item::Maximize if maximized => tr("Restore"),
+            Item::Maximize => tr("Maximize"),
+            Item::AlwaysOnTop => tr("Always on top"),
+            Item::AllWorkspaces => tr("On all workspaces"),
+            Item::ForceClose => tr("Force close"),
+            Item::Close => tr("Close"),
         }
     }
 
@@ -113,21 +133,28 @@ const PRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 /// An open window menu.
 pub struct WindowMenu {
     pub window: Window,
+    /// Its rows, from the top (`items_for`, as it opened).
+    items: Vec<Item>,
     /// Where it is, global logical coordinates.
     pub rect: Rectangle<i32, Logical>,
     /// The row under the pointer or picked with the keyboard.
     pub hover: Option<usize>,
+    /// Its corners, the windows' (`panel::rounding`), and the room around
+    /// its rows that keeps them inside them (`padding`).
+    rounding: crate::panel::Shape,
+    padding: i32,
     buffers: Rc<RefCell<MenuBuffers>>,
 }
 
 /// Kept between frames so an unchanged menu adds no damage.
 #[derive(Default)]
 struct MenuBuffers {
-    background: Option<SolidColorBuffer>,
+    frame: crate::panel::FrameBuffers,
     hover: Option<SolidColorBuffer>,
-    mark: Option<SolidColorBuffer>,
-    /// Label textures by text and buffer scale.
-    labels: HashMap<(&'static str, i32), MemoryRenderBuffer>,
+    /// The marks of rows that are on: off the accent and on it.
+    marks: [Option<SolidColorBuffer>; 2],
+    /// Label textures by text, buffer scale and whether on the accent.
+    labels: HashMap<(&'static str, i32, bool), MemoryRenderBuffer>,
 }
 
 /// What `Pila::scene` gives the renderer of an open menu.
@@ -135,53 +162,85 @@ pub struct SceneMenu {
     rect: Rectangle<i32, Logical>,
     rows: Vec<(&'static str, bool)>,
     hover: Option<usize>,
+    rounding: crate::panel::Shape,
+    padding: i32,
     buffers: Rc<RefCell<MenuBuffers>>,
+}
+
+/// The room around the rows: `PADDING`, or more where the corners are round
+/// enough that a highlighted row's corner would stick out of them (it's
+/// inside where it's `radius·(1 − 1/√2)` in from both sides).
+fn padding(rounding: crate::panel::Shape) -> i32 {
+    let curve = rounding.map_or(0.0, |(radius, _)| {
+        radius * (1.0 - std::f64::consts::FRAC_1_SQRT_2)
+    });
+    PADDING.max(curve.ceil() as i32)
 }
 
 impl WindowMenu {
     fn row_rect(&self, index: usize) -> Rectangle<i32, Logical> {
-        row_rect(self.rect, index)
+        row_rect(self.rect, self.padding, index)
     }
 
     /// The row at `location` (global), if any.
     fn row_at(&self, location: Point<f64, Logical>) -> Option<usize> {
-        (0..ITEMS.len()).find(|&i| self.row_rect(i).to_f64().contains(location))
+        (0..self.items.len()).find(|&i| self.row_rect(i).to_f64().contains(location))
     }
 
     pub fn scene(&self) -> SceneMenu {
         SceneMenu {
             rect: self.rect,
-            rows: ITEMS
+            rows: self
+                .items
                 .iter()
                 .map(|item| (item.label(&self.window), item.checked(&self.window)))
                 .collect(),
             hover: self.hover,
+            rounding: self.rounding,
+            padding: self.padding,
             buffers: self.buffers.clone(),
         }
     }
 
     /// For the test control socket and `pila msg`-style introspection.
     pub fn labels(&self) -> Vec<&'static str> {
-        ITEMS.iter().map(|item| item.label(&self.window)).collect()
+        self.items
+            .iter()
+            .map(|item| item.label(&self.window))
+            .collect()
     }
 
     pub fn checked(&self) -> Vec<bool> {
-        ITEMS
+        self.items
             .iter()
             .map(|item| item.checked(&self.window))
             .collect()
     }
 }
 
-fn row_rect(menu: Rectangle<i32, Logical>, index: usize) -> Rectangle<i32, Logical> {
+/// Row `index` of the menu at `menu`, `padding` in from its sides.
+fn row_rect(menu: Rectangle<i32, Logical>, padding: i32, index: usize) -> Rectangle<i32, Logical> {
     Rectangle::new(
         (
-            menu.loc.x,
-            menu.loc.y + PADDING + index as i32 * ITEM_HEIGHT,
+            menu.loc.x + padding,
+            menu.loc.y + padding + index as i32 * ITEM_HEIGHT,
         )
             .into(),
-        (menu.size.w, ITEM_HEIGHT).into(),
+        (menu.size.w - 2 * padding, ITEM_HEIGHT).into(),
     )
+}
+
+/// The menu's width: `WIDTH`, or as wide as its widest label in the
+/// language in use needs (`text::width`, as the labels are drawn: the
+/// title bars' font), with its insets and the mark's room.
+fn width() -> i32 {
+    let font = crate::panel::BODY;
+    ITEMS
+        .iter()
+        .flat_map(|item| [item.label_when(false), item.label_when(true)])
+        .filter_map(|label| crate::text::width(label, font.size, font.bold))
+        .map(|label| label + TEXT_INSET * 2 + MARK_SIZE)
+        .fold(WIDTH, i32::max)
 }
 
 impl Pila {
@@ -201,7 +260,10 @@ impl Pila {
             return;
         };
         self.dismiss_popup_grab();
-        let size = Size::from((WIDTH, PADDING * 2 + ITEMS.len() as i32 * ITEM_HEIGHT));
+        let rounding = crate::panel::rounding(&self.config);
+        let padding = padding(rounding);
+        let items = items_for(window);
+        let size = Size::from((width(), padding * 2 + items.len() as i32 * ITEM_HEIGHT));
         let mut rect = Rectangle::new(at, size);
         if let Some(output) = self.output_geometry_at(at.to_f64()) {
             let max = output.loc + output.size.to_point() - size.to_point();
@@ -215,8 +277,11 @@ impl Pila {
         );
         self.window_menu = Some(WindowMenu {
             window: window.clone(),
+            items,
             rect,
             hover: None,
+            rounding,
+            padding,
             buffers: Default::default(),
         });
         let grab = WindowMenuGrab {
@@ -227,6 +292,27 @@ impl Pila {
         pointer.set_grab(self, grab, serial, Focus::Clear);
         self.set_cursor(CursorImageStatus::default_named());
         self.queue_redraw();
+    }
+
+    /// `window-menu`: the focused window's menu, from the keyboard, at the
+    /// top-left of its contents (below Pila's title bar, if it has one). No
+    /// press opened it: its grab's start button is none.
+    pub fn open_focused_window_menu(&mut self, serial: Serial) {
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        let (Some(at), Some(pointer)) = (
+            self.space.element_location(&window),
+            self.seat.get_pointer(),
+        ) else {
+            return;
+        };
+        let start_data = PointerGrabStartData {
+            focus: None,
+            button: 0,
+            location: pointer.current_location(),
+        };
+        self.open_window_menu(&window, at, start_data, serial);
     }
 
     /// The grab start of the last press, if it's `serial`, the client of
@@ -289,7 +375,7 @@ impl Pila {
     /// The window and item of row `index` of the open menu.
     fn menu_row(&self, index: usize) -> Option<(Window, Item)> {
         let menu = self.window_menu.as_ref()?;
-        Some((menu.window.clone(), *ITEMS.get(index)?))
+        Some((menu.window.clone(), *menu.items.get(index)?))
     }
 
     /// Run row `index` of the open menu, closing it. Not from inside the
@@ -314,7 +400,8 @@ impl Pila {
             }
             Item::AlwaysOnTop => self.toggle_always_on_top(&window),
             Item::AllWorkspaces => self.toggle_all_workspaces(&window),
-            Item::Close => crate::state::close_window(&window),
+            Item::ForceClose => self.force_close_window(&window),
+            Item::Close => self.request_close(&window),
         }
         self.queue_redraw();
     }
@@ -325,7 +412,7 @@ impl Pila {
         let Some(menu) = self.window_menu.as_ref() else {
             return;
         };
-        let count = ITEMS.len();
+        let count = menu.items.len();
         match sym {
             Keysym::Escape => self.close_window_menu(),
             Keysym::Down | Keysym::Tab => {
@@ -420,14 +507,25 @@ impl PointerGrab<Pila> for WindowMenuGrab {
             }
             // Elsewhere: closed. A right press still counts (another title
             // bar's menu, an app's own): replayed once the grab is gone and
-            // the pointer's focus is what's under it.
+            // the pointer's focus is what's under it, with its release if
+            // that came meanwhile (`InputState::menu_press_replay`), or the
+            // press would stay held, the pointer in its grab.
             ButtonState::Pressed if !inside => {
                 handle.unset_grab(self, data, event.serial, event.time, true);
                 if event.button == crate::input::BTN_RIGHT {
+                    data.input.menu_press_replay = Some(false);
                     data.loop_handle.insert_idle(|state| {
+                        let released = state.input.menu_press_replay.take() == Some(true);
                         state.refresh_pointer_focus();
                         let time = smithay::backend::input::InputTime::now();
                         state.pointer_button(crate::input::BTN_RIGHT, ButtonState::Pressed, time);
+                        if released {
+                            state.pointer_button(
+                                crate::input::BTN_RIGHT,
+                                ButtonState::Released,
+                                time,
+                            );
+                        }
                     });
                     data.wake.ping();
                 }
@@ -527,96 +625,87 @@ pub fn elements(
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
     let mut buffers = menu.buffers.borrow_mut();
+    let buffers = &mut *buffers;
     let buffer_scale = crate::scale::buffer_scale(scale);
-    let physical = |loc: Point<i32, Logical>| -> Point<i32, Physical> {
-        (loc - origin).to_physical_precise_round(scale)
-    };
-    let solid = |slot: &mut Option<SolidColorBuffer>, size: Size<i32, Logical>, color: [f32; 4]| {
-        let buffer = slot.get_or_insert_with(|| SolidColorBuffer::new(size, color));
-        buffer.update(size, color);
-        buffer.clone()
-    };
-    let opaque = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
     let mut elements = Vec::new();
 
     for (index, (label, checked)) in menu.rows.iter().enumerate() {
-        let row = row_rect(menu.rect, index);
-        let key = (*label, buffer_scale);
-        // None until the fonts have loaded; then the next frame draws it.
-        let label = match buffers.labels.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => Some(entry.into_mut()),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let width = WIDTH - TEXT_INSET * 2 - MARK_SIZE;
-                crate::text::render_title(label, colors.icon, width, ITEM_HEIGHT, buffer_scale).map(
-                    |title| {
-                        slot.insert(MemoryRenderBuffer::from_slice(
-                            &title.pixels,
-                            Fourcc::Argb8888,
-                            (title.width, ITEM_HEIGHT * buffer_scale),
-                            buffer_scale,
-                            Transform::Normal,
-                            None,
-                        ))
-                    },
-                )
-            }
-        };
-        if let Some(buffer) = label {
-            let loc = (row.loc + Point::from((TEXT_INSET, 0))).to_f64();
-            let loc = (loc - origin.to_f64()).to_physical(scale);
-            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                loc,
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            ) {
-                elements.push(PilaRenderElement::Memory(element));
-            }
-        }
+        let row = row_rect(menu.rect, menu.padding, index);
+        let lit = menu.hover == Some(index);
+        let color = if lit { colors.hover_icon } else { colors.icon };
+        // The label and the mark where they'd be without the padding.
+        let left = menu.rect.loc.x + TEXT_INSET;
+        let right = menu.rect.loc.x + menu.rect.size.w - TEXT_INSET;
+        elements.extend(crate::panel::label(
+            renderer,
+            &mut buffers.labels,
+            (*label, buffer_scale, lit),
+            label,
+            color,
+            (menu.rect.size.w - TEXT_INSET * 2 - MARK_SIZE, ITEM_HEIGHT),
+            Point::from((left, row.loc.y)),
+            origin,
+            scale,
+        ));
         if *checked {
             let size = Size::from((MARK_SIZE, MARK_SIZE));
-            let buffer = solid(&mut buffers.mark, size, opaque(colors.icon));
-            let at = row.loc
-                + Point::from((
-                    row.size.w - TEXT_INSET - MARK_SIZE,
-                    (ITEM_HEIGHT - MARK_SIZE) / 2,
-                ));
-            elements.push(PilaRenderElement::Solid(
-                SolidColorRenderElement::from_buffer(
-                    &buffer,
-                    physical(at),
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                ),
+            let buffer = crate::panel::solid_buffer(
+                &mut buffers.marks[usize::from(lit)],
+                size,
+                crate::panel::rgb(color),
+            );
+            let at = Point::from((right - MARK_SIZE, row.loc.y + (ITEM_HEIGHT - MARK_SIZE) / 2));
+            elements.push(crate::render::solid_element(
+                renderer,
+                buffer,
+                at - origin,
+                None,
+                1.0,
+                scale,
             ));
         }
     }
     if let Some(index) = menu.hover {
-        let row = row_rect(menu.rect, index);
-        let buffer = solid(&mut buffers.hover, row.size, opaque(colors.hover));
-        elements.push(PilaRenderElement::Solid(
-            SolidColorRenderElement::from_buffer(
-                &buffer,
-                physical(row.loc),
-                scale,
-                1.0,
-                Kind::Unspecified,
-            ),
+        let row = row_rect(menu.rect, menu.padding, index);
+        let buffer =
+            crate::panel::solid_buffer(&mut buffers.hover, row.size, crate::panel::accent(colors));
+        elements.push(crate::render::solid_element(
+            renderer,
+            buffer,
+            row.loc - origin,
+            None,
+            1.0,
+            scale,
         ));
     }
-    let buffer = solid(&mut buffers.background, menu.rect.size, colors.bar);
-    elements.push(PilaRenderElement::Solid(
-        SolidColorRenderElement::from_buffer(
-            &buffer,
-            physical(menu.rect.loc),
-            scale,
-            1.0,
-            Kind::Unspecified,
-        ),
+    elements.extend(crate::panel::frame(
+        renderer,
+        &mut buffers.frame,
+        menu.rect,
+        menu.rounding,
+        colors,
+        origin,
+        scale,
     ));
     elements
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rounded::Corners;
+
+    /// A highlighted row stays inside the menu's corners: the room around
+    /// the rows grows with their radius, never under `PADDING`.
+    #[test]
+    fn the_rows_stay_inside_round_corners() {
+        assert_eq!(padding(None), PADDING);
+        assert_eq!(padding(Some((8.0, Corners::Top))), PADDING);
+        for radius in [8.0, 16.0, 24.0, 40.0] {
+            let p = f64::from(padding(Some((radius, Corners::All))));
+            // The row's corner, from the corner circle's center.
+            let off = (radius - p) * std::f64::consts::SQRT_2;
+            assert!(off <= radius, "radius {radius}: padding {p}");
+        }
+    }
 }

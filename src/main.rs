@@ -1,14 +1,25 @@
 //! The `pila` command: the compositor (the library, `lib.rs`), `pila msg`
 //! (`ipc_client.rs`) and `pila --check-config`.
 
+// A panic ends the session (CLAUDE.md, "Panics end the session"): an
+// `unwrap` or `expect` past startup is only for an invariant the code
+// around it keeps, marked `#[expect(clippy::expect_used, reason = ...)]`.
+// Tests may unwrap (`clippy.toml`).
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::IsTerminal;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use pila::config::{self, Config, ModKey};
 use pila::{
-    headless, ipc, ipc_client, state, test_control, text, tool_configs, udev, version, winit, Pila,
+    headless, ipc, ipc_client, spawn, test_control, text, tool_configs, udev, version, winit, Pila,
 };
+
+/// How much of what Pila sends a client may wait unread, past what its
+/// socket holds, before the client is disconnected (`Display`'s default is
+/// 4 KiB).
+const MAX_CLIENT_BUFFER: usize = 1024 * 1024;
 
 const USAGE: &str = "\
 Usage: pila [-c|--command <CMD>] [--config <FILE>] [--backend winit|udev|headless]
@@ -18,7 +29,7 @@ Usage: pila [-c|--command <CMD>] [--config <FILE>] [--backend winit|udev|headles
 
 Options:
   -c, --command <CMD>   Shell command to run at startup, instead of the
-                        config's autostart (default: waybar)
+                        config's autostart
   --config <FILE>       Config file (default: $XDG_CONFIG_HOME/pila/config.toml
                         or ~/.config/pila/config.toml, written from
                         config.example.toml the first time it's missing)
@@ -29,7 +40,8 @@ Options:
                         winit if WAYLAND_DISPLAY or DISPLAY is set, else udev
   --headless-outputs <OUTPUTS>
                         The headless backend's outputs,
-                        NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]] separated by commas
+                        NAME:WxH[@HZ][/fixed][=MAKE/MODEL[/SERIAL]] separated
+                        by commas (/fixed: no adaptive sync)
                         (default: HEADLESS-1:1280x800@60)
   --check-config        Check the config file (as Pila would read it, the
                         keymap included) and exit: 0 if it's valid, 1 if not
@@ -52,6 +64,8 @@ Environment (overrides the config file):
                  Keymap when the config's [keyboard] leaves it empty
   RUST_LOG       Log filter (default: info); pila::frames=debug logs frame
                  times and missed refreshes per output
+  PILA_DEBUG_DAMAGE
+                 1: each frame tints red what it redraws, until the next
 
 The config file is reloaded when it changes (all but autostart).
 
@@ -62,8 +76,8 @@ XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE and PILA_SOCKET to the D-Bus session bus (
 systemd --user when that's the bus), for the screen-sharing portals and shells
 started as services: run it as a login
 session (scripts/install) or under dbus-run-session (scripts/tty), with
-resources/xdg/xdg-desktop-portal/pila-portals.conf and
-resources/xdg/xdg-desktop-portal-wlr/pila installed in /etc/xdg or ~/.config.";
+resources/xdg/xdg-desktop-portal/pila-portals.conf installed in /etc/xdg or
+~/.config.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackendKind {
@@ -85,6 +99,9 @@ fn run_config_check(path: Option<&std::path::Path>) -> i32 {
         Ok(config) => config,
         Err(err) => {
             println!("{shown}: invalid\n{err}");
+            if let Some(snippet) = config::error_snippet(&err, path.as_deref()) {
+                println!("\n{snippet}");
+            }
             return 1;
         }
     };
@@ -236,17 +253,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if check_config {
         std::process::exit(run_config_check(config_path.as_deref()));
     }
-    state::raise_file_limit();
+    spawn::raise_file_limit();
+    // Before anything is started, which must not inherit it.
+    pila::sd_notify::claim_notify_fd();
 
-    // Ctrl+C or `kill` quit like Mod+Shift+E, so the cleanup below runs;
-    // SIGCHLD reaps the programs pila started. Set up before any thread
-    // exists: the source blocks these signals in this thread, threads
-    // inherit that, and a thread that didn't block them could take one
-    // (process-directed) instead of the event loop.
+    // Ctrl+C, `kill` or a hangup (the end of a login session without
+    // systemd) quit like Mod+Shift+E, so the cleanup below runs; SIGCHLD
+    // reaps the programs pila started. Set up before any thread exists: the
+    // source blocks these signals in this thread, threads inherit that, and
+    // a thread that didn't block them could take one (process-directed)
+    // instead of the event loop. What starts a program unblocks them for it
+    // (`Pila::session_env`, `xwayland::with_signals_unblocked`, whose list
+    // must name the same signals).
     let mut event_loop: EventLoop<'static, Pila> = EventLoop::try_new()?;
     let signals = calloop::signals::Signals::new(&[
         calloop::signals::Signal::SIGINT,
         calloop::signals::Signal::SIGTERM,
+        calloop::signals::Signal::SIGHUP,
         calloop::signals::Signal::SIGCHLD,
     ])?;
     event_loop
@@ -259,6 +282,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.loop_signal.stop();
             }
         })?;
+    // Tracy's threads (`profile-with-tracy`): after the signals are blocked,
+    // and before any profiling scope runs (they ask for a running client).
+    #[cfg(feature = "profile-with-tracy")]
+    tracy_client::Client::start();
 
     // Slow (system font scan), so it runs in the background; title bars get
     // their text once it's done, with a redraw it asks for.
@@ -273,9 +300,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             // Every output: title bars, the window menu and notices on screen
-            // may all show text. Logged for tests that count redraws.
+            // may all show text. Logged for tests that count redraws. Panels
+            // shown meanwhile draw theirs.
             tracing::debug!("fonts in place: redrawing every output");
             state.queue_redraw();
+            state.draw_panels_text();
+            // Then again at their sizes for the language's texts, if it isn't English.
+            state.measure_panel_texts();
         })?;
     text::init(move || fonts_ready.ping());
 
@@ -330,8 +361,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(error) = missing_library("libEGL.so.1") {
         return Err(error.into());
     }
+    // Its Wayland socket goes there: without it (started with sudo, or
+    // outside a login session), say so rather than crash.
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|dir| dir.is_empty()) {
+        return Err(
+            "XDG_RUNTIME_DIR is not set, so Pila has nowhere for its Wayland socket: \
+             start it from a login screen, or as your own user (not with sudo)"
+                .into(),
+        );
+    }
 
     let display: Display<Pila> = Display::new()?;
+    // What a client hasn't read yet waits for it up to a megabyte, past what
+    // its socket holds, instead of 4 KiB: a client stalled for a moment while
+    // a fast mouse's motions pile up keeps its connection.
+    display
+        .handle()
+        .set_default_max_buffer_size(MAX_CLIENT_BUFFER);
     let mut state = Pila::new(&mut event_loop, display, config);
     // Before the event loop: it reads the font directories. The tools the
     // example starts get these by their command line (`Pila::spawn`).
@@ -341,24 +387,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set(tool_configs::prepare_for_session(&state.config.colors));
     }
     state.config_path = config_path;
+    state.config_error = config_error.clone();
     state.watch_config();
+    // `[cursor] hide-after-inactive-ms` counts from the start.
+    state.arm_cursor_hide_timer();
     if first_run {
         state.show_shortcuts(pila::shortcuts_view::Heading::Welcome);
     }
     if let Some(err) = config_error {
-        state::notify_after_startup(
+        spawn::notify_after_startup(
             &state.loop_handle,
-            "Invalid config, using the defaults",
+            pila::i18n::tr("Invalid config, using the defaults"),
             err,
         );
     } else if !state.config.warnings.is_empty() {
         let warnings = state.config.warnings.join("\n");
         tracing::warn!(%warnings, "config warning");
-        state::notify_after_startup(&state.loop_handle, "Config warning", warnings);
+        spawn::notify_after_startup(
+            &state.loop_handle,
+            pila::i18n::tr("Config warning"),
+            warnings,
+        );
     }
     // Nested, a pila on the side mustn't touch the login session's file.
     if backend != BackendKind::Winit {
         state.session_management.load_and_persist();
+        // Before the outputs are set up.
+        state.load_saved_outputs();
     }
 
     ipc::init(&mut state);
@@ -367,6 +422,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         BackendKind::Winit => winit::init_winit(&mut event_loop, &mut state)?,
         BackendKind::Udev => udev::init_udev(&mut event_loop, &mut state)?,
         BackendKind::Headless => {
+            #[expect(clippy::expect_used, reason = "the built-in default output spec")]
             let specs = headless_outputs.unwrap_or_else(|| {
                 headless::parse_output_specs(headless::DEFAULT_OUTPUTS).expect("valid")
             });

@@ -1,0 +1,251 @@
+# What users' configs and scripts rely on (tests/compat.rs).
+action center
+action close
+action confirm-quit
+action cycle-focus
+action cycle-focus-back
+action focus-output
+action focus-output-next
+action force-close
+action fullscreen
+action grow-height
+action grow-width
+action launcher
+action maximize
+action minimize
+action move-down
+action move-left
+action move-right
+action move-to-output
+action move-to-output-prev
+action move-to-workspace
+action move-to-workspace-next
+action move-up
+action none
+action overview
+action power-off-monitors
+action power-on-monitors
+action quit
+action reload-config
+action restore
+action show-desktop
+action show-shortcuts
+action shrink-height
+action shrink-width
+action snap
+action snap-bottom-left
+action snap-bottom-right
+action snap-left
+action snap-right
+action snap-top-left
+action snap-top-right
+action spawn
+action switch-layout
+action terminal
+action toggle-all-workspaces
+action toggle-always-on-top
+action toggle-shortcuts-inhibit
+action window-menu
+action workspace
+action workspace-prev
+config animations.enabled
+config animations.hot-corner
+config animations.layer
+config animations.maximize
+config animations.minimize
+config animations.overview
+config animations.speed
+config animations.window-close
+config animations.window-open
+config animations.workspace
+config autostart
+config colors.background
+config colors.bar
+config colors.bar-inactive
+config colors.bar-urgent
+config colors.close-hover
+config colors.close-hover-icon
+config colors.hover
+config colors.hover-icon
+config colors.icon
+config colors.icon-inactive
+config colors.snap-preview
+config corner-radius
+config cursor.hide-after-inactive-ms
+config cursor.hide-when-typing
+config cursor.shake-magnification
+config cursor.shake-to-find
+config cursor.size
+config cursor.theme
+config default-bindings
+config direct-scanout
+config environment
+config gaps
+config idle.monitors-off
+config include
+config input.mouse.accel-profile
+config input.mouse.accel-speed
+config input.mouse.click-method
+config input.mouse.disable-on-external-mouse
+config input.mouse.disable-while-trackpointing
+config input.mouse.disable-while-typing
+config input.mouse.left-handed
+config input.mouse.middle-emulation
+config input.mouse.natural-scroll
+config input.mouse.scroll-button
+config input.mouse.scroll-factor
+config input.mouse.scroll-method
+config input.mouse.tap
+config input.touchpad.accel-profile
+config input.touchpad.accel-speed
+config input.touchpad.click-method
+config input.touchpad.disable-on-external-mouse
+config input.touchpad.disable-while-trackpointing
+config input.touchpad.disable-while-typing
+config input.touchpad.left-handed
+config input.touchpad.middle-emulation
+config input.touchpad.natural-scroll
+config input.touchpad.scroll-button
+config input.touchpad.scroll-factor
+config input.touchpad.scroll-method
+config input.touchpad.tap
+config input.trackpoint.accel-profile
+config input.trackpoint.accel-speed
+config input.trackpoint.click-method
+config input.trackpoint.disable-on-external-mouse
+config input.trackpoint.disable-while-trackpointing
+config input.trackpoint.disable-while-typing
+config input.trackpoint.left-handed
+config input.trackpoint.middle-emulation
+config input.trackpoint.natural-scroll
+config input.trackpoint.scroll-button
+config input.trackpoint.scroll-factor
+config input.trackpoint.scroll-method
+config input.trackpoint.tap
+config input.wheel-binding-cooldown
+config keyboard.layout
+config keyboard.model
+config keyboard.numlock
+config keyboard.options
+config keyboard.repeat-delay
+config keyboard.repeat-rate
+config keyboard.variant
+config launcher
+config layer-rule.animations
+config layer-rule.block-out-from
+config layer-rule.blur
+config layer-rule.namespace
+config mod
+config other-gpus
+config output.adaptive-sync
+config output.enabled
+config output.mode
+config output.name
+config output.position
+config output.primary
+config output.scale
+config output.transform
+config overview.close-button-position
+config overview.hot-corner
+config overview.hot-corner-delay
+config overview.hot-corner-position
+config overview.hot-corner-pressure
+config permission.access
+config permission.executable
+config permissions.enforce
+config permissions.indicator
+config permissions.tray
+config render-gpu
+config render-late
+config rounded-corners
+config shadow.color
+config shadow.enabled
+config shadow.inactive-color
+config shadow.offset
+config shadow.size
+config tearing
+config terminal
+config tool-configs
+config wallpaper.fit
+config wallpaper.image
+config window-rule.all-workspaces
+config window-rule.always-on-top
+config window-rule.animations
+config window-rule.animations.close
+config window-rule.animations.maximize
+config window-rule.animations.minimize
+config window-rule.animations.open
+config window-rule.app-id
+config window-rule.block-out-from
+config window-rule.blur
+config window-rule.corner-radius
+config window-rule.opacity
+config window-rule.open-focused
+config window-rule.open-fullscreen
+config window-rule.open-maximized
+config window-rule.open-on-output
+config window-rule.open-on-workspace
+config window-rule.popup-blur
+config window-rule.popup-corner-radius
+config window-rule.position
+config window-rule.shadow
+config window-rule.size
+config window-rule.tag
+config window-rule.title
+config window-rule.title-bar
+config workspaces
+config xwayland.enabled
+config xwayland.idle-timeout
+ipc colors background
+ipc colors bar
+ipc colors bar_inactive
+ipc colors bar_urgent
+ipc colors close_hover
+ipc colors close_hover_icon
+ipc colors hover
+ipc colors hover_icon
+ipc colors icon
+ipc colors icon_inactive
+ipc colors snap_preview
+ipc config error
+ipc config warnings
+ipc layout active
+ipc layout index
+ipc layout name
+ipc output focused
+ipc output height
+ipc output make
+ipc output model
+ipc output name
+ipc output power
+ipc output refresh
+ipc output scale
+ipc output transform
+ipc output width
+ipc output x
+ipc output y
+ipc switch output
+ipc switch selected
+ipc switch windows
+ipc window all_workspaces
+ipc window always_on_top
+ipc window app_id
+ipc window focused
+ipc window fullscreen
+ipc window height
+ipc window id
+ipc window maximized
+ipc window minimized
+ipc window not_responding
+ipc window output
+ipc window snapped
+ipc window title
+ipc window urgent
+ipc window width
+ipc window workspace
+ipc window x
+ipc window x11
+ipc window y
+ipc workspace active
+ipc workspace index
+ipc workspace windows

@@ -38,7 +38,7 @@ pila="$(dirname "$(readlink -f "$0")")/pila"
 
 # What Pila exports to systemd (SESSION_ENV in src/state.rs), taken back when
 # the session ends.
-session_env=(WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE PILA_SOCKET)
+session_env=(WAYLAND_DISPLAY DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE PILA_SOCKET)
 
 # A session bus: the systemd user bus if there is one, else a new one.
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -104,11 +104,30 @@ mkdir -p "$dir"
 chmod 700 "$dir"
 [ -f "$dir/pila.log" ] && mv -f "$dir/pila.log" "$dir/pila.log.old"
 
+# Marks each line pila logs with its level for the system log (<3> error, <4>
+# warning, <7> debug; the rest, the programs' output too, stays info), as the
+# journal and logger --prio-prefix read it, so `journalctl -t pila -p warning`
+# finds them. The level is the second field of pila's lines, after the time.
+# pila.log gets the lines as they are.
+priorities() {
+    awk '{
+        p = ""
+        if ($2 == "ERROR") p = "<3>"
+        else if ($2 == "WARN") p = "<4>"
+        else if ($2 == "DEBUG" || $2 == "TRACE") p = "<7>"
+        print p $0
+        fflush()
+    }'
+}
+
 # Copies the log to the system log. If the logger fails, the rest is drained
-# so that pila's stderr never breaks.
+# so that pila's stderr never breaks. A logger without --prio-prefix (BusyBox)
+# gets the lines unmarked.
 syslog() {
     if command -v systemd-cat >/dev/null; then
-        systemd-cat -t pila 2>/dev/null || cat >/dev/null
+        priorities | systemd-cat -t pila 2>/dev/null || cat >/dev/null
+    elif command -v logger >/dev/null && logger --help 2>&1 | grep -q -- --prio-prefix; then
+        priorities | logger --prio-prefix -t pila 2>/dev/null || cat >/dev/null
     elif command -v logger >/dev/null; then
         logger -t pila 2>/dev/null || cat >/dev/null
     else
@@ -121,24 +140,26 @@ syslog() {
 # line reaches the file at once: cat doesn't buffer (head does, and loses what
 # it holds if it's killed), and the size limit stops it where a read-and-count
 # loop in bash could hold pila back. Ignoring the limit's signal means no core
-# dump from cat, which just exits.
+# dump from cat, which just fails its write and exits; at the end of the log
+# it succeeds, and the file ends with the last line.
 log_limit=$((50 * 1024 * 1024))
 logfile() {
     {
-        (
+        if ! (
             trap '' XFSZ
             ulimit -f $((log_limit / 1024)) || true
             exec cat
-        ) 2>/dev/null || true
-        echo
-        echo "pila-session: $1 reached $log_limit bytes; the rest is only in the system log"
-        cat >/dev/null
+        ) 2>/dev/null; then
+            echo
+            echo "pila-session: $1 reached $log_limit bytes; the rest is only in the system log"
+            cat >/dev/null
+        fi
     } >"$1"
 }
 
 if [ "${1:-}" = --service ]; then
     # pila becomes the service's main process (exec keeps the PID), and its
-    # stderr reaches the journal through tee.
-    exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") >&2)
+    # stderr reaches the journal through tee, each line's level marked.
+    exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") | priorities >&2)
 fi
 exec "$pila" --backend udev 2> >(tee >(logfile "$dir/pila.log") | syslog)

@@ -5,7 +5,11 @@
 //! background thread. Until it's done `render_title` returns `None` and title
 //! bars are drawn without text; then `init`'s callback asks for a redraw.
 
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::sync::Locked;
 
 use cosmic_text::{
     Attrs, Buffer, Color, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
@@ -23,9 +27,61 @@ struct Fonts {
 
 static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
 
+/// The widths the texts of Pila's panels take in the language in use, by
+/// font (size, bold) and text, in logical pixels: measured off the loop
+/// (`measure`), read by the panels' layouts (`width`) so that they fit them.
+pub type Widths = HashMap<(u8, bool), HashMap<String, i32>>;
+
+static WIDTHS: Mutex<Option<Arc<Widths>>> = Mutex::new(None);
+
+/// The latest measurement asked for (`next_measure`): an older one coming
+/// back after it is dropped (`set_widths`, `add_widths`).
+static MEASURE: AtomicU64 = AtomicU64::new(0);
+
+/// Texts a layout asked for (`width`) that weren't measured, and those on
+/// their way (`take_missing`): a text filled in when shown, such as an
+/// app's name in a title. Only while there are widths (not in English).
+static MISSING: Mutex<Missing> = Mutex::new(Missing {
+    asked: Vec::new(),
+    on_their_way: Vec::new(),
+});
+
+struct Missing {
+    asked: Vec<(String, u8, bool)>,
+    on_their_way: Vec<(String, u8, bool)>,
+}
+
+/// At most this many texts wait to be measured: a panel shows a few.
+const MISSING_LIMIT: usize = 64;
+
 /// Set once loading the fonts found none (or couldn't start): no text will
 /// ever be drawn, so what's only text (the shortcuts panel) isn't shown.
 static UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The tests' way to open panels before the fonts are in
+/// (`PILA_HEADLESS_HOLD_FONTS=1`): the loaded fonts wait here until
+/// `release_held` (the control socket's `fonts_release`).
+static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(true), std::sync::Condvar::new());
+
+/// Let fonts held by `PILA_HEADLESS_HOLD_FONTS=1` be put in place.
+pub fn release_held() {
+    if let Ok(mut held) = HELD.0.lock() {
+        *held = false;
+    }
+    HELD.1.notify_all();
+}
+
+/// Wait for `release_held` if the tests asked to hold the fonts back.
+fn wait_if_held() {
+    if !std::env::var_os("PILA_HEADLESS_HOLD_FONTS").is_some_and(|v| v == "1") {
+        return;
+    }
+    debug!("fonts held until the tests release them");
+    let Ok(held) = HELD.0.lock() else {
+        return;
+    };
+    drop(HELD.1.wait_while(held, |held| *held));
+}
 
 /// Start loading the system fonts in the background. Call once at startup.
 /// `ready` runs on that thread once they're in place (to redraw title bars),
@@ -53,6 +109,7 @@ pub fn init(ready: impl FnOnce() + Send + 'static) {
                 ready();
                 return;
             };
+            wait_if_held();
             let _ = FONTS.set(Mutex::new(fonts));
             info!(
                 elapsed = ?loaded,
@@ -154,6 +211,40 @@ pub struct Title {
     pub whole: bool,
 }
 
+impl Title {
+    /// Its texture, `height` high (logical) at `scale`.
+    pub fn buffer(
+        &self,
+        height: i32,
+        scale: i32,
+    ) -> smithay::backend::renderer::element::memory::MemoryRenderBuffer {
+        smithay::backend::renderer::element::memory::MemoryRenderBuffer::from_slice(
+            &self.pixels,
+            smithay::backend::allocator::Fourcc::Argb8888,
+            (self.width, height * scale),
+            scale,
+            smithay::utils::Transform::Normal,
+            None,
+        )
+    }
+}
+
+/// Draw `bgr` (premultiplied, its alpha `alpha`) over the pixel at `i` of
+/// premultiplied BGRA `pixels`: source over destination.
+#[inline]
+pub(crate) fn blend(pixels: &mut [u8], i: usize, bgr: [f32; 3], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let keep = 1.0 - alpha;
+    for (c, value) in bgr.iter().enumerate() {
+        let dst = f32::from(pixels[i + c]) / 255.0;
+        pixels[i + c] = ((value * alpha + dst * keep) * 255.0).round() as u8;
+    }
+    let dst = f32::from(pixels[i + 3]) / 255.0;
+    pixels[i + 3] = ((alpha + dst * keep) * 255.0).round() as u8;
+}
+
 /// Whether the fonts have loaded: until then nothing draws text.
 pub fn loaded() -> bool {
     FONTS.get().is_some()
@@ -235,24 +326,23 @@ fn render_with(
     let mut buffer = buffer.borrow_with(system);
     buffer.set_wrap(Wrap::None);
     buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
-    buffer.set_size(Some(width as f32), Some(height as f32));
+    // First with no width: how wide the whole text is, which the line cut
+    // to fit ("…", a few pixels short of the room) doesn't tell.
+    buffer.set_size(None, Some(height as f32));
     // Titles are one line; newlines and other control characters become spaces.
     let title: String = title
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    buffer.set_text(
-        &title,
-        &Attrs::new()
-            .family(Family::SansSerif)
-            .weight(if style.bold {
-                cosmic_text::Weight::BOLD
-            } else {
-                cosmic_text::Weight::NORMAL
-            }),
-        Shaping::Advanced,
-        None,
-    );
+    buffer.set_text(&title, &attrs(style), Shaping::Advanced, None);
+    let line_width = |buffer: &mut cosmic_text::BorrowedWithFontSystem<'_, Buffer>| {
+        buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max)
+    };
+    let full_width = line_width(&mut buffer);
+    buffer.set_size(Some(width as f32), Some(height as f32));
 
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let text_color = Color::rgb(byte(color[0]), byte(color[1]), byte(color[2]));
@@ -263,30 +353,21 @@ fn render_with(
             return;
         }
         let a = a as f32 / 255.0;
+        let bgr = [b, g, r].map(|c| c as f32 / 255.0);
         for py in y.max(0)..(y + h as i32).min(height) {
             for px in x.max(0)..(x + w as i32).min(width) {
                 let i = ((py * width + px) * 4) as usize;
-                // Source over destination, premultiplied.
-                let blend = |src: u8, dst: u8| {
-                    byte(src as f32 / 255.0 * a + dst as f32 / 255.0 * (1.0 - a))
-                };
-                pixels[i] = blend(b, pixels[i]);
-                pixels[i + 1] = blend(g, pixels[i + 1]);
-                pixels[i + 2] = blend(r, pixels[i + 2]);
-                pixels[i + 3] = byte(a + pixels[i + 3] as f32 / 255.0 * (1.0 - a));
+                blend(&mut pixels, i, bgr, a);
             }
         }
     });
 
     // Crop to the laid-out text, plus a pixel for anti-aliasing overhang.
-    let text_width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .fold(0.0, f32::max);
+    let text_width = line_width(&mut buffer);
     // A whole number of logical pixels, so the buffer's logical size is exact.
     let natural = (text_width.ceil() as i32) + 1;
-    // Short of the room by more than the pixel: nothing was cut ("…").
-    let whole = natural < width;
+    // The whole text fits, with the pixel: nothing was cut ("…").
+    let whole = (full_width.ceil() as i32) < width;
     let cropped = natural.clamp(1, width);
     let cropped = ((cropped + scale - 1) / scale * scale).min(width);
     let pixels = pixels
@@ -301,9 +382,186 @@ fn render_with(
     })
 }
 
+/// `text`'s width in `size` (logical pixels) and `bold`, as `measure` found
+/// it; `None` if it wasn't measured (English, which the panels are made
+/// for, no fonts yet, or a text filled in when shown, such as an app's name).
+/// One that wasn't, while other texts were (a language other than English),
+/// is asked for (`take_missing`).
+pub fn width(text: &str, size: u8, bold: bool) -> Option<i32> {
+    let widths = WIDTHS.locked().clone()?;
+    if widths.is_empty() {
+        return None;
+    }
+    let found = widths.get(&(size, bold)).and_then(|w| w.get(text)).copied();
+    if found.is_none() {
+        let mut missing = MISSING.locked();
+        let missing = &mut *missing;
+        let key = (text.to_string(), size, bold);
+        if missing.asked.len() < MISSING_LIMIT
+            && !missing.asked.contains(&key)
+            && !missing.on_their_way.contains(&key)
+        {
+            missing.asked.push(key);
+        }
+    }
+    found
+}
+
+/// The texts `width` didn't find since the last call, now on their way:
+/// to measure (`measure`) and add (`add_widths`).
+pub fn take_missing() -> Vec<(String, u8, bool)> {
+    let mut missing = MISSING.locked();
+    let asked = std::mem::take(&mut missing.asked);
+    missing.on_their_way.extend(asked.iter().cloned());
+    asked
+}
+
+/// `texts` from `take_missing` whose measurement didn't start (no thread):
+/// no longer on their way, the next layout that needs one asks again.
+pub fn give_back(texts: &[(String, u8, bool)]) {
+    MISSING
+        .locked()
+        .on_their_way
+        .retain(|key| !texts.contains(key));
+}
+
+/// A number for a new measurement: `set_widths` keeps only the latest's.
+pub fn next_measure() -> u64 {
+    MEASURE.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The measurement in use (for `add_widths`).
+pub fn current_measure() -> u64 {
+    MEASURE.load(Ordering::Relaxed)
+}
+
+/// Use `widths`, measured for `measure` (`next_measure`), unless a newer
+/// measurement was asked for since. Whether they're in use.
+pub fn set_widths(measure: u64, widths: Widths) -> bool {
+    if MEASURE.load(Ordering::Relaxed) != measure {
+        return false;
+    }
+    *WIDTHS.locked() = Some(Arc::new(widths));
+    let mut missing = MISSING.locked();
+    missing.asked.clear();
+    missing.on_their_way.clear();
+    true
+}
+
+/// Add `widths` of texts `take_missing` gave, measured while `measure` was
+/// in use, unless another is now. Whether they're in use.
+pub fn add_widths(measure: u64, widths: Widths) -> bool {
+    if MEASURE.load(Ordering::Relaxed) != measure {
+        return false;
+    }
+    let mut current = WIDTHS.locked();
+    let mut all: Widths = current.as_deref().cloned().unwrap_or_default();
+    let mut missing = MISSING.locked();
+    for (font, texts) in widths {
+        for (text, width) in texts {
+            let key = (text.clone(), font.0, font.1);
+            missing.on_their_way.retain(|k| *k != key);
+            all.entry(font).or_default().insert(text, width);
+        }
+    }
+    *current = Some(Arc::new(all));
+    true
+}
+
+/// The widths of `texts` in their sizes and weights, on one line, in
+/// logical pixels as `render_text` crops them; off the loop, as shaping
+/// may load a fallback font from disk (CJK). The fonts are locked for one
+/// text at a time: a title bar drawn on the loop meanwhile waits for one at
+/// most. Empty without fonts.
+pub fn measure(texts: &[(String, u8, bool)]) -> Widths {
+    let mut widths = Widths::new();
+    let Some(fonts) = FONTS.get() else {
+        return widths;
+    };
+    for (text, size, bold) in texts {
+        let Ok(mut fonts) = fonts.lock() else {
+            break;
+        };
+        let style = Style {
+            size: f32::from(*size),
+            bold: *bold,
+        };
+        let width = shaped_width(&mut fonts.system, text, style);
+        widths
+            .entry((*size, *bold))
+            .or_default()
+            .insert(text.clone(), width.ceil() as i32 + 1);
+    }
+    widths
+}
+
+/// How wide `text` is on one line in `style`, at scale 1, as
+/// `render_with` shapes it.
+fn shaped_width(system: &mut FontSystem, text: &str, style: Style) -> f32 {
+    let mut buffer = Buffer::new(system, Metrics::new(style.size, style.size * 2.0));
+    let mut buffer = buffer.borrow_with(system);
+    buffer.set_wrap(Wrap::None);
+    buffer.set_size(None, None);
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    buffer.set_text(&text, &attrs(style), Shaping::Advanced, None);
+    buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0, f32::max)
+}
+
+fn attrs(style: Style) -> Attrs<'static> {
+    Attrs::new()
+        .family(Family::SansSerif)
+        .weight(if style.bold {
+            cosmic_text::Weight::BOLD
+        } else {
+            cosmic_text::Weight::NORMAL
+        })
+}
+
+/// Whether `text` in `style` fits on one line `max_width` logical pixels
+/// wide, uncut ("…"), in fontconfig's sans-serif: for tests of text a panel
+/// must show whole. `None` without fonts.
+#[cfg(test)]
+pub(crate) fn fits(text: &str, style: Style, max_width: i32) -> Option<bool> {
+    let mut system = FontSystem::new();
+    if system.db().is_empty() {
+        return None;
+    }
+    follow_fontconfig(&mut system);
+    let mut fonts = prepare(system)?;
+    render_with(&mut fonts, text, [1.0; 3], max_width, 40, 1, style).map(|t| t.whole)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Texts taken to be measured are asked for once; if their measurement
+    /// never started (no thread), given back, the next layout asks again.
+    /// (The globals are shared with other tests' layouts: only this text's
+    /// entries are looked at.)
+    #[test]
+    fn texts_whose_measurement_never_started_are_asked_for_again() {
+        let text = "\u{1}a text only this test measures";
+        let key = (text.to_string(), 14, false);
+        let mut widths = Widths::new();
+        widths.entry((14, true)).or_default().insert("x".into(), 1);
+        assert!(set_widths(next_measure(), widths));
+        let taken = |key: &(String, u8, bool)| take_missing().contains(key);
+
+        assert_eq!(width(text, 14, false), None);
+        assert!(taken(&key), "asked for");
+        width(text, 14, false);
+        assert!(!taken(&key), "on its way: not asked twice");
+        give_back(std::slice::from_ref(&key));
+        width(text, 14, false);
+        assert!(taken(&key), "given back: asked again");
+    }
 
     #[test]
     fn no_fonts_means_no_title_text_rather_than_a_panic() {
@@ -346,6 +604,24 @@ mod tests {
         assert!(!use_sans_serif(&mut system, "No Such Family"));
         assert!(!use_sans_serif(&mut system, ""));
         assert_eq!(system.db().family_name(&Family::SansSerif), before);
+    }
+
+    /// A text cut to fit ("…") isn't whole: a title bar keeps a whole title
+    /// when its window widens (`decoration.rs`), and a cut one would stay cut.
+    #[test]
+    fn a_text_cut_to_fit_is_not_whole() {
+        let style = Style {
+            size: 22.0,
+            bold: true,
+        };
+        let long = "Allow wf-recorder to capture your screen and windows?";
+        let (Some(cut), Some(roomy)) = (fits(long, style, 400), fits(long, style, 2000)) else {
+            eprintln!("no fonts: skipped");
+            return;
+        };
+        assert!(!cut, "cut to 400 px, yet whole");
+        assert!(roomy);
+        assert_eq!(fits("short", style, 400), Some(true));
     }
 
     /// A title as wide as `i32::MAX` px (scaled, it overflows) or with no

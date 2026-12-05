@@ -1,5 +1,7 @@
 //! Shake to find the pointer (`shake_cursor.rs`): the cursor grows while
-//! it's shaken and shrinks back after, drawn bigger around its hotspot.
+//! it's shaken and shrinks back after, drawn bigger around its hotspot. The
+//! cursor hidden while typing or after a while without pointer input
+//! (`cursor_hide.rs`).
 
 mod common;
 
@@ -184,4 +186,116 @@ fn the_cursor_theme_and_size_have_defaults() {
     let state = start("").state();
     assert_eq!(state["pointer"]["cursor_theme"], "default");
     assert_eq!(state["pointer"]["cursor_size"], 24);
+}
+
+/// A window and, over it at the returned point, a client's cursor surface:
+/// 16 px of white from the hotspot. The window's color at 30 px from it.
+fn white_cursor_over_a_window(pila: &mut TestPila, client: &Client) -> (f64, f64, [u8; 4]) {
+    client.window("a").size(500, 400).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    let (px, py) = ((x + 300) as f64, (y + 150) as f64);
+    pila.move_to(px, py);
+    client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
+    let serial = client.lock().pointer_enter_serial;
+    let cursor = {
+        let compositor = client.lock().compositor.clone().unwrap();
+        let surface = compositor.create_surface(&client.qh, ());
+        let shm = client.lock().shm.clone().unwrap();
+        common::client::paint(&shm, &client.qh, &surface, WHITE, (16, 16));
+        surface
+    };
+    let pointer = client.lock().pointer.clone().expect("a pointer");
+    pointer.set_cursor(serial, Some(&cursor), 0, 0);
+    client.flush();
+    pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
+    pila.wait_pixel(px + 8.0, py + 8.0, WHITE);
+    let window = pila.pixel(px + 30.0, py + 30.0);
+    (px, py, window)
+}
+
+fn cursor(state: &Value) -> &str {
+    state["pointer"]["cursor"].as_str().unwrap()
+}
+
+/// `hide-when-typing`: a key that reaches a window (not a modifier alone)
+/// hides the cursor, drawn or not; the pointer moving shows it again, as
+/// the client last set it.
+#[test]
+fn typing_hides_the_cursor_until_the_pointer_moves() {
+    let mut pila = start("[cursor]\nhide-when-typing = true\n");
+    let client = pila.client();
+    let (px, py, window) = white_cursor_over_a_window(&mut pila, &client);
+    pila.key("Shift");
+    pila.stays("shown after a modifier", Duration::from_millis(200), |s| {
+        cursor(s) == "surface"
+    });
+    pila.key("a");
+    pila.wait("hidden", |s| cursor(s) == "hidden");
+    pila.wait_pixel(px + 8.0, py + 8.0, window);
+    pila.move_by(1.0, 0.0);
+    pila.wait("shown", |s| cursor(s) == "surface");
+    pila.wait_pixel(px + 9.0, py + 8.0, WHITE);
+    // Hidden again, the client's change waits for it to show.
+    pila.key("a");
+    pila.wait("hidden again", |s| cursor(s) == "hidden");
+    let serial = client.lock().pointer_enter_serial;
+    let pointer = client.lock().pointer.clone().expect("a pointer");
+    pointer.set_cursor(serial, None, 0, 0);
+    client.flush();
+    client.roundtrip();
+    pila.move_by(1.0, 0.0);
+    pila.stays(
+        "the client's hidden cursor",
+        Duration::from_millis(200),
+        |s| cursor(s) == "hidden",
+    );
+    pila.wait_pixel(px + 10.0, py + 8.0, window);
+}
+
+#[test]
+fn typing_leaves_the_cursor_by_default() {
+    let mut pila = start("");
+    let client = pila.client();
+    white_cursor_over_a_window(&mut pila, &client);
+    pila.key("a");
+    pila.stays("shown", Duration::from_millis(300), |s| {
+        cursor(s) == "surface"
+    });
+}
+
+/// `hide-after-inactive-ms`: no pointer input for that long hides the
+/// cursor; the pointer moving shows it again, and starts counting anew.
+#[test]
+fn the_cursor_hides_after_the_pointer_rests() {
+    let mut pila = start("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.move_to(640.0, 400.0);
+    pila.wait("hidden", |s| cursor(s) == "hidden");
+    pila.move_by(5.0, 0.0);
+    pila.wait("shown", |s| cursor(s) == "default");
+    // Moving keeps it shown.
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(150));
+        pila.move_by(5.0, 0.0);
+        assert_eq!(cursor(&pila.state()), "default");
+    }
+    pila.wait("hidden after resting", |s| cursor(s) == "hidden");
+}
+
+/// `hide-after-inactive-ms` counts from the start too: a pointer never used
+/// since hides.
+#[test]
+fn the_cursor_hides_after_resting_since_the_start() {
+    let mut pila = start("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.wait("hidden", |s| cursor(s) == "hidden");
+}
+
+/// A reload that shortens `hide-after-inactive-ms` counts the new time, not
+/// the rest of the old one.
+#[test]
+fn a_reload_shortening_the_rest_before_hiding_applies_at_once() {
+    let mut pila = start("[cursor]\nhide-after-inactive-ms = 600000\n");
+    pila.move_to(640.0, 400.0);
+    pila.write_config("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.wait("hidden", |s| cursor(s) == "hidden");
 }

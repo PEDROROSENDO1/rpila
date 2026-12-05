@@ -1,0 +1,417 @@
+# The texts Pila shows, to translate into po/<language>.po.
+# Written by the tests: PILA_UPDATE_POT=1 cargo test --lib i18n
+# A {name} in braces is filled in by Pila: keep it as it is.
+msgid ""
+msgstr ""
+"Project-Id-Version: pila\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: src/shortcuts_view.rs
+msgid "A few keys to get going"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "All screens"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "All the shortcuts"
+msgstr ""
+
+#: src/permissions.rs
+msgid "Allow"
+msgstr ""
+
+#: src/permissions.rs
+msgid "Allow an unknown program to capture your screen?"
+msgstr ""
+
+#: src/permissions.rs
+msgid "Allow {program} to capture your screen?"
+msgstr ""
+
+#: src/permissions.rs
+msgid "Allowed until you log out. To always allow it, add a [[permission]] rule."
+msgstr ""
+
+#: src/window_menu.rs
+msgid "Always on top"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "An app asks for a screenshot"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "An app asks for shortcuts"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "An app asks to share a screen"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "An app asks to share a screen or a window"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "An app asks to share a window"
+msgstr ""
+
+#: src/app_shortcuts.rs src/quit_dialog.rs src/share_picker.rs
+msgid "Cancel"
+msgstr ""
+
+#: src/tray.rs
+msgid "Capturing the screen"
+msgstr ""
+
+#: src/color_pick.rs
+msgid "Click to pick a color"
+msgstr ""
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Close"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Close a window"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "Config not reloaded"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "Config reloaded"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "Config reloaded with a warning"
+msgstr ""
+
+#: src/main.rs
+msgid "Config warning"
+msgstr ""
+
+#: src/permissions.rs
+msgid "Deny"
+msgstr ""
+
+#: src/share_region.rs
+msgid "Drag over what to share"
+msgstr ""
+
+#: src/share_region.rs
+msgid "Drag over what to take"
+msgstr ""
+
+#: src/quit_dialog.rs
+msgid "Every window will close."
+msgstr ""
+
+#: src/permissions.rs
+msgid "Executable path unavailable"
+msgstr ""
+
+#: src/window_menu.rs
+msgid "Force close"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Fullscreen"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Go to one"
+msgstr ""
+
+#: src/missing_program.rs
+msgid "Install it (package {package}), or change the command that needs it in the configuration: “{command}”"
+msgstr ""
+
+#: src/missing_program.rs
+msgid "Install it, or change the command that needs it in the configuration: “{command}”"
+msgstr ""
+
+#: src/main.rs
+msgid "Invalid config, using the defaults"
+msgstr ""
+
+#: src/permissions.rs
+msgid "It will be able to see everything on your screen, and any window."
+msgstr ""
+
+#: src/share_picker.rs
+msgid "It will get a picture of what you pick, without the pointer."
+msgstr ""
+
+#: src/share_picker.rs
+msgid "It will see everything in what you pick until it stops sharing."
+msgstr ""
+
+#: src/share_picker.rs
+msgid "It will see everything the screen shows until it stops sharing."
+msgstr ""
+
+#: src/config_reload.rs
+msgid "Keyboard config not applied"
+msgstr ""
+
+#: src/state.rs
+msgid "Keyboard layout not found"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Launcher"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Lock the screen"
+msgstr ""
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Maximize"
+msgstr ""
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Minimize"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Mouse"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Move a window"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Move the window there"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "No screen would be on"
+msgstr ""
+
+#: src/not_responding.rs
+msgid "Not responding"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "Not set"
+msgstr ""
+
+#: src/window_menu.rs
+msgid "On all workspaces"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Open a terminal"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Open the launcher"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Overview"
+msgstr ""
+
+#: src/quit_dialog.rs src/shortcuts_view.rs
+msgid "Quit"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Quit Pila"
+msgstr ""
+
+#: src/quit_dialog.rs
+msgid "Quit Pila?"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Region"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Remember: share this with the app again without asking"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Remember: share this with {app} again without asking"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Resize it"
+msgstr ""
+
+#: src/window_menu.rs
+msgid "Restore"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "Save"
+msgstr ""
+
+#: src/tray.rs
+msgid "Screen capture"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Screens"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Settings: {path}"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Share"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Share a screen with {app}"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Share a window with {app}"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Share with {app}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Shortcuts"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "Shortcuts for {app}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Show the desktop"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Snap to halves"
+msgstr ""
+
+#: src/tray.rs
+msgid "Stop {capture}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Switch windows"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Take"
+msgstr ""
+
+#: src/share_picker.rs
+msgid "Take a screenshot for {app}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Terminal"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "They work whichever window has the keyboard. Pick one and press its keys."
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Welcome to Pila"
+msgstr ""
+
+#: src/share_picker.rs src/shortcuts_view.rs
+msgid "Windows"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "Workspaces"
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "another app"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "drag"
+msgstr ""
+
+#: src/capture_indicator.rs
+msgid "region of {output} {geometry}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "right drag"
+msgstr ""
+
+#: src/capture_indicator.rs
+msgid "screen {output}"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "wheel ←"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "wheel ↑"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "wheel →"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "wheel ↓"
+msgstr ""
+
+#: src/capture_indicator.rs
+msgid "window {app_id}"
+msgstr ""
+
+#: src/capture_indicator.rs
+msgid "{app} ({what}, {protocol})"
+msgstr ""
+
+#: src/state.rs
+msgid "{keymap}: using the default keymap. Check [keyboard] in the config."
+msgstr ""
+
+#: src/config_reload.rs
+msgid "{keymap}: xkbcommon doesn't know it; keeping the current keymap."
+msgstr ""
+
+#: src/app_shortcuts.rs
+msgid "{keys} is {owner}'s"
+msgstr ""
+
+#: src/shortcuts_view.rs
+msgid "{key} (tap)"
+msgstr ""
+
+#: src/config_reload.rs
+msgid "{output} stays on: the config would turn every screen off."
+msgstr ""
+
+#: src/missing_program.rs
+msgid "{program} isn't installed"
+msgstr ""
+
+#: src/share_region.rs
+msgid "{size}: let go to share it"
+msgstr ""
+
+#: src/share_region.rs
+msgid "{size}: let go to take it"
+msgstr ""
+
+#: src/not_responding.rs
+msgid "{title} (not responding)"
+msgstr ""

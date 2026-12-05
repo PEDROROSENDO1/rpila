@@ -115,6 +115,34 @@ fn mod_right_drag_resizes_from_the_nearest_corner() {
     assert!(client.buttons().is_empty());
 }
 
+/// A window its app unmaps while it's being resized gets no configure when
+/// the resize ends: an unmapped toplevel must commit again first, and an
+/// app answering it would map itself again (a window Pila lost track of).
+#[test]
+fn a_window_unmapped_mid_resize_gets_no_configure_and_stays_unmapped() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x + w - 50) as f64, (y + h - 50) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    client.unmap(window);
+    pila.wait("a unmapped", |s| window_in(s, "a").is_none());
+    let configures = client.configures(window).len();
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("the grab over", |s| s["pointer"]["grab"].is_null());
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(
+        client.configures(window).len(),
+        configures,
+        "configured unmapped"
+    );
+    pila.stays("a unmapped", std::time::Duration::from_millis(200), |s| {
+        window_in(s, "a").is_none()
+    });
+}
+
 #[test]
 fn a_resize_waits_for_the_client_to_ack_before_its_next_configure() {
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
@@ -286,6 +314,55 @@ fn a_resize_respects_the_minimum_size() {
     pila.key_release("Super");
 }
 
+/// A window with Pila's title bar is never resized narrower than the bar's
+/// buttons, with the pointer or the keyboard: they'd be drawn left of the
+/// window, and minimize couldn't be clicked. One drawing its own
+/// decorations has no such floor (`bindings::keyboard_resizes_stop_at_40`).
+#[test]
+fn a_window_with_a_title_bar_is_no_narrower_than_its_buttons() {
+    // The three buttons, 36 px each, and the title's padding on both sides.
+    const NARROWEST: i64 = 3 * 36 + 2 * 10;
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    let outside = pila.pixel((x - 3) as f64, (y - BAR / 2) as f64);
+    pila.move_to((x + w - 10) as f64, (y + h - 10) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a move or resize grab", |s| {
+        matches!(s["pointer"]["grab"].as_str(), Some("move" | "resize"))
+    });
+    pila.move_by(-(w as f64) + 5.0, -(h as f64) + 5.0);
+    client.wait_configure(window, "the narrowest", |c| {
+        c.size.0 == NARROWEST as i32 && c.has(states::RESIZING)
+    });
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("as narrow as the buttons", |s| {
+        window_in(s, "a").unwrap()["geometry"]["w"] == NARROWEST
+    });
+    assert!(
+        client
+            .configures(window)
+            .iter()
+            .all(|c| c.size.0 == 0 || c.size.0 >= NARROWEST as i32),
+        "{:?}",
+        client.configures(window)
+    );
+    pila.settle();
+    assert_eq!(
+        pila.pixel((x - 3) as f64, (y - BAR / 2) as f64),
+        outside,
+        "drawn left of the window"
+    );
+
+    // The keyboard stops there too.
+    pila.combo("Super+Ctrl+Left");
+    pila.stays(
+        "as narrow as the buttons",
+        std::time::Duration::from_millis(200),
+        |s| window_in(s, "a").unwrap()["geometry"]["w"] == NARROWEST,
+    );
+}
+
 #[test]
 fn the_invisible_border_resizes() {
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
@@ -303,6 +380,35 @@ fn the_invisible_border_resizes() {
         rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
     });
     pila.release("left");
+}
+
+/// A window maximized before it acks the end of a resize from its left edge
+/// fills the output: the resize's last move (keeping its right edge where
+/// it was) doesn't apply to the maximized commit.
+#[test]
+fn a_window_maximized_before_its_resize_ends_fills_the_output() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.wait("a resize cursor", |s| s["pointer"]["cursor"] == "w-resize");
+    pila.press("left");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(-50.0, 0.0);
+    client.wait_configure(window, "wider", |c| c.size == (450, 300));
+    pila.wait("resized leftwards", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+    });
+    // A busy app: it acks neither the resize's end nor the maximize yet.
+    client.set_auto_ack(window, false);
+    pila.release("left");
+    client.wait_configure(window, "the resize's end", |c| !c.has(states::RESIZING));
+    pila.combo("Super+m");
+    client.wait_configure(window, "maximized", |c| {
+        c.has(states::MAXIMIZED) && c.size == (1280, 800 - BAR as i32)
+    });
+    client.ack(window);
+    pila.wait("maximized at the output's top left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+    });
 }
 
 #[test]
@@ -350,6 +456,23 @@ fn a_client_can_start_a_move_while_its_button_is_held() {
     pila.release("left");
 }
 
+/// A window closed under a held button lets the pointer go at its next
+/// motion: the click's grab, on a surface that's gone, ends (Smithay drops a
+/// grab whose focus isn't alive, `PointerFocus`'s `IsAlive`), so what's under
+/// the pointer gets it before the button is let go.
+#[test]
+fn a_window_closed_under_a_held_button_lets_the_pointer_go() {
+    let (mut pila, client, window, (x, y, ..)) = one_window(Decorations::Server);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    pila.press("left");
+    pila.wait("the click's grab", |s| s["pointer"]["grab"] == "click");
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.move_by(5.0, 5.0);
+    pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    pila.release("left");
+}
+
 #[test]
 fn a_client_cant_start_a_move_without_a_held_button() {
     let (mut pila, client, window, _) = one_window(Decorations::Client);
@@ -385,6 +508,84 @@ fn a_client_can_start_a_resize() {
     pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
     pila.move_by(20.0, 10.0);
     client.wait_configure(window, "bigger", |c| c.size == (420, 310));
+    pila.release("left");
+}
+
+/// An app that asks to move its window on the press (Qt's title bars do)
+/// and is released without a motion still gets the release, and keeps the
+/// pointer: a double click on its title bar works. A motion then moves.
+#[test]
+fn a_move_asked_for_on_the_press_waits_for_a_motion() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Client);
+    let press_and_ask = |pila: &mut TestPila| {
+        pila.move_to((x + 100) as f64, (y + 10) as f64);
+        let presses = client.buttons().len();
+        pila.press("left");
+        client.wait("the press", |s| {
+            s.events
+                .iter()
+                .filter(|e| matches!(e, common::client::Ev::Button { .. }))
+                .count()
+                > presses
+        });
+        let serial = client.last_serial();
+        let seat = client.seat();
+        client.request(window, |t| t._move(&seat, serial));
+        client.roundtrip();
+        pila.settle();
+    };
+    press_and_ask(&mut pila);
+    pila.release("left");
+    client.wait("the release", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: false, .. }))
+    });
+    let state = pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
+    assert_eq!(state["pointer"]["focus"], "a");
+    assert_eq!(
+        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+
+    press_and_ask(&mut pila);
+    pila.move_by(30.0, 20.0);
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(30.0, 20.0);
+    pila.wait("moved", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x + 60, y + 40, w, h)
+    });
+    pila.release("left");
+    pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
+}
+
+/// An app asking twice for the same resize (Steam does) gets one: it stays
+/// told it's resizing, and a resize from the top-left corner still moves
+/// the window as it grows.
+#[test]
+fn a_resize_asked_for_twice_is_one_resize() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Client);
+    pila.move_to((x + 5) as f64, (y + 5) as f64);
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Button { pressed: true, .. }))
+    });
+    let serial = client.last_serial();
+    let seat = client.seat();
+    client.request(window, |t| t.resize(&seat, serial, ResizeEdge::TopLeft));
+    client.request(window, |t| t.resize(&seat, serial, ResizeEdge::TopLeft));
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.settle();
+    client.roundtrip();
+    pila.move_by(-20.0, -10.0);
+    client.wait_configure(window, "bigger, resizing", |c| {
+        c.size == (w as i32 + 20, h as i32 + 10) && c.has(states::RESIZING)
+    });
+    pila.wait("grown up and left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 20, y - 10, w + 20, h + 10)
+    });
     pila.release("left");
 }
 
@@ -712,4 +913,221 @@ fn a_filled_gtk_window_dragged_by_its_header_comes_back_under_the_pointer() {
         assert_eq!(a["maximized"], false, "{what}");
         assert!(a["snapped"].is_null(), "{what}");
     }
+}
+
+/// Escape during a move puts the window back where it was, as on other
+/// desktops, and drops a snap preview; the rest of the drag, until the
+/// button is let go, moves nothing. The app never sees the Escape.
+#[test]
+fn escape_puts_a_moved_window_back() {
+    let (mut pila, client, _, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.move_to((x + 20) as f64, (y - BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(0.0, 300.0);
+    pila.wait("a preview", |s| !s["snap_preview"].is_null());
+    pila.key("Escape");
+    pila.wait("back, without a preview", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h) && s["snap_preview"].is_null()
+    });
+    pila.move_by(60.0, 40.0);
+    pila.stays("still back", std::time::Duration::from_millis(200), |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h)
+    });
+    pila.release("left");
+    let state = pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    let a = window_in(&state, "a").unwrap();
+    assert_eq!(rect(&a["geometry"]), (x, y, w, h));
+    assert_eq!(a["snapped"], Value::Null);
+    client.roundtrip();
+    assert!(client.keys().is_empty());
+    assert!(client.buttons().is_empty());
+}
+
+/// A maximized window a drag restored is maximized again by Escape, and
+/// keeps the size and place it had to go back to.
+#[test]
+fn escape_maximizes_again_a_window_dragged_out_of_maximized() {
+    const BUTTON: i64 = 36;
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.click_at((x + w - BUTTON - BUTTON / 2) as f64, (y - BAR / 2) as f64);
+    pila.wait("maximized", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    client.wait_configure(window, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(0.0, 150.0);
+    pila.wait("restored by the drag", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+    });
+    pila.key("Escape");
+    pila.wait("maximized again", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    client.wait_configure(window, "maximized again", |c| c.has(states::MAXIMIZED));
+    // Its restore button brings back the size and place it had.
+    pila.settle();
+    client.roundtrip();
+    pila.click_at((1280 - BUTTON - BUTTON / 2) as f64, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == false && rect(&a["geometry"]) == (x, y, w, h)
+    });
+}
+
+/// Escape during a resize gives the window back its size and place; the
+/// rest of the drag resizes nothing.
+#[test]
+fn escape_puts_a_resized_window_back() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    // The left edge, so the window moves as well as grows.
+    pila.move_to((x - 3) as f64, (y + h / 2) as f64);
+    pila.press("left");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(-50.0, 0.0);
+    client.wait_configure(window, "wider", |c| c.size == (450, 300));
+    pila.wait("resized", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+    });
+    pila.key("Escape");
+    client.wait_configure(window, "its size again", |c| c.size == (400, 300));
+    pila.wait("back", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w, h)
+    });
+    pila.move_by(-30.0, 0.0);
+    pila.release("left");
+    let last = client.wait_configure(window, "resize over", |c| !c.has(states::RESIZING));
+    assert_eq!(last.size, (400, 300));
+    client.roundtrip();
+    let state = pila.settle();
+    assert_eq!(
+        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        (x, y, w, h)
+    );
+    assert!(client.keys().is_empty());
+}
+
+/// A snapped window a drag took off its half is snapped again by Escape,
+/// and snapping that side again still gives back its size and place from
+/// before the snap.
+#[test]
+fn escape_snaps_again_a_window_dragged_off_its_half() {
+    let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
+    pila.combo("Super+Left");
+    pila.wait("snapped left", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && a["geometry"]["w"] == 640
+    });
+    client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(100.0, 150.0);
+    pila.wait("off its half", |s| {
+        window_in(s, "a").unwrap()["snapped"].is_null()
+    });
+    pila.key("Escape");
+    pila.wait("snapped again", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && rect(&a["geometry"]) == (0, BAR, 640, 800 - BAR)
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    pila.settle();
+    client.roundtrip();
+    pila.combo("Super+Left");
+    pila.wait("back as before the snap", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"].is_null() && rect(&a["geometry"]) == (x, y, w, h)
+    });
+}
+
+/// A window on A (1280x800, left) of two outputs, B (1024x768) to its right.
+fn one_window_on_a_of_two() -> (TestPila, Client, common::client::Window) {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("a");
+    (pila, client, window)
+}
+
+/// Escape after a maximized window was dragged out of maximized onto the
+/// other output maximizes it again on the output it was on, not the one the
+/// drag took it to.
+#[test]
+fn escape_maximizes_again_on_the_output_it_was_on() {
+    let (mut pila, client, window) = one_window_on_a_of_two();
+    pila.combo("Super+Up");
+    pila.wait("maximized on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && a["geometry"]["w"] == 1280
+    });
+    client.wait_configure(window, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(0.0, 150.0);
+    pila.wait("restored by the drag", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+    });
+    pila.move_to(1280.0 + 500.0, 300.0);
+    pila.wait("on B", |s| {
+        window_in(s, "a").unwrap()["geometry"]["x"]
+            .as_i64()
+            .unwrap()
+            >= 1280
+    });
+    pila.key("Escape");
+    pila.wait("maximized again on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["maximized"] == true && rect(&a["geometry"]).0 == 0 && a["geometry"]["w"] == 1280
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+}
+
+/// The same for a snapped window: Escape snaps it again on its own output.
+#[test]
+fn escape_snaps_again_on_the_output_it_was_on() {
+    let (mut pila, client, window) = one_window_on_a_of_two();
+    pila.combo("Super+Left");
+    pila.wait("snapped left on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && a["geometry"]["w"] == 640
+    });
+    client.wait_configure(window, "tiled", |c| c.has(states::TILED_LEFT));
+    pila.move_to(300.0, (BAR / 2) as f64);
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(100.0, 150.0);
+    pila.wait("off its half", |s| {
+        window_in(s, "a").unwrap()["snapped"].is_null()
+    });
+    pila.move_to(1280.0 + 500.0, 300.0);
+    pila.wait("on B", |s| {
+        window_in(s, "a").unwrap()["geometry"]["x"]
+            .as_i64()
+            .unwrap()
+            >= 1280
+    });
+    pila.key("Escape");
+    pila.wait("snapped again on A", |s| {
+        let a = window_in(s, "a").unwrap();
+        a["snapped"] == "left" && rect(&a["geometry"]) == (0, BAR, 640, 800 - BAR)
+    });
+    pila.release("left");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
 }

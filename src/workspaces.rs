@@ -38,6 +38,8 @@ use crate::{
 pub struct Workspaces {
     /// The workspace shown, counted from 0.
     pub active: usize,
+    /// The one shown before it, for `workspace back`; none until a switch.
+    pub previous: Option<usize>,
     /// Windows on the other workspaces, out of the `Space`, back to front.
     pub parked: Vec<Window>,
 }
@@ -89,13 +91,19 @@ pub(crate) fn is_override_redirect(window: &Window) -> bool {
         .is_some_and(|x11| x11.is_override_redirect())
 }
 
-/// The workspace `target` names, from `active` out of `count`; `None` if
-/// there's no such workspace.
-pub fn resolve(target: WorkspaceTarget, active: usize, count: usize) -> Option<usize> {
+/// The workspace `target` names, from `active` (shown after `previous`)
+/// out of `count`; `None` if there's no such workspace.
+pub fn resolve(
+    target: WorkspaceTarget,
+    active: usize,
+    previous: Option<usize>,
+    count: usize,
+) -> Option<usize> {
     let index = match target {
         WorkspaceTarget::Index(index) => index,
         WorkspaceTarget::Next => active + 1,
         WorkspaceTarget::Prev => active.checked_sub(1)?,
+        WorkspaceTarget::Back => previous?,
     };
     (index < count).then_some(index)
 }
@@ -123,21 +131,35 @@ impl Pila {
 
     /// Go to the workspace `target` names (a binding or gesture).
     pub fn go_to_workspace(&mut self, target: WorkspaceTarget) {
-        let (active, count) = (self.workspaces.active, self.config.workspaces);
-        if let Some(index) = resolve(target, active, count) {
+        if let Some(index) = self.resolve_workspace(target) {
             self.switch_workspace(index);
         }
     }
 
+    /// The workspace `target` names, as things are.
+    fn resolve_workspace(&self, target: WorkspaceTarget) -> Option<usize> {
+        let workspaces = &self.workspaces;
+        resolve(
+            target,
+            workspaces.active,
+            workspaces.previous,
+            self.config.workspaces,
+        )
+    }
+
     /// Move the focused window to the workspace `target` names, staying on
-    /// this one. Not while that window is being moved or resized.
-    pub fn move_focused_to_workspace(&mut self, target: WorkspaceTarget) {
-        let (active, count) = (self.workspaces.active, self.config.workspaces);
-        let (Some(window), Some(index)) = (self.focused_window(), resolve(target, active, count))
+    /// this one, or with `follow` going there too (the window keeps the
+    /// focus: it's the most recent there). Not while that window is being
+    /// moved or resized.
+    pub fn move_focused_to_workspace(&mut self, target: WorkspaceTarget, follow: bool) {
+        let (Some(window), Some(index)) = (self.focused_window(), self.resolve_workspace(target))
         else {
             return;
         };
         self.move_window_to_workspace(&window, index);
+        if follow && self.workspace_of(&window) == index {
+            self.switch_workspace(index);
+        }
     }
 
     /// Move `window` (with its transient family) from the active workspace
@@ -176,7 +198,7 @@ impl Pila {
         }
         debug!(index, "switching workspace");
         self.close_window_menu();
-        self.show_workspace(index);
+        self.show_workspace(index, true);
     }
 
     /// If `window` is on another workspace, switch to that one (before
@@ -188,8 +210,16 @@ impl Pila {
         }
     }
 
-    /// The window pila is moving or resizing with the pointer, if any.
+    /// The window the pointer holds, if any: one Pila is moving or resizing,
+    /// or one an app's drag carries (`toplevel_drag.rs`).
     pub(crate) fn grabbed_window(&self) -> Option<Window> {
+        self.pointer_grab_window()
+            .or_else(|| self.toplevel_drags.dragged().cloned())
+    }
+
+    /// The window Pila's own grab moves or resizes (not an app's drag,
+    /// whose Escape is the app's).
+    pub(crate) fn pointer_grab_window(&self) -> Option<Window> {
         self.seat.get_pointer()?.with_grab(|_, grab| {
             if let Some(grab) = grab.downcast_ref::<MoveSurfaceGrab>() {
                 Some(grab.window.clone())
@@ -203,8 +233,10 @@ impl Pila {
     /// Swap the shown windows for workspace `index`'s, then focus the most
     /// recent one there. A window being moved or resized comes along (so a
     /// drag can carry it to another workspace); other pointer grabs (a
-    /// client's drag and drop, a click held down) carry on untouched.
-    fn show_workspace(&mut self, index: usize) {
+    /// client's drag and drop, a click held down) carry on untouched. The
+    /// windows leaving slide out if `slide`: not when they're about to come
+    /// back on `index` (`apply_workspace_count`).
+    fn show_workspace(&mut self, index: usize, slide: bool) {
         // A Mod+Tab in progress ends on the window it's at.
         self.end_switch();
         self.dismiss_popup_grab();
@@ -218,10 +250,17 @@ impl Pila {
             .collect();
         // Each output's picture of the windows leaving, for the slide; the
         // overview shows the new ones in their places at once.
-        if !self.overview_open() {
+        if !slide {
+            // Nor does one still running go on, over windows that stay.
+            let running = self.workspace_slide.take();
+            self.retire_slide(running);
+        } else if !self.overview_open() {
             self.start_workspace_slide(index, staying.clone());
         }
         let from = self.workspaces.active;
+        if from != index {
+            self.workspaces.previous = Some(from);
+        }
         let shown: Vec<Window> = self
             .space
             .elements()
@@ -316,10 +355,25 @@ impl Pila {
                 self.space
                     .elements()
                     .rev()
-                    .find(|w| !is_override_redirect(w))
+                    .find(|w| !is_override_redirect(w) && !crate::xwayland::takes_no_input(w))
                     .cloned()
             });
         self.focus_window(next, SERIAL_COUNTER.next_serial());
+    }
+
+    /// The focused window closed: the window it was set on (a dialog's,
+    /// `transient_parent`, looked up before it went) if that's on the
+    /// screen and takes input, though another was focused since; else
+    /// `focus_recent_window` (`focus_window` only raises one that takes no
+    /// input, which would leave the keyboard on the window that closed).
+    pub(crate) fn focus_after_closing(&mut self, parent: Option<Window>) {
+        match parent
+            .filter(|p| self.space.elements().any(|w| w == p))
+            .filter(|p| !crate::xwayland::takes_no_input(p))
+        {
+            Some(parent) => self.focus_window(Some(parent), SERIAL_COUNTER.next_serial()),
+            None => self.focus_recent_window(),
+        }
     }
 
     /// Forget a window off the `Space` (parked or minimized) whose client
@@ -336,6 +390,15 @@ impl Pila {
     /// workspaces that are gone move to the last one left.
     pub fn apply_workspace_count(&mut self) {
         let last = self.config.workspaces - 1;
+        let active_gone = self.workspaces.active > last;
+        // Before the switch below gives the focus to a window of `last`.
+        let focused = self.focused_window();
+        if active_gone {
+            // Even while locked: the active workspace must exist. First, so
+            // that the windows it parks are moved below with the others,
+            // and with no slide: they're back on screen at once.
+            self.show_workspace(last, false);
+        }
         for window in self.off_space_windows() {
             let data = on_workspace(window);
             if data.index.get() > last {
@@ -343,31 +406,44 @@ impl Pila {
             }
         }
         self.workspaces.parked.retain(IsAlive::alive);
-        if self.workspaces.active > last {
-            // Even while locked: the active workspace must exist.
-            self.show_workspace(last);
-        } else {
-            // Windows moved onto the active workspace come on screen.
-            self.unpark_active();
-            self.refresh_pointer_focus();
-            self.refresh_workspaces();
-            self.queue_redraw();
+        // Windows moved onto the active workspace come on screen, below
+        // those on top.
+        self.unpark_active();
+        if active_gone {
+            // The window that had the focus on the workspace gone came
+            // along, and keeps it: not the one `last` had most recent.
+            match focused.filter(|window| self.space.elements().any(|w| w == window)) {
+                Some(window) => self.focus_window(Some(window), SERIAL_COUNTER.next_serial()),
+                None => self.focus_arriving_window(),
+            }
         }
+        self.keep_on_top();
+        self.refresh_pointer_focus();
+        self.refresh_workspaces();
+        self.queue_redraw();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::resolve;
-    use crate::config::WorkspaceTarget::{Index, Next, Prev};
+    use crate::config::WorkspaceTarget::{Back, Index, Next, Prev};
 
     #[test]
     fn targets_resolve_without_wrapping() {
-        assert_eq!(resolve(Index(2), 0, 4), Some(2));
-        assert_eq!(resolve(Index(4), 0, 4), None);
-        assert_eq!(resolve(Next, 2, 4), Some(3));
-        assert_eq!(resolve(Next, 3, 4), None);
-        assert_eq!(resolve(Prev, 1, 4), Some(0));
-        assert_eq!(resolve(Prev, 0, 4), None);
+        assert_eq!(resolve(Index(2), 0, None, 4), Some(2));
+        assert_eq!(resolve(Index(4), 0, None, 4), None);
+        assert_eq!(resolve(Next, 2, None, 4), Some(3));
+        assert_eq!(resolve(Next, 3, None, 4), None);
+        assert_eq!(resolve(Prev, 1, None, 4), Some(0));
+        assert_eq!(resolve(Prev, 0, None, 4), None);
+    }
+
+    #[test]
+    fn back_is_the_workspace_shown_before() {
+        assert_eq!(resolve(Back, 0, Some(2), 4), Some(2));
+        assert_eq!(resolve(Back, 0, None, 4), None);
+        // One gone since (fewer workspaces now).
+        assert_eq!(resolve(Back, 0, Some(5), 4), None);
     }
 }

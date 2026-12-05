@@ -10,7 +10,8 @@
 //! built. A configuration is checked against the snapshot (`test`) and,
 //! for `apply`, turned into `[[output]]`-style overrides
 //! (`Pila::outputs.overrides`) that go through the same path as the config
-//! file (`apply_outputs`); editing a monitor's `[[output]]` section drops
+//! file (`apply_outputs`), kept for the monitors connected
+//! (`saved_outputs.rs`); editing a monitor's `[[output]]` section drops
 //! its override. Nested, only the scale can change.
 
 use std::collections::HashMap;
@@ -114,6 +115,11 @@ pub struct Outputs {
     /// `[[output]]`, by output name.
     pub management: OutputManagement,
     pub overrides: HashMap<String, crate::config::OutputConfig>,
+    /// What tools set, kept for each set of monitors (`saved_outputs.rs`),
+    /// the set connected now, and whether this pila writes them down.
+    pub saved: crate::saved_outputs::Saved,
+    pub monitor_set: Option<String>,
+    pub save_outputs: bool,
     /// The monitor on each output that says which it is, by output name
     /// (`edid.rs`).
     pub monitors: HashMap<String, crate::edid::Monitor>,
@@ -121,8 +127,60 @@ pub struct Outputs {
     pub gamma: crate::gamma_control::GammaControls,
     /// Clients watching or setting outputs' power (`output_power.rs`).
     pub power: crate::output_power::OutputPowers,
-    /// Outputs `power-off-monitors` turned off, back on with any input.
-    pub off_until_input: Vec<smithay::output::Output>,
+    /// Outputs `power-off-monitors` turned off, back on with any input, by
+    /// name: one that drops off and comes back meanwhile (a DisplayPort
+    /// monitor, seconds after it's off) comes back off
+    /// (`Pila::keep_off_until_input`).
+    pub off_until_input: Vec<String>,
+    /// A laptop's lid is closed (libinput's lid switch): with a monitor
+    /// on, the built-in screen is off (`Pila::effective_output_config`).
+    pub lid_closed: bool,
+    /// Each output's place and size as windows were last fit to them, by
+    /// name: windows follow an output that moved (`Pila::follow_outputs`).
+    pub places: HashMap<String, smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
+}
+
+/// A laptop's built-in screen, by its connector type.
+pub fn is_internal(name: &str) -> bool {
+    ["eDP-", "LVDS-", "DSI-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+impl Pila {
+    /// The lid was closed or opened: with it closed and a monitor on, the
+    /// built-in screen goes off, its windows onto the monitor; opened, it
+    /// comes back. Undocked, the lid changes nothing here: suspending is the
+    /// system's (logind's `HandleLidSwitch`).
+    pub fn set_lid_closed(&mut self, closed: bool) {
+        if self.outputs.lid_closed == closed {
+            return;
+        }
+        info!(closed, "lid");
+        self.outputs.lid_closed = closed;
+        self.apply_outputs();
+    }
+
+    /// Whether an output that isn't built in is connected and set to be on,
+    /// for the lid's rule.
+    fn a_monitor_is_on(&self) -> bool {
+        let names = self
+            .backend
+            .as_ref()
+            .map(|backend| backend.output_names())
+            .unwrap_or_default();
+        names.iter().any(|name| {
+            !is_internal(name) && self.configured_output_config(name).enabled.unwrap_or(true)
+        })
+    }
+
+    /// The lid's rule on `config`, `name`'s: off while the lid is closed if
+    /// it's built in and a monitor is on.
+    pub(crate) fn lid_rule(&self, name: &str, config: &mut crate::config::OutputConfig) {
+        if self.outputs.lid_closed && is_internal(name) && self.a_monitor_is_on() {
+            config.enabled = Some(false);
+        }
+    }
 }
 
 /// Create the global. Called once from `Pila::new`.
@@ -345,8 +403,19 @@ impl Pila {
     /// Tell every client what changed about the monitors. Called whenever
     /// an output is connected, removed or reconfigured.
     pub fn refresh_output_heads(&mut self) {
-        // Workspace listeners are told about outputs too (ext_workspace.rs).
+        // Other monitors with settings saved for them: set up again first,
+        // which comes back here.
+        if self.monitor_set_changed() {
+            self.apply_outputs();
+            return;
+        }
+        // Windows an output's going moved go back to it (windows_return.rs).
+        self.bring_windows_back();
+        // Workspace listeners are told about outputs too (ext_workspace.rs),
+        // and X11 apps which is primary (x11_primary.rs).
         self.refresh_workspaces();
+        self.update_x11_primary();
+        self.update_x11_workarea();
         let new = self.output_heads();
         let dh = self.display_handle.clone();
         let om = &mut self.outputs.management;
@@ -378,16 +447,19 @@ impl Pila {
     }
 
     /// Check a configuration against the current monitors; the error says
-    /// why it can't be applied.
+    /// why it can't be applied. Every head is in `heads`: `Apply` refuses
+    /// one that leaves a head out (`UnconfiguredHead`) before this.
     fn check_output_configuration(
         &self,
         heads: &HashMap<String, HeadConfig>,
     ) -> Result<(), String> {
         let om = &self.outputs.management;
-        for info in &om.heads {
-            let Some(config) = heads.get(&info.name) else {
-                return Err(format!("head {} isn't configured", info.name));
-            };
+        let configured = || {
+            om.heads
+                .iter()
+                .filter_map(|info| Some((info, heads.get(&info.name)?)))
+        };
+        for (info, config) in configured() {
             if !config.enabled {
                 continue;
             }
@@ -418,7 +490,9 @@ impl Pila {
                     ));
                 }
             }
-            if config.adaptive_sync.is_some() && info.adaptive_sync.is_none() {
+            // Off is what a monitor without it already is: tools send every
+            // head's setting as it is (wlr-randr 0.3 with `--scale`).
+            if config.adaptive_sync == Some(true) && info.adaptive_sync.is_none() {
                 return Err(format!("head {}: no adaptive sync", info.name));
             }
             if let Some((x, y)) = config.position {
@@ -440,8 +514,7 @@ impl Pila {
         }
         if self.backend.as_ref().is_some_and(Backend::is_nested) {
             // Nested, the host decides everything but the scale.
-            for info in &om.heads {
-                let config = &heads[&info.name];
+            for (info, config) in configured() {
                 let same_mode = match config.mode {
                     None | Some(ModeChoice::Index(0)) => true,
                     Some(ModeChoice::Custom { size, .. }) => {
@@ -453,7 +526,7 @@ impl Pila {
                     || !same_mode
                     || config.position.is_some_and(|p| p != info.position)
                     || config.transform.is_some_and(|t| t != info.transform)
-                    || config.adaptive_sync.is_some()
+                    || config.adaptive_sync == Some(true)
                 {
                     return Err("nested, only the scale can change".into());
                 }
@@ -499,11 +572,13 @@ impl Pila {
                 transform: config.transform.or(info.map(|h| h.transform)),
                 enabled: Some(config.enabled),
                 adaptive_sync: config.adaptive_sync.or(info.and_then(|h| h.adaptive_sync)),
+                primary: None,
             };
             info!(?over, "output configured by a client");
             self.outputs.overrides.insert(name, over);
         }
         if self.apply_outputs() {
+            self.save_output_overrides();
             return true;
         }
         warn!("the backend couldn't apply an output configuration");
@@ -538,7 +613,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for Pila {
         om.managers.insert(manager, client);
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrOutputManagerV1, ()> for Pila {

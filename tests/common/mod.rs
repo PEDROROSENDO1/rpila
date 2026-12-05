@@ -10,8 +10,10 @@
 
 pub mod client;
 pub mod notifications;
+pub mod pipewire;
 pub mod protocols;
 pub mod session_protocol;
+pub mod tray;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -55,6 +57,10 @@ pub struct Options {
     /// (`config_path`), which holds `config` as it is if that isn't empty
     /// and nothing at all otherwise (none of the defaults above).
     pub default_config_path: bool,
+    /// The fonts load but aren't put in place until `release_fonts`
+    /// (`PILA_HEADLESS_HOLD_FONTS=1`), to open panels before they're in;
+    /// `start_with` doesn't wait for them.
+    pub hold_fonts: bool,
 }
 
 pub struct TestPila {
@@ -105,6 +111,18 @@ fn full_config(config: &str) -> String {
 }
 
 impl TestPila {
+    /// `pila msg <args>` as a program in this session would run it.
+    pub fn msg(&self, args: &[&str]) -> std::process::Output {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pila"))
+            .arg("msg")
+            .args(args)
+            .env_remove("PILA_SOCKET")
+            .env("WAYLAND_DISPLAY", &self.display)
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .output()
+            .expect("run pila msg")
+    }
+
     pub fn start() -> Self {
         Self::start_with(Options::default())
     }
@@ -186,6 +204,10 @@ impl TestPila {
             // Crashes are logged with their backtrace without it.
             "RUST_BACKTRACE",
             "RUST_LIB_BACKTRACE",
+            // Pila's own text in English (`i18n.rs`); a test sets LANG.
+            "LANGUAGE",
+            "LC_ALL",
+            "LC_MESSAGES",
         ] {
             cmd.env_remove(var);
         }
@@ -194,6 +216,7 @@ impl TestPila {
         cmd.env("PILA_HEADLESS_CHECK_REDRAWS", "1")
             .env("PILA_HEADLESS_CHECK_INVARIANTS", "1")
             .env("XDG_RUNTIME_DIR", &dir)
+            .env("LANG", "C.UTF-8")
             .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
             .env("XDG_STATE_HOME", dir.join("state"))
             // No cursor theme: named cursors are the built-in arrow.
@@ -207,6 +230,9 @@ impl TestPila {
             .stderr(log);
         for (k, v) in &options.env {
             cmd.env(k, v);
+        }
+        if options.hold_fonts {
+            cmd.env("PILA_HEADLESS_HOLD_FONTS", "1");
         }
         if let Some(soft) = options.soft_file_limit {
             use std::os::unix::process::CommandExt;
@@ -265,8 +291,18 @@ impl TestPila {
         };
         // The fonts load in the background and end with a redraw of every
         // output: under load it came in the middle of tests counting them.
-        pila.wait_fonts();
+        if !options.hold_fonts {
+            pila.wait_fonts();
+        }
         pila
+    }
+
+    /// Put the fonts held back (`Options::hold_fonts`) in place, and wait
+    /// until their redraw is asked for.
+    #[track_caller]
+    pub fn release_fonts(&mut self) {
+        self.request(json!({"cmd": "fonts_release"}));
+        self.wait_fonts();
     }
 
     /// Send a request; panics if pila refuses it.
@@ -352,6 +388,28 @@ impl TestPila {
         window_in(&state, app_id)
             .unwrap_or_else(|| panic!("no window {app_id:?}; state: {state:#}"))
             .clone()
+    }
+
+    /// The geometry (x, y, w, h) of the window with `app_id`.
+    #[track_caller]
+    pub fn geometry(&mut self, app_id: &str) -> (i64, i64, i64, i64) {
+        rect(&self.window(app_id)["geometry"])
+    }
+
+    /// Pila's IPC socket, `pila msg`'s.
+    pub fn ipc_socket(&self) -> PathBuf {
+        self.dir.join(format!("pila-{}.sock", self.display))
+    }
+
+    /// A connection to the IPC socket by hand, its reads timing out after
+    /// 10 s: (writer, reader).
+    pub fn ipc_connect(&self) -> (UnixStream, BufReader<UnixStream>) {
+        let writer = UnixStream::connect(self.ipc_socket()).unwrap();
+        writer
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let reader = BufReader::new(writer.try_clone().unwrap());
+        (writer, reader)
     }
 
     /// Wait for a mapped window with `app_id`; returns it.
@@ -486,6 +544,28 @@ impl TestPila {
         self.child.id()
     }
 
+    /// Lower this pila's limit of open files (soft and hard) to what it has
+    /// open now plus `room`, so the next few descriptors it takes run out.
+    pub fn limit_open_files(&self, room: u64) {
+        let open = std::fs::read_dir(format!("/proc/{}/fd", self.pid()))
+            .unwrap()
+            .count() as u64;
+        let limit = libc::rlimit {
+            rlim_cur: open + room,
+            rlim_max: open + room,
+        };
+        // SAFETY: `limit` is a valid rlimit; pila is our own child.
+        let set = unsafe {
+            libc::prlimit(
+                self.pid() as libc::pid_t,
+                libc::RLIMIT_NOFILE,
+                &limit,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
+
     /// Connect a synthetic client.
     pub fn client(&self) -> Client {
         Client::connect(&self.dir.join(&self.display))
@@ -599,8 +679,10 @@ impl Drop for TestPila {
                 tail(&log, 120)
             );
         }
-        // A crash fails the test even if its checks passed.
-        let panicked = log.contains("panicked") && !self.crash_expected;
+        // A crash fails the test even if its checks passed, and so does a
+        // sanitizer's report (the weekly AddressSanitizer run, fuzz.yml).
+        let panicked = (log.contains("panicked") && !self.crash_expected)
+            || log.contains("ERROR: AddressSanitizer");
         if !std::thread::panicking() || std::env::var_os("PILA_TEST_KEEP").is_none() {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -615,7 +697,27 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-/// The window with `app_id` in a state; panics if several match.
+/// The time an event of `tag` named `name` carries (ext's
+/// `PresentationTime`, wlr-screencopy's `Ready`).
+pub fn event_time(client: &client::Client, tag: &str, name: &str) -> Duration {
+    let event = client
+        .logged(tag)
+        .into_iter()
+        .find(|e| e.starts_with(name))
+        .unwrap_or_else(|| panic!("no {name} for {tag}"));
+    let field = |name: &str| -> u64 {
+        let at = event.find(&format!("{name}: ")).unwrap() + name.len() + 2;
+        event[at..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let secs = (field("tv_sec_hi") << 32) | field("tv_sec_lo");
+    Duration::new(secs, field("tv_nsec") as u32)
+}
+
 /// CLOCK_MONOTONIC, the clock wp_presentation announces, as pila reads it.
 pub fn monotonic_now() -> Duration {
     let mut time = libc::timespec {
@@ -630,6 +732,7 @@ pub fn monotonic_now() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
+/// The window with `app_id` in a state; panics if several match.
 pub fn window_in<'a>(state: &'a Value, app_id: &str) -> Option<&'a Value> {
     let mut found = state["windows"]
         .as_array()?
@@ -641,6 +744,16 @@ pub fn window_in<'a>(state: &'a Value, app_id: &str) -> Option<&'a Value> {
 }
 
 /// A rectangle of the state as (x, y, w, h).
+/// Whether `veiled` is `lit` under a veil of `background` at `alpha` (a
+/// control that takes no input yet: `panel::unarmed_veil`), within a step
+/// or two of rounding.
+pub fn is_veiled(veiled: [u8; 4], lit: [u8; 4], background: [u8; 4], alpha: f32) -> bool {
+    (0..3).all(|i| {
+        let expected = f32::from(background[i]) * alpha + f32::from(lit[i]) * (1.0 - alpha);
+        (f32::from(veiled[i]) - expected).abs() <= 3.0
+    })
+}
+
 pub fn rect(value: &Value) -> (i64, i64, i64, i64) {
     (
         value["x"].as_i64().unwrap(),

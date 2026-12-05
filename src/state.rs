@@ -2,16 +2,15 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     ffi::OsString,
-    os::{fd::AsFd, unix::process::CommandExt},
-    process::{Command, Stdio},
+    rc::Rc,
     sync::Arc,
 };
 
 use smithay::{
     backend::renderer::{element::solid::SolidColorBuffer, utils::with_renderer_surface_state},
     desktop::{
-        find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager,
-        PopupUngrabStrategy, Space, Window, WindowSurfaceType,
+        find_popup_root_surface, layer_map_for_output, PopupKind, PopupManager,
+        PopupUngrabStrategy, Space, Window,
     },
     input::{
         keyboard::{Keycode, XkbConfig},
@@ -21,79 +20,46 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{
-            self,
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
-            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            self, generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle, Resource,
-        },
+        wayland_server::{protocol::wl_surface::WlSurface, Display, DisplayHandle, Resource},
     },
     utils::{Clock, Logical, Monotonic, Point, Rectangle, Serial},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::CompositorState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         output::OutputManagerState,
         presentation::PresentationState,
         seat::WaylandFocus,
-        security_context::SecurityContext,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         session_lock::SessionLockManagerState,
         shell::{
-            wlr_layer::{Layer, WlrLayerShellState},
+            wlr_layer::WlrLayerShellState,
             xdg::{decoration::XdgDecorationState, XdgShellState},
         },
         shm::ShmState,
-        socket::ListeningSocketSource,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
-    xwayland::XWaylandClientData,
 };
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    animation::SceneGhost,
     backend::Backend,
+    clients::{is_privileged, retire_global, ClientState},
     config::{Action, Config},
-    decoration::{self, Decoration, TitleBarPart},
+    decoration,
+    fill::{fill_state, is_filled, restore_geometry, RestoreGeometry},
     focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
     handlers::protocols::{self, Globals},
     idle::IdleInhibitors,
-    render::{FrameInput, Scene, SceneLayer, SceneTitleBar, SceneWindow},
+    placement::{centered_location, CASCADE_STEP},
     session_lock::SessionLock,
     switcher::Switch,
 };
-
-/// How long after startup a problem found then is shown as a notification
-/// (the session's notification daemon starts with the autostart programs).
-const STARTUP_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_secs(6);
-
-/// Show a problem found at startup as a notification, once the session has had
-/// time to start its notification daemon.
-pub fn notify_after_startup(
-    loop_handle: &LoopHandle<'static, Pila>,
-    summary: &'static str,
-    body: String,
-) {
-    let timer = Timer::from_duration(STARTUP_NOTICE_DELAY);
-    let inserted = loop_handle.insert_source(timer, move |_, _, state: &mut Pila| {
-        state.notify_error(summary, &body);
-        TimeoutAction::Drop
-    });
-    if let Err(err) = inserted {
-        warn!(?err, summary, "can't schedule the notification");
-    }
-}
-
-/// Offset applied to each new window that would land exactly on top of another.
-const CASCADE_STEP: i32 = 32;
 
 pub struct Pila {
     /// The clock presentation-time timestamps use (CLOCK_MONOTONIC).
@@ -110,6 +76,15 @@ pub struct Pila {
     /// one inserted outside an event source (e.g. from `after_frames`)
     /// would otherwise wait for the next unrelated event (`queue_redraw`).
     pub wake: smithay::reexports::calloop::ping::Ping,
+    /// Clients killed outside a dispatch of their requests, to finish
+    /// (`force_close::KilledClients`).
+    pub killed_clients: crate::force_close::KilledClients,
+    /// Wakes the loop when the first hidden window is due to be suspended
+    /// (`suspend.rs`).
+    pub suspend_timer: crate::suspend::SuspendTimer,
+    /// Pinged by the thread reading the cursor theme when it's done
+    /// (`CursorTheme::load`): the pointer's outputs are redrawn with it.
+    pub cursor_loaded: smithay::reexports::calloop::ping::Ping,
     pub config: Config,
 
     /// Xwayland and its window manager (`xwayland.rs`).
@@ -117,6 +92,9 @@ pub struct Pila {
     /// The startup commands, held back until the session bus has pila's
     /// environment (`export_environment`).
     pub pending_startup: Vec<String>,
+    /// What the startup commands still wait for: the environment's export,
+    /// the portal's bus name (`start_session`).
+    pub startup_waits: u8,
     /// Programs pila started, reaped on SIGCHLD (`reap_children`), with
     /// the shell command of those `spawn` started.
     pub children: Vec<(std::process::Child, Option<String>)>,
@@ -130,6 +108,8 @@ pub struct Pila {
     pub tool_configs_dir: std::cell::OnceCell<Option<std::path::PathBuf>>,
     /// Desktop notifications, sent from a thread (`notifications.rs`).
     pub notifier: crate::notifications::Notifier,
+    /// The capture icon in the system tray, served from a thread (`tray.rs`).
+    pub tray: crate::tray::Tray,
 
     /// Where a dragged window would snap to, shown above the windows
     /// (`snap.rs`), and the buffer it's drawn with.
@@ -137,11 +117,16 @@ pub struct Pila {
     pub snap_preview_buffer: SolidColorBuffer,
     /// The config file, watched for changes (`config_reload.rs`).
     pub config_path: Option<std::path::PathBuf>,
+    /// Why the config file isn't the one in use (it couldn't be read at
+    /// startup, or a reload failed), for `pila msg config` (`ipc.rs`).
+    pub config_error: Option<String>,
     /// A reload is scheduled (changes are coalesced).
     pub config_reload_pending: bool,
-    /// An output was drawn this event-loop iteration: `after_frames` has
-    /// housekeeping to do.
-    pub frame_drawn: bool,
+    /// The scheduled reload's changes touched the config file itself (or
+    /// may have), not only what it includes: it says it reloaded.
+    pub config_reload_loud: bool,
+    /// What the watch on the config follows (`config_reload.rs`).
+    pub(crate) config_watch: Option<crate::config_reload::ConfigWatch>,
     /// Frames drawn, on any output (`post_render`): a client's buffer is
     /// uploaded at its commit once between them (`upload.rs`).
     pub frames_drawn: u64,
@@ -155,9 +140,10 @@ pub struct Pila {
     /// Input came this iteration: `after_frames` tells the idle notifier,
     /// once however many events (`Pila::notify_activity`).
     pub input_activity: bool,
-    /// Captures may have something to do this iteration without a frame
-    /// drawn: a commit that shows on no output (a hidden window's, which may
-    /// be captured; `redraw_committed`), a capture client asking for a frame.
+    /// Captures may have something to do this iteration, and so does
+    /// `after_frames`' housekeeping: an output was drawn (`post_render`), a
+    /// commit showed on no output (a hidden window's, which may be captured;
+    /// `redraw_committed`), a capture client asked for a frame.
     pub capture_due: bool,
     /// Redraws held back by `defer_redraws` (`redraw.rs`), while it runs.
     pub deferred_redraws: Option<Vec<crate::redraw::Deferred>>,
@@ -168,11 +154,40 @@ pub struct Pila {
     /// A redraw is scheduled for hidden surfaces waiting for a frame
     /// callback (`frame.rs`, `schedule_hidden_frames`).
     pub hidden_frame_timer: bool,
+    /// A surface may have become hidden with frame callbacks waiting
+    /// (`schedule_hidden_frames`): checked only when dirty.
+    pub hidden_frames_dirty: bool,
+    /// What's under the pointer may have changed (the `Space`'s windows, a
+    /// window's size or title bar, a layer surface; `pointer_focus.rs`):
+    /// checked once the iteration is over (`refresh_stale_pointer_focus`).
+    pub pointer_focus_stale: bool,
+    /// The window that last had keyboard focus (`SeatHandler::focus_changed`),
+    /// so a focus change redraws only the window losing focus and the one
+    /// gaining it.
+    pub last_focused: Option<Window>,
     /// Commits held back for a refresh (wp-fifo barriers) or a timestamp
     /// (wp-commit-timing) (`commit_pacing.rs`).
     pub commit_pacing: crate::commit_pacing::CommitPacing,
-    /// Screen capture: ext-image-copy-capture and wlr-screencopy.
+    /// Screen capture: ext-image-copy-capture and wlr-screencopy. Before
+    /// `backend`: dropped first, it waits for the copy thread, whose jobs
+    /// read the renderer's GL mappings (`copy_thread.rs`).
     pub capture: crate::capture::Captures,
+    /// What's capturing the screen, and the monitors' lights
+    /// (`capture_indicator.rs`).
+    pub capture_indicator: crate::capture_indicator::CaptureIndicator,
+    /// Screen sharing through the portal Pila serves (`screencast.rs`).
+    pub screencast: crate::screencast::ScreenCasts,
+    /// The picker that asks which screen to share (`share_picker.rs`).
+    pub share_picker: crate::share_picker::SharePicker,
+    /// The portal's color picker, while it's on (`color_pick.rs`).
+    pub color_pick: crate::color_pick::ColorPick,
+    /// Apps' global shortcuts and the panel that confirms them
+    /// (`app_shortcuts.rs`).
+    pub app_shortcuts: crate::app_shortcuts::AppShortcuts,
+    /// Screen capture permissions for direct Wayland capture protocols
+    /// (`permissions.rs`).
+    pub capture_permissions: crate::permissions::CapturePermissions,
+    pub quit_dialog: crate::quit_dialog::QuitDialog,
     /// Taskbar listeners of wlr-foreign-toplevel-management (`toplevel_management.rs`).
     pub toplevel_management: crate::toplevel_management::ToplevelManagement,
     /// Workspaces (`workspaces.rs`) and their ext-workspace listeners
@@ -181,6 +196,8 @@ pub struct Pila {
     pub ext_workspaces: crate::ext_workspace::ExtWorkspaces,
     /// Saved window states of clients' sessions (`session_management.rs`).
     pub session_management: crate::session_management::SessionManagement,
+    /// Windows carried by apps' drags (`toplevel_drag.rs`).
+    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
     /// Blurred backdrops of layer surfaces and windows (`blur.rs`).
     pub blur: crate::blur::BlurCache,
     /// What's known and set about outputs beyond the `Space`: monitors,
@@ -207,6 +224,8 @@ pub struct Pila {
     /// The uploads of clients' buffers at their commits (`upload.rs`,
     /// `Pila::record_upload`).
     pub upload_stats: crate::frame_stats::FrameStats,
+    /// Captures' copies finished once the GPU was done (`copies`).
+    pub copy_stats: crate::frame_stats::FrameStats,
     /// The event loop's own work after each iteration (`frame_stats.rs`,
     /// `Pila::record_loop`).
     pub loop_stats: crate::frame_stats::LoopStats,
@@ -239,9 +258,20 @@ pub struct Pila {
     /// The cursor shown: the last the client under the pointer asked for, or
     /// Pila's own (a grab's, over a resize border; `set_cursor`).
     pub cursor_status: CursorImageStatus,
+    /// The cursor hidden while typing or resting (`cursor_hide.rs`).
+    pub cursor_hide: crate::cursor_hide::CursorHide,
     /// The icon of the drag in progress (`handlers/mod.rs`), drawn at the
     /// pointer plus its offset.
     pub dnd_icon: Option<crate::render::DndIcon>,
+    /// The serial of the press the last pointer drag started from: a move or
+    /// resize asked for with it isn't a press to start from (GTK asks for a
+    /// move with it; `handlers/xdg_shell.rs`). Serials aren't reused, so it
+    /// stays after the drag.
+    pub dnd_serial: Option<Serial>,
+    /// The pointer drag's source, if a Wayland client's: the drag ends if
+    /// it goes (`cancel_orphaned_drag`).
+    pub dnd_source:
+        Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
     /// The window menu, while open (`window_menu.rs`).
     pub window_menu: Option<crate::window_menu::WindowMenu>,
 
@@ -287,6 +317,13 @@ pub struct InputState {
     /// A virtual keyboard's keymap the seat has now, in place of the
     /// configured one (`virtual_keyboard.rs`).
     pub virtual_keymap: Option<crate::virtual_keyboard::ActiveKeymap>,
+    /// The last ping sent to a window's app, and the last timestamp an X11
+    /// one got (`not_responding.rs`).
+    pub next_ping: u64,
+    pub next_x11_ping: u32,
+    /// The held modifiers the input method's keyboard set last, and those of
+    /// them no physical key holds (`virtual_keyboard.rs`).
+    pub echoed_modifiers: crate::virtual_keyboard::EchoedModifiers,
     /// The configured keymap as text, kept while a virtual keyboard's is in
     /// place; reset when the keyboard config is applied.
     pub configured_keymap: Option<smithay::input::keyboard::KeymapFile>,
@@ -296,6 +333,20 @@ pub struct InputState {
     /// Pointer buttons whose press only woke the monitors: their release
     /// isn't forwarded either.
     pub suppressed_buttons: HashSet<u32>,
+    /// A right press that closed the window menu, waiting to be replayed
+    /// (`window_menu.rs`): whether its release came meanwhile (a quick
+    /// click, both in one batch of events), to follow it then.
+    pub menu_press_replay: Option<bool>,
+    /// The title bar button held down (`grabs::TitleButtonGrab`): it's lit
+    /// only while the pointer is on it, and no other one is meanwhile.
+    pub held_title_button: Option<(Window, crate::decoration::TitleBarPart)>,
+    /// Escape asked the move or resize under way to put its window back:
+    /// its grab does at the next motion (`Pila::cancel_drag` sends one).
+    pub cancel_drag: bool,
+    /// The last press, if it was a left one on a title bar's drag area: the
+    /// next one makes it a double click if it's soon and close enough
+    /// (`input::TitleBarPress`).
+    pub title_bar_press: Option<crate::input::TitleBarPress>,
     /// The last pointer button press: a client may ask for the window menu
     /// with its serial after the release (`window_menu::recent_press`).
     pub last_press: Option<crate::window_menu::LastPress>,
@@ -319,6 +370,9 @@ pub struct InputState {
     /// the keyboard (`handlers/xdg_shell.rs`): `dismiss_popup_grab` closes
     /// it, wherever it is.
     pub pointer_only_menu: Option<smithay::desktop::PopupGrab<Pila>>,
+    /// The last menu that took a grab: `dismiss_popup_grab` ends it whole,
+    /// as its popups go, not when the app gets to destroy them.
+    pub menu_grab: Option<smithay::desktop::PopupGrab<Pila>>,
 }
 
 /// A binding with `repeat = true` whose key is held: its keycode and the
@@ -359,95 +413,6 @@ pub struct Protocols {
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
 }
 
-/// `XDG_CURRENT_DESKTOP` for everything pila starts; xdg-desktop-portal
-/// picks its backends from `pila-portals.conf` by it.
-const DESKTOP_NAME: &str = "pila";
-/// What `export_environment` hands the session bus.
-const SESSION_ENV: [&str; 6] = [
-    "WAYLAND_DISPLAY",
-    "DISPLAY",
-    "XAUTHORITY",
-    "XDG_CURRENT_DESKTOP",
-    "XDG_SESSION_TYPE",
-    // For a shell started by systemd or D-Bus to find `pila msg`'s socket.
-    "PILA_SOCKET",
-];
-
-/// Other compositors' IPC sockets and markers, which pila's children don't
-/// inherit when it's started from inside another session (nested, or a TTY
-/// run from one of its terminals): desktop shells pick their compositor
-/// backend by them, and would drive that compositor.
-const OTHER_COMPOSITORS_ENV: [&str; 11] = [
-    "NIRI_SOCKET",
-    "SWAYSOCK",
-    "I3SOCK",
-    "HYPRLAND_INSTANCE_SIGNATURE",
-    "MANGO_INSTANCE_SIGNATURE",
-    "UMBRIEL_SOCKET",
-    "LABWC_PID",
-    "MIRACLESOCK",
-    "AQUEOUS_SOCKET",
-    "SCROLLSOCK",
-    "KDE_FULL_SESSION",
-];
-
-/// How long the startup programs wait for the session bus to take pila's
-/// environment (`export_environment`).
-const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How long a global clients were told is gone can still be bound
-/// (`retire_global`).
-const GLOBAL_RETIRE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Whether the D-Bus address `bus` is the systemd user bus of the runtime
-/// directory `runtime` (`unix:path=$XDG_RUNTIME_DIR/bus`, maybe followed by
-/// more `,key=value` pairs such as a guid).
-fn is_user_bus(bus: &str, runtime: &str) -> bool {
-    let Some(rest) = bus.strip_prefix("unix:path=") else {
-        return false;
-    };
-    let path = rest.split(',').next().unwrap_or(rest);
-    !runtime.is_empty() && path == format!("{runtime}/bus")
-}
-
-/// The limit of open files Pila was started with, which the programs it starts
-/// get back (`session_env`, `raise_file_limit`).
-static STARTING_FILE_LIMIT: std::sync::OnceLock<libc::rlimit> = std::sync::OnceLock::new();
-
-/// Raise the soft limit of open files to the hard one: Pila holds a descriptor
-/// or more per client, shm pool, dma-buf and fence, and a busy session goes past
-/// the usual 1024. What it starts gets the old limit back (`session_env`), since
-/// programs using `select()` break past 1024. Call once at startup.
-pub fn raise_file_limit() {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is a valid rlimit for the call to fill.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-        warn!(err = %std::io::Error::last_os_error(), "can't read the open files limit");
-        return;
-    }
-    let _ = STARTING_FILE_LIMIT.set(limit);
-    if limit.rlim_cur >= limit.rlim_max {
-        return;
-    }
-    let raised = libc::rlimit {
-        rlim_cur: limit.rlim_max,
-        rlim_max: limit.rlim_max,
-    };
-    // SAFETY: `raised` is a valid rlimit.
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } != 0 {
-        warn!(err = %std::io::Error::last_os_error(), "can't raise the open files limit");
-        return;
-    }
-    info!(
-        from = limit.rlim_cur,
-        to = raised.rlim_cur,
-        "raised the open files limit"
-    );
-}
-
 /// xkbcommon's settings for `[keyboard]` (empty strings: its defaults).
 pub fn xkb_config(kb: &crate::config::KeyboardConfig) -> XkbConfig<'_> {
     XkbConfig {
@@ -465,6 +430,8 @@ impl Pila {
         display: Display<Self>,
         config: Config,
     ) -> Self {
+        // Before anything that shows text (a notification below).
+        crate::i18n::use_language(|name| config.variable(name));
         let clock = Clock::new();
         let dh = display.handle();
 
@@ -485,17 +452,45 @@ impl Pila {
         // run, and no session to lose yet (`main` logs the crash).
         // Wakes the event loop (`queue_redraw`); there's nothing to do on
         // waking but run the idle callbacks that follow every dispatch.
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
         let (wake, wake_source) =
             smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
         loop_handle
             .insert_source(wake_source, |_, _, _| {})
             .expect("failed to insert the wake source");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
+        let (cursor_loaded, cursor_loaded_source) =
+            smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        #[expect(
+            clippy::expect_used,
+            reason = "startup: nothing to run without it, no session to lose yet"
+        )]
+        loop_handle
+            .insert_source(cursor_loaded_source, |_, _, state: &mut Pila| {
+                // The arrow drawn meanwhile becomes the theme's cursor, X's
+                // default one too.
+                let at = state.pointer_location();
+                state.queue_redraw_pointer(at, at, crate::redraw::Content::Sure);
+                state.set_x11_default_cursor();
+            })
+            .expect("failed to insert the cursor theme's source");
         let globals = protocols::init_globals(&dh, &loop_handle, &primary_selection_state);
         crate::capture::init_globals(&dh);
         crate::screencopy::init_global(&dh);
         crate::toplevel_management::init_global(&dh);
         crate::ext_workspace::init_global(&dh);
         crate::session_management::init_global(&dh);
+        crate::toplevel_drag::init_global(&dh);
         crate::gamma_control::init_global(&dh);
         crate::output_power::init_global(&dh);
         crate::output_management::init_global(&dh);
@@ -509,24 +504,41 @@ impl Pila {
         // A keymap xkbcommon can't build (e.g. a typo in the layout) falls
         // back to the default one rather than leaving pila without keyboard.
         let kb = &config.keyboard;
-        let mut keymap_failed = false;
         if let Err(err) = seat.add_keyboard(xkb_config(kb), kb.repeat_delay, kb.repeat_rate) {
             warn!(
                 ?err,
                 ?kb,
                 "invalid keyboard config; using the default keymap"
             );
-            seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
-                .expect("failed to initialize keyboard");
-            keymap_failed = true;
-        }
-        if keymap_failed {
+            // Spelled out and blind to `XKB_DEFAULT_*`: xkbcommon fills what
+            // a config leaves empty from them, and they may be what broke it.
+            let fallback = XkbConfig {
+                rules: "evdev",
+                model: "pc105",
+                layout: "us",
+                ..XkbConfig::default()
+            };
+            #[expect(
+                clippy::expect_used,
+                reason = "startup: xkeyboard-config's US layout, ignoring the environment; \
+                          nothing to run without a keyboard"
+            )]
+            seat.add_keyboard_with_context_flags(
+                fallback,
+                kb.repeat_delay,
+                kb.repeat_rate,
+                smithay::input::keyboard::xkb::CONTEXT_NO_ENVIRONMENT_NAMES,
+            )
+            .expect("failed to initialize keyboard");
             // Only in the log otherwise: say so on screen too.
             let what = crate::config::keymap_description(kb);
-            notify_after_startup(
+            crate::spawn::notify_after_startup(
                 &loop_handle,
-                "Keyboard layout not found",
-                format!("{what}: using the default keymap. Check [keyboard] in the config."),
+                crate::i18n::tr("Keyboard layout not found"),
+                crate::i18n::tr_with(
+                    "{keymap}: using the default keymap. Check [keyboard] in the config.",
+                    &[("keymap", &what)],
+                ),
             );
         }
         if kb.numlock {
@@ -538,8 +550,8 @@ impl Pila {
         }
         seat.add_pointer();
 
-        let socket_name = Self::init_wayland_listener(display, event_loop);
-        let cursor_theme = crate::cursor::CursorTheme::load(&config.cursor);
+        let (socket_name, client_cleanup) = Self::init_wayland_listener(display, event_loop);
+        let cursor_theme = crate::cursor::CursorTheme::load(&config.cursor, cursor_loaded.clone());
         let loop_signal = event_loop.get_signal();
 
         Self {
@@ -551,6 +563,9 @@ impl Pila {
             loop_signal,
             loop_handle,
             wake,
+            killed_clients: crate::force_close::KilledClients::new(client_cleanup),
+            suspend_timer: Default::default(),
+            cursor_loaded,
             config,
             protocols: Protocols {
                 compositor: compositor_state,
@@ -571,18 +586,29 @@ impl Pila {
             windows: Windows::default(),
             input: InputState::default(),
             capture: Default::default(),
+            capture_indicator: Default::default(),
+            screencast: Default::default(),
+            share_picker: Default::default(),
+            color_pick: Default::default(),
+            app_shortcuts: Default::default(),
+            capture_permissions: Default::default(),
+            quit_dialog: Default::default(),
             outputs: Default::default(),
             xwayland: crate::xwayland::XwaylandState::new(xwayland_shell_state),
             pending_startup: Vec::new(),
+            startup_waits: 0,
             children: Vec::new(),
             missing_programs: Default::default(),
             tool_configs_dir: Default::default(),
             notifier: Default::default(),
+            tray: Default::default(),
             snap_preview: None,
             snap_preview_buffer: SolidColorBuffer::default(),
             config_path: None,
+            config_error: None,
             config_reload_pending: false,
-            frame_drawn: false,
+            config_reload_loud: false,
+            config_watch: None,
             frames_drawn: 0,
             early_uploads: 0,
             housekeeping: false,
@@ -591,11 +617,15 @@ impl Pila {
             deferred_redraws: None,
             deferred_redraw_idles: 0,
             hidden_frame_timer: false,
+            hidden_frames_dirty: false,
+            pointer_focus_stale: false,
+            last_focused: None,
             commit_pacing: Default::default(),
             toplevel_management: Default::default(),
             workspaces: Default::default(),
             ext_workspaces: Default::default(),
             session_management: Default::default(),
+            toplevel_drags: Default::default(),
             blur: Default::default(),
             animations: Default::default(),
             workspace_slide: None,
@@ -606,6 +636,7 @@ impl Pila {
             settling_since: None,
             capture_stats: Default::default(),
             upload_stats: Default::default(),
+            copy_stats: Default::default(),
             loop_stats: Default::default(),
             space: Space::default(),
             popups,
@@ -617,393 +648,93 @@ impl Pila {
             overview: Default::default(),
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            cursor_hide: Default::default(),
             dnd_icon: None,
+            dnd_serial: None,
+            dnd_source: None,
             window_menu: None,
             backend: None,
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "startup: nothing to run without it, no session to lose yet"
+    )]
     fn init_wayland_listener(
         display: Display<Pila>,
         event_loop: &mut EventLoop<'static, Pila>,
-    ) -> OsString {
-        // Picks the next free wayland-N name in $XDG_RUNTIME_DIR.
+    ) -> (OsString, smithay::reexports::calloop::ping::Ping) {
+        // Picks the next free wayland-N name in $XDG_RUNTIME_DIR (not
+        // wayland-0, which clients without WAYLAND_DISPLAY would take).
         let listening_socket =
-            ListeningSocketSource::new_auto().expect("failed to create Wayland socket");
-        let socket_name = listening_socket.socket_name().to_os_string();
+            smithay::reexports::wayland_server::ListeningSocket::bind_auto("wayland", 1..33)
+                .expect("failed to create Wayland socket");
+        let socket_name = listening_socket
+            .socket_name()
+            .expect("an auto-bound socket has a name")
+            .to_os_string();
         info!(socket = ?socket_name, "listening for Wayland clients");
 
+        // Pila's own source rather than Smithay's, whose error (out of file
+        // descriptors) would end the event loop: `accept::Spare`.
+        let mut spare = crate::accept::Spare::new("a Wayland client");
         let loop_handle = event_loop.handle();
         loop_handle
-            .insert_source(listening_socket, |client_stream, _, state| {
-                let client_state = Arc::new(ClientState::for_stream(&client_stream));
-                if let Err(err) = state
-                    .display_handle
-                    .insert_client(client_stream, client_state)
-                {
-                    warn!(?err, "failed to insert client");
-                }
-            })
+            .insert_source(
+                Generic::new(listening_socket, Interest::READ, Mode::Level),
+                move |_, socket, state| {
+                    loop {
+                        let client_stream = match socket.accept() {
+                            Ok(Some(stream)) => stream,
+                            Ok(None) => break,
+                            Err(err) => {
+                                if spare.failed(&err, || socket.accept().map(|s| s.is_some())) {
+                                    continue;
+                                }
+                                break;
+                            }
+                        };
+                        let client_state = Arc::new(ClientState::for_stream(&client_stream));
+                        if let Err(err) = state
+                            .display_handle
+                            .insert_client(client_stream, client_state)
+                        {
+                            warn!(?err, "failed to insert client");
+                        }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
             .expect("failed to init the Wayland listening source");
 
+        // Shared with the source that finishes killed clients
+        // (`force_close::KilledClients`).
+        let display = SharedDisplay(Rc::new(RefCell::new(display)));
+        let (cleanup, cleanup_source) =
+            smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        let for_cleanup = display.0.clone();
+        loop_handle
+            .insert_source(cleanup_source, move |_, _, state| {
+                crate::force_close::finish_killed_clients(&for_cleanup, state);
+            })
+            .expect("failed to insert the client cleanup source");
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
-                    // SAFETY: the display is never dropped while the source is alive.
-                    let dispatched = unsafe { display.get_mut().dispatch_clients(state) };
-                    if let Err(err) = dispatched {
-                        // Nothing works without it: out, with the usual cleanup.
-                        error!(?err, "can't talk to the clients; quitting");
-                        state.loop_signal.stop();
-                    }
-                    // What clients asked for redraws where it shows
-                    // (`redraw.rs`); the rest of what it changed is
-                    // `after_frames`'.
-                    state.housekeeping = true;
+                    dispatch_clients(&display.as_ref().0, state);
                     Ok(PostAction::Continue)
                 },
             )
             .expect("failed to init the Wayland display source");
 
-        socket_name
+        (socket_name, cleanup)
     }
 
     // ---------------------------------------------------------------------
     // Lookups
     // ---------------------------------------------------------------------
-
-    /// The client surface under `pos` (with its origin), for pointer focus.
-    /// `None` over pila's own decorations. While locked, only lock surfaces.
-    pub fn surface_under(
-        &self,
-        pos: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        match self.under(pos)? {
-            Under::Layer(_, surface, origin)
-            | Under::Window(_, Hit::Surface(surface, origin))
-            | Under::Lock(surface, origin) => Some((surface, origin)),
-            Under::Window(_, Hit::Decoration(_)) => None,
-        }
-    }
-
-    /// What's under `pos`, in stacking order: layer surfaces above the
-    /// windows, the windows, then layer surfaces below them. While locked,
-    /// only the lock surface of the output under it: nothing else can be hit.
-    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        if self.is_locked() {
-            return self
-                .lock_surface_under(pos)
-                .map(|(surface, origin)| Under::Lock(surface, origin));
-        }
-        // Pila's switcher is in front of everything, and no client's.
-        if self.switcher_view_covers(pos) || self.shortcuts_view_covers(pos) {
-            return None;
-        }
-        let layer = |layers| {
-            crate::layers::layer_surface_under(layers, pos)
-                .map(|(layer, surface, origin)| Under::Layer(layer, surface, origin))
-        };
-        // The overview's windows are its own: only panels above it are hit.
-        if self.overview_open() {
-            return layer(self.upper_layers());
-        }
-        layer(self.upper_layers())
-            .or_else(|| {
-                self.window_under(pos)
-                    .map(|(window, hit)| Under::Window(window, hit))
-            })
-            .or_else(|| layer(self.lower_layers()))
-    }
-
-    /// The topmost window under `pos` and what part of it was hit. Per window,
-    /// front to back as it's drawn: client surfaces (incl. popups), title bar,
-    /// resize border.
-    /// Ignores layer surfaces; use `under` for anything input-related.
-    fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, Hit)> {
-        self.space.elements().rev().find_map(|window| {
-            let loc = self.space.element_location(window)?;
-            let render_loc = loc - window.geometry().loc;
-            if let Some((surface, origin)) =
-                window.surface_under(pos - render_loc.to_f64(), WindowSurfaceType::ALL)
-            {
-                let origin = (origin + render_loc).to_f64();
-                return Some((window.clone(), Hit::Surface(surface, origin)));
-            }
-            if let Some(bar) = decoration::title_bar_rect(window, loc) {
-                if bar.to_f64().contains(pos) {
-                    let part = decoration::title_bar_part(bar, pos);
-                    return Some((window.clone(), Hit::Decoration(Decoration::TitleBar(part))));
-                }
-            }
-            decoration::border_edges(window, loc, pos)
-                .map(|edges| (window.clone(), Hit::Decoration(Decoration::Border(edges))))
-        })
-    }
-
-    /// Where the pointer is, in global logical coordinates.
-    pub fn pointer_location(&self) -> Point<f64, Logical> {
-        self.seat
-            .get_pointer()
-            .map(|p| p.current_location())
-            .unwrap_or_default()
-    }
-
-    /// The scene and the cursor, for a frame or a capture (`render::FrameInput`).
-    pub fn frame_input(&self) -> FrameInput {
-        let pointer = self.pointer_location();
-        let magnification = self.cursor_magnification();
-        // Only if the backend draws it (nested, while it's magnified).
-        let draws_named = self.backend.as_ref().is_some_and(|backend| {
-            backend.draws_cursor(&self.cursor_status, magnification.is_some())
-        });
-        FrameInput {
-            scene: self.scene(),
-            pointer,
-            cursor_surface: crate::cursor::surface_position(&self.cursor_status, pointer),
-            named_cursor: match &self.cursor_status {
-                CursorImageStatus::Named(icon) if draws_named => Some(*icon),
-                _ => None,
-            },
-            magnification,
-        }
-    }
-
-    /// Layer surfaces and mapped windows front to back, with what's needed to
-    /// draw title bars. Collected up front so a backend can render without
-    /// borrowing `self`.
-    pub fn scene(&self) -> Scene {
-        if self.is_locked() {
-            let lock_surfaces = self
-                .space
-                .outputs()
-                .filter_map(|output| {
-                    let surface = self.lock_surface(output)?;
-                    let location = self.space.output_geometry(output)?.loc;
-                    Some((surface.wl_surface().clone(), location))
-                })
-                .collect();
-            return Scene {
-                locked: true,
-                lock_surfaces,
-                ..Scene::blank(self.config.colors)
-            };
-        }
-        let now = self.animation_time();
-        let (mut windows, ghosts) = self.scene_windows(now);
-        let overview = self.scene_overview();
-        if overview.is_some() {
-            windows = self.overview_scene_windows(windows, self.focused_window().as_ref());
-        }
-        let slide = self.scene_slide(now);
-        if let Some(slide) = &slide {
-            for entry in &mut windows {
-                if !slide.carried.contains(&entry.window) {
-                    entry.slid = Some(self.window_output(&entry.window));
-                }
-            }
-        }
-        // Only upper layer surfaces are blurred behind, their popups too.
-        let layers = |layers: Vec<(LayerSurface, Point<i32, Logical>)>, upper: bool| {
-            layers
-                .into_iter()
-                .map(|(layer, location)| SceneLayer {
-                    blur: crate::blur::blur_rects(&layer),
-                    popup_blur: if upper {
-                        crate::blur::layer_popup_blurs(&layer, location)
-                    } else {
-                        Vec::new()
-                    },
-                    effect: self.layer_effect(&layer, location, now),
-                    layer,
-                    location,
-                })
-                .collect()
-        };
-        Scene {
-            upper: layers(self.upper_layers(), true),
-            layer_ghosts: self.scene_layer_ghosts(now),
-            slide,
-            snap_preview: self
-                .snap_preview
-                .map(|rect| (self.snap_preview_buffer.clone(), rect)),
-            windows,
-            ghosts,
-            lower: layers(self.lower_layers(), false),
-            dnd_icon: self.dnd_icon.as_ref().map(|icon| {
-                let at = self.pointer_location().to_i32_round() + icon.offset;
-                (icon.surface.clone(), at)
-            }),
-            window_menu: self.window_menu.as_ref().map(|menu| menu.scene()),
-            hidden_windows: self
-                .off_space_windows()
-                .filter_map(|window| Some(window.wl_surface()?.into_owned()))
-                .collect(),
-            corner_radius: self.config.corner_radius,
-            rounded_corners: self.config.rounded_corners,
-            switcher: self.scene_switcher(),
-            shortcuts: self.scene_shortcuts(),
-            overview,
-            ..Scene::blank(self.config.colors)
-        }
-    }
-
-    pub(crate) fn scene_windows(
-        &self,
-        now: std::time::Duration,
-    ) -> (Vec<SceneWindow>, Vec<SceneGhost>) {
-        let focused = self.focused_window();
-        let pointer = self.pointer_location();
-        let hovered = match self.under(pointer) {
-            Some(Under::Window(window, Hit::Decoration(Decoration::TitleBar(part)))) => {
-                Some((window, part))
-            }
-            _ => None,
-        };
-        // A window fading out as a ghost isn't drawn itself.
-        let windows: Vec<Window> = self
-            .space
-            .elements()
-            .rev()
-            .filter(|w| !self.is_ghost(w))
-            .cloned()
-            .collect();
-        let ghosts = self.scene_ghosts(&windows, now);
-        let windows = windows
-            .iter()
-            .filter_map(|window| {
-                self.scene_window(window, focused.as_ref(), hovered.as_ref(), Some(now))
-            })
-            .collect();
-        (windows, ghosts)
-    }
-
-    /// How a mapped `window` is drawn: its title bar (`focused` and
-    /// `hovered` decide its look), flash, corners and, given the time,
-    /// its animation.
-    pub(crate) fn scene_window(
-        &self,
-        window: &Window,
-        focused: Option<&Window>,
-        hovered: Option<&(Window, TitleBarPart)>,
-        now: Option<std::time::Duration>,
-    ) -> Option<SceneWindow> {
-        let loc = self.space.element_location(window)?;
-        self.scene_window_at(window, loc, focused, hovered, now)
-    }
-
-    /// `scene_window` for a window whose geometry is at `loc`, on the
-    /// `Space` or not (a minimized one the overview shows).
-    pub(crate) fn scene_window_at(
-        &self,
-        window: &Window,
-        loc: Point<i32, Logical>,
-        focused: Option<&Window>,
-        hovered: Option<&(Window, TitleBarPart)>,
-        now: Option<std::time::Duration>,
-    ) -> Option<SceneWindow> {
-        let bar_rect = decoration::title_bar_rect(window, loc);
-        let (maximized, fullscreen) = fill_state(window);
-        // Square and without a shadow when it fills the output to its edges:
-        // maximized with room around it (`gaps`), it looks like a floating
-        // window.
-        let fills_output = fullscreen || (maximized && self.config.gaps == 0);
-        // Past its geometry a client draws what a shadow would be (GTK), and
-        // its own corners with it: the global radius leaves it to them, or
-        // Pila's rounded cut and the client's shadow make a double corner.
-        // A rule's radius still rounds it.
-        let draws_own_shadow = !window.geometry().contains_rect(window.bbox());
-        let (rule_radius, alpha, shadow_rule) = crate::rules::with_window_props(window, |props| {
-            (
-                props.corner_radius,
-                props.opacity.unwrap_or(1.0) as f32,
-                props.shadow,
-            )
-        });
-        let shape = |radius, corners| {
-            crate::rounded::Rounding::new(
-                Rectangle::new(loc, window.geometry().size),
-                bar_rect,
-                radius,
-                corners,
-                fills_output,
-            )
-        };
-        let corners = self.config.rounded_corners;
-        let radius = rule_radius.unwrap_or(self.config.corner_radius);
-        let rounding = shape(
-            if draws_own_shadow && rule_radius.is_none() {
-                0
-            } else {
-                radius
-            },
-            corners,
-        );
-        // A blur behind it still has rounded corners: the app leaves its own
-        // corners clear, and a square backdrop would show there; all four of
-        // them, as such an app (libadwaita's) rounds its bottom ones too.
-        let backdrop_rounding = shape(
-            radius,
-            if draws_own_shadow {
-                crate::rounded::Corners::All
-            } else {
-                corners
-            },
-        );
-        let title_bar = bar_rect.map(|rect| SceneTitleBar {
-            rect,
-            focused: focused == Some(window),
-            hover: hovered.filter(|(w, _)| w == window).map(|(_, part)| *part),
-            colors: self.config.colors,
-        });
-        let render_location = loc - window.geometry().loc;
-        let frame = bar_rect.map_or(Rectangle::new(loc, window.geometry().size), |bar| {
-            bar.merge(Rectangle::new(loc, window.geometry().size))
-        });
-        let opaque = alpha >= 1.0 && crate::blur::is_opaque(window);
-        let config = &self.config.shadow;
-        let wanted = shadow_rule.unwrap_or(config.enabled && !draws_own_shadow);
-        let shadow = (wanted
-            && config.size > 0
-            && !fills_output
-            && !crate::workspaces::is_override_redirect(window))
-        .then(|| crate::rounded::Shadow {
-            frame,
-            radii: rounding.map_or([0.0; 4], |r| r.corners.radii(r.radius)),
-            size: config.size,
-            offset: config.offset.into(),
-            color: if focused == Some(window) {
-                config.color
-            } else {
-                config.inactive_color
-            },
-        });
-        Some(SceneWindow {
-            window: window.clone(),
-            render_location,
-            blur: if opaque {
-                Vec::new()
-            } else {
-                crate::blur::window_blur_rects(window, render_location, frame)
-            },
-            popup_blur: crate::blur::window_popup_blurs(window, render_location),
-            opaque,
-            title_bar,
-            flash: crate::bell::flash(window, loc),
-            rounding,
-            backdrop_rounding,
-            shadow,
-            alpha,
-            effect: now.and_then(|now| self.window_effect(window, now)),
-            slid: None,
-            bounds: self.window_visual_rect(window).unwrap_or(frame),
-            tearing: fullscreen
-                && self.config.tearing
-                && window
-                    .wl_surface()
-                    .is_some_and(|surface| crate::tearing::wants_async(&surface)),
-        })
-    }
 
     /// Find a window (mapped or not) by its toplevel surface.
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
@@ -1059,6 +790,20 @@ impl Pila {
             .cloned()
     }
 
+    /// The output named `name`, or the first output (without a name, or
+    /// once it's gone), and its geometry: where a panel shows.
+    pub fn output_named_or_first(
+        &self,
+        name: Option<&str>,
+    ) -> Option<(Output, Rectangle<i32, Logical>)> {
+        let output = name
+            .and_then(|name| self.space.outputs().find(|o| o.name() == name))
+            .or_else(|| self.space.outputs().next())?
+            .clone();
+        let area = self.space.output_geometry(&output)?;
+        Some((output, area))
+    }
+
     /// Geometry of the output under `pos`, or the first output.
     pub fn output_geometry_at(&self, pos: Point<f64, Logical>) -> Option<Rectangle<i32, Logical>> {
         self.space.output_geometry(&self.output_at(pos)?)
@@ -1080,6 +825,19 @@ impl Pila {
         Some(Rectangle::new(output_geo.loc + zone.loc, zone.size))
     }
 
+    /// An output goes (unplugged, disabled), in the order it must: its
+    /// global retired, then off the `Space`, then what was on it moved
+    /// (`output_removed`).
+    pub fn retire_output(
+        &mut self,
+        output: &Output,
+        global: smithay::reexports::wayland_server::backend::GlobalId,
+    ) {
+        retire_global(&self.display_handle, &self.loop_handle, global);
+        self.space.unmap_output(output);
+        self.output_removed(output);
+    }
+
     /// An output went away (already unmapped from the space): close its
     /// panels so their clients can recreate them elsewhere, drop its lock
     /// surface, and bring windows and the pointer back onto the remaining
@@ -1095,29 +853,53 @@ impl Pila {
             layer.layer_surface().send_close();
         }
         self.drop_lock_surface(output);
+        self.drop_ripple_on(output);
+        self.share_picker_output_removed(output);
 
         if let Some(pointer) = self.seat.get_pointer() {
             let pos = pointer.current_location();
             if self.space.output_under(pos).next().is_none() {
+                // The pointer jumps: a window's move or resize would take the
+                // jump for a drag (a resize hundreds of pixels wide). It ends
+                // where the window is, which goes onto an output below.
+                let window_grab = pointer
+                    .with_grab(|_, grab| {
+                        grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
+                            .is_some()
+                            || grab
+                                .downcast_ref::<crate::grabs::ResizeSurfaceGrab>()
+                                .is_some()
+                    })
+                    .unwrap_or(false);
+                if window_grab {
+                    let time = smithay::backend::input::InputTime::now();
+                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+                    pointer.unset_grab(self, serial, time);
+                }
                 if let Some(geo) = self.output_geometry_at(pos) {
                     pointer.set_location((geo.loc + geo.size.downscale(2).to_point()).to_f64());
                 }
             }
         }
+        // Noted, to go back if it comes again (`windows_return.rs`).
+        self.note_windows_leaving(output);
         self.fixup_windows();
+        // `set_location` moves the pointer, not its focus: that would stay on
+        // what was under it on the gone output (while locked, a lock surface
+        // just dropped), and the next click would go there.
+        self.refresh_pointer_focus();
     }
 
-    /// Move windows that aren't on any output anymore onto the pointer's
+    /// Move windows along with an output that moved (`follow_outputs`), and
+    /// those that aren't on any output anymore, or were mostly on
+    /// one that just went (`windows_return::just_left`), onto the pointer's
     /// output (centered), including where they return to after maximize or
     /// fullscreen, then refit maximized and fullscreen windows.
     pub fn fixup_windows(&mut self) {
+        // Those on an output that moved move with it.
+        self.follow_outputs();
         let pointer = self.pointer_location();
-        let on_an_output = |space: &Space<Window>, rect: Rectangle<i32, Logical>| {
-            space
-                .outputs()
-                .filter_map(|o| space.output_geometry(o))
-                .any(|geo| geo.overlaps(rect))
-        };
+        let on_an_output = crate::windows_return::on_an_output;
         // No output left: nothing to move windows onto.
         let area = self.usable_geometry_at(pointer);
         let windows: Vec<Window> = self.space.elements().cloned().collect();
@@ -1127,7 +909,7 @@ impl Pila {
             };
             let bar = decoration::layout_offset(&window, false);
             if let Some(geo) = self.space.element_geometry(&window) {
-                if !on_an_output(&self.space, geo) {
+                if !on_an_output(&self.space, geo) || crate::windows_return::just_left(&window) {
                     let loc = centered_location(area, geo.size, bar);
                     debug!(?loc, "moving window off a removed output");
                     self.map_window(window.clone(), loc, false);
@@ -1143,29 +925,14 @@ impl Pila {
             }
         }
         self.refit_to_usable_area();
+        // Where those that left an output went (`windows_return.rs`): once
+        // put, a later fixup leaves them be.
+        self.note_windows_placed();
     }
 
     /// The usable area (minus panels) of the output a window is mostly on.
     pub fn usable_area_for(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.output_geometry_for_window(window, true)
-    }
-
-    /// Drop maximized/fullscreen without restoring the old geometry (the
-    /// caller places the window itself, e.g. snapping it).
-    pub fn clear_fill_state(&mut self, window: &Window) {
-        if let Some(toplevel) = window.toplevel() {
-            toplevel.with_pending_state(|state| {
-                state.states.unset(xdg_toplevel::State::Maximized);
-                state.states.unset(xdg_toplevel::State::Fullscreen);
-            });
-        }
-        if let Some(x11) = window.x11_surface() {
-            let _ = x11.set_maximized(false);
-            let _ = x11.set_fullscreen(false);
-        }
-        if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
-            restore.0.borrow_mut().take();
-        }
     }
 
     /// Where a window is: its place in the `Space`, or for one off it
@@ -1179,183 +946,9 @@ impl Pila {
         })
     }
 
-    /// Put a window at `loc`: in the `Space` if it's there, else where it
-    /// comes back to when shown again. Nothing for an unmapped window.
-    fn place_window(&mut self, window: &Window, loc: Point<i32, Logical>, raise: bool) {
-        if self.space.element_location(window).is_some() {
-            if raise {
-                self.map_window(window.clone(), loc, true);
-                self.keep_transients_above(window);
-            } else {
-                self.move_window(window, loc);
-            }
-        } else if self.off_space_windows().any(|w| w == window) {
-            crate::workspaces::set_space_location(window, loc);
-        }
-    }
-
-    /// Geometry of the output a window is mostly on, falling back to the
-    /// pointer's output: all of it, or only the `usable` part.
-    fn output_geometry_for_window(
-        &self,
-        window: &Window,
-        usable: bool,
-    ) -> Option<Rectangle<i32, Logical>> {
-        let pos = match self.window_location(window) {
-            Some(loc) => (loc + window.geometry().size.downscale(2).to_point()).to_f64(),
-            // Not placed yet: where its rules or session put it, or at the
-            // pointer.
-            None => match self
-                .opening_output(window)
-                .and_then(|output| self.space.output_geometry(&output))
-            {
-                Some(geo) => geo.loc.to_f64(),
-                None => self.seat.get_pointer()?.current_location(),
-            },
-        };
-        if usable {
-            self.usable_geometry_at(pos)
-        } else {
-            self.output_geometry_at(pos)
-        }
-    }
-
     // ---------------------------------------------------------------------
     // Window management
     // ---------------------------------------------------------------------
-
-    /// Map a window the first time it has content: centered on the pointer's
-    /// output, or where its session says if the client restored one
-    /// (`session_management.rs`), cascaded if that spot is taken; or filling
-    /// the output if the client asked for maximize/fullscreen before mapping
-    /// or its session has it filled. Window rules may give it an output, a
-    /// position, another workspace (it opens there, unfocused), or leave the
-    /// keyboard focus where it was.
-    pub fn place_new_window(&mut self, window: Window) {
-        // Its app id and title are known by now.
-        let props = self.resolve_window_rules(&window);
-        self.place_new_window_with(window, props);
-    }
-
-    /// `place_new_window` with its window rules already resolved (an X11
-    /// window's, whose size had to be set before).
-    pub fn place_new_window_with(&mut self, window: Window, props: crate::rules::WindowProps) {
-        self.windows.desktop_shown = None;
-        self.mark_new_window(
-            &window,
-            props.always_on_top == Some(true),
-            props.all_workspaces == Some(true),
-        );
-        let pointer_location = self.pointer_location();
-        let (maximized, fullscreen) = fill_state(&window);
-        // A rule's output (`open-on-output`) wins over the session's, and a
-        // position rule over the session's place; a position is from the
-        // output the window opens on, the rule's or the pointer's.
-        let rule_output = self.rule_output(&window);
-        let restored = self
-            .take_session_restore(&window)
-            .filter(|_| props.position.is_none())
-            .filter(|(_, output)| rule_output.as_ref().is_none_or(|rule| rule == output));
-        let restored_rect = restored.as_ref().map(|(rect, _)| *rect);
-        let anchor = rule_output
-            .or(restored.map(|(_, output)| output))
-            .and_then(|output| self.space.output_geometry(&output))
-            .map_or(pointer_location, |geo| geo.loc.to_f64());
-        let output_geo = if fullscreen {
-            self.output_geometry_at(anchor)
-        } else {
-            self.usable_geometry_at(anchor)
-        }
-        .unwrap_or_else(|| Rectangle::from_size((800, 600).into()));
-
-        // Room for the title bar above the window, if pila draws one.
-        let bar = decoration::layout_offset(&window, fullscreen);
-        let location = if fullscreen {
-            output_geo.loc + Point::from((0, bar))
-        } else if maximized {
-            crate::snap::gapped(output_geo, self.config.gaps).loc + Point::from((0, bar))
-        } else if let Some((x, y)) = props.position {
-            debug!(target: "pila::rules", x, y, "placed by rule");
-            output_geo.loc + Point::from((x, y + bar))
-        } else {
-            let size = window.geometry().size;
-            let taken = |loc| {
-                self.space
-                    .elements()
-                    .any(|w| self.space.element_location(w) == Some(loc))
-            };
-            let fits = |loc: Point<i32, Logical>| {
-                let end = output_geo.loc + output_geo.size.to_point();
-                loc.x + size.w <= end.x && loc.y + size.h <= end.y
-            };
-            let mut loc = match restored_rect {
-                Some(rect) => {
-                    crate::session_management::fit_in_area(rect.loc, size, bar, output_geo)
-                }
-                None => centered_location(output_geo, size, bar),
-            };
-            // Each window takes at most one spot, so this many steps find a
-            // free one unless wrapping comes back to taken spots.
-            for _ in 0..self.space.elements().count() {
-                if !taken(loc) {
-                    break;
-                }
-                loc += Point::from((CASCADE_STEP, CASCADE_STEP));
-                // Off the bottom/right of the area: start again at its top left.
-                if !fits(loc) {
-                    loc = output_geo.loc + Point::from((0, bar));
-                }
-            }
-            loc
-        };
-
-        if let (Some(rect), true) = (restored_rect, maximized || fullscreen) {
-            set_restore_geometry(&window, rect);
-        }
-
-        // The app id, for window rules.
-        let app_id = crate::foreign_toplevel::app_id(&window);
-        let focused = props.open_focused != Some(false);
-        debug!(app_id, ?location, size = ?window.geometry().size, maximized, fullscreen, focused, "mapping window");
-        self.map_window(window.clone(), location, focused);
-        self.announce_toplevel(&window);
-        // A window set on another one opens where that one is.
-        let parent_workspace = self
-            .transient_parent(&window)
-            .map(|parent| self.workspace_of(&parent));
-        if let Some(index) = props
-            .open_on_workspace
-            .or(parent_workspace)
-            .filter(|index| *index != self.workspaces.active)
-            .filter(|_| !crate::stacking::is_on_all_workspaces(&window))
-        {
-            debug!(target: "pila::rules", app_id, workspace = index + 1, "opens on workspace");
-            self.park(&window, index);
-            self.refresh_pointer_focus();
-            return;
-        }
-        // An X11 app that asked to start minimized (`WM_HINTS` IconicState,
-        // which Smithay turns into hidden): no focus, straight to minimized.
-        if window.x11_surface().is_some_and(|x11| x11.is_hidden()) {
-            debug!(app_id, "starts minimized");
-            self.minimize_window(&window);
-            self.refresh_pointer_focus();
-            return;
-        }
-        self.animate_open(&window);
-        if !focused {
-            // On top, but the keyboard and the active window stay as they
-            // were.
-            debug!(target: "pila::rules", app_id, "opens unfocused");
-            self.keep_transients_above(&window);
-            if let Some(toplevel) = window.toplevel() {
-                toplevel.send_pending_configure();
-            }
-            self.refresh_pointer_focus();
-            return;
-        }
-        self.focus_window(Some(window), smithay::utils::SERIAL_COUNTER.next_serial());
-    }
 
     /// Give keyboard focus to `window` and raise it, or clear focus. While a
     /// layer surface holds exclusive focus (`exclusive_layer`), the window is
@@ -1373,8 +966,15 @@ impl Pila {
         match window {
             Some(window) => {
                 let window = self.focus_redirect(window);
+                // Raised only: the keyboard stays where it was.
+                if crate::xwayland::takes_no_input(&window) {
+                    self.raise_family(&window);
+                    return;
+                }
                 self.touch_focus_history(&window);
+                self.remember_parent(&window);
                 self.raise_family(&window);
+                self.ping_window(&window);
                 let target = focus_target(&window);
                 self.set_keyboard_focus(exclusive.or(target), serial);
             }
@@ -1382,6 +982,8 @@ impl Pila {
                 for w in self.space.elements() {
                     w.set_activated(false);
                 }
+                // No active fullscreen window above those kept on top now.
+                self.keep_on_top();
                 self.set_keyboard_focus(exclusive, serial);
             }
         }
@@ -1452,6 +1054,17 @@ impl Pila {
         if keyboard_grab {
             keyboard.unset_grab(self);
         }
+        // The pointer's grab too, which would end only once the app
+        // destroyed its menus (one slow to, or that never does, kept it with
+        // no menu left, and the next click went to it).
+        if let Some(mut menu) = self.input.menu_grab.take() {
+            if !menu.has_ended() {
+                menu.ungrab(PopupUngrabStrategy::All);
+            }
+        }
+        if pointer_grab {
+            self.end_finished_popup_grab();
+        }
     }
 
     /// After a popup went away: if that ended a menu's grab (none of its
@@ -1521,179 +1134,27 @@ impl Pila {
         }
     }
 
-    /// Fit maximized, fullscreen and snapped windows to the usable area again
-    /// after it changed (a panel appeared, resized or went away, or the
-    /// output was resized).
-    pub fn refit_to_usable_area(&mut self) {
-        let windows: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|w| fill_state(w) != (false, false))
-            .cloned()
-            .collect();
-        for window in windows {
-            let (maximized, fullscreen) = fill_state(&window);
-            // Where it is in the stack stays.
-            self.apply_fill_state(&window, maximized, fullscreen, None, false);
-        }
-        self.refit_snapped();
-    }
-
     pub fn close_focused(&mut self) {
         if let Some(window) = self.focused_window() {
-            close_window(&window);
+            self.request_close(&window);
         }
     }
 
-    /// Set a window's maximized/fullscreen states. Entering either state from
-    /// a normal window remembers its geometry; leaving both restores it.
-    /// `set_fill_state` for a client's or a taskbar's request: asked for the
-    /// state the window is already in, nothing happens (GTK 4 unsets
-    /// fullscreen as a drag on its own title bar starts), since
-    /// `set_fill_state` would place a window that isn't filled. Returns
-    /// whether the state changed.
-    pub fn request_fill_state(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-    ) -> bool {
-        if fill_state(window) == (maximized, fullscreen) {
-            return false;
-        }
-        self.set_fill_state(window, maximized, fullscreen);
-        true
-    }
-
-    pub fn set_fill_state(&mut self, window: &Window, maximized: bool, fullscreen: bool) {
-        self.set_fill_state_on(window, maximized, fullscreen, None);
-    }
-
-    /// `set_fill_state`, filling `output` instead of the output the window
-    /// is on (e.g. a client asked to go fullscreen on a specific monitor).
-    pub fn set_fill_state_on(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-        output: Option<&Output>,
-    ) {
-        self.apply_fill_state(window, maximized, fullscreen, output, true);
-    }
-
-    /// `set_fill_state_on`, raising the window only with `raise` (a refit
-    /// leaves it where it is in the stack).
-    fn apply_fill_state(
-        &mut self,
-        window: &Window,
-        maximized: bool,
-        fullscreen: bool,
-        output: Option<&Output>,
-        raise: bool,
-    ) {
-        let toplevel = window.toplevel();
-        let x11 = window.x11_surface();
-        if toplevel.is_none() && x11.is_none() {
-            return;
-        }
-        // On another workspace or minimized it counts as mapped too, at
-        // the place it comes back to.
-        let mapped_loc = self.window_location(window);
-        let (was_maximized, was_fullscreen) = fill_state(window);
-        // On screen and changing: move to the new rect, not jump (refits
-        // keep the state and don't animate).
-        if (maximized, fullscreen) != (was_maximized, was_fullscreen)
-            && self.space.element_location(window).is_some()
-        {
-            self.animate_geometry(window);
-        }
-        let restore = &window.user_data().get_or_insert(RestoreGeometry::default).0;
-
-        if maximized || fullscreen {
-            let usable = !fullscreen;
-            let output_geo = match output {
-                Some(output) => self.output_area(output, usable),
-                None => self.output_geometry_for_window(window, usable),
-            };
-            let Some(mut output_geo) = output_geo else {
-                debug!("no output to fill");
-                return;
-            };
-            if !fullscreen {
-                output_geo = crate::snap::gapped(output_geo, self.config.gaps);
-            }
-            // A maximized window's title bar stays visible above it.
-            let bar = decoration::layout_offset(window, fullscreen);
-            output_geo.loc.y += bar;
-            output_geo.size.h -= bar;
-            if let (Some(loc), false) = (mapped_loc, was_maximized || was_fullscreen) {
-                // The size it was last asked for, which it may not have drawn
-                // yet (a quick unmaximize, then fullscreen): what it has
-                // drawn may still be a filled one.
-                let size = window
-                    .toplevel()
-                    .and_then(|t| t.with_pending_state(|s| s.size))
-                    .filter(|size| size.w > 0 && size.h > 0)
-                    .unwrap_or_else(|| window.geometry().size);
-                *restore.borrow_mut() = Some(Rectangle::new(loc, size));
-            }
-            // A snapped window returns to where it was before snapping.
-            if let Some(before) = self.forget_snap(window) {
-                *restore.borrow_mut() = Some(before);
-            }
-            if let Some(toplevel) = toplevel {
-                toplevel.with_pending_state(|state| {
-                    set_state(&mut state.states, xdg_toplevel::State::Maximized, maximized);
-                    set_state(
-                        &mut state.states,
-                        xdg_toplevel::State::Fullscreen,
-                        fullscreen,
-                    );
-                    state.size = Some(output_geo.size);
-                });
-            }
-            if let Some(x11) = x11 {
-                // X applies the new geometry directly (no configure/ack cycle).
-                let _ = x11.set_maximized(maximized);
-                let _ = x11.set_fullscreen(fullscreen);
-                let _ = x11.configure(output_geo);
-            }
-            self.place_window(window, output_geo.loc, raise);
-        } else {
-            // The saved geometry, or (if the window started out filled, as
-            // a terminal configured to open maximized) two thirds of its
-            // output, centered: left where it was, at a size of its own
-            // choosing, it could end up in a corner straddling two outputs.
-            let saved = restore.borrow_mut().take().or_else(|| {
-                self.output_geometry_for_window(window, true).map(|area| {
-                    let size = (area.size.w * 2 / 3, area.size.h * 2 / 3).into();
-                    let bar = decoration::layout_offset(window, false);
-                    Rectangle::new(centered_location(area, size, bar), size)
+    /// Whether a window is being moved or resized: a second request (an
+    /// app asking twice, as Steam does) is that one, not a new grab, whose
+    /// start would end the first and tell the client it's not resizing.
+    fn moving_or_resizing(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
+                        .is_some()
+                        || grab
+                            .downcast_ref::<crate::grabs::ResizeSurfaceGrab>()
+                            .is_some()
                 })
-            });
-            if let Some(toplevel) = toplevel {
-                toplevel.with_pending_state(|state| {
-                    state.states.unset(xdg_toplevel::State::Maximized);
-                    state.states.unset(xdg_toplevel::State::Fullscreen);
-                    state.size = saved.map(|r| r.size);
-                });
-            }
-            if let Some(x11) = x11 {
-                let _ = x11.set_maximized(false);
-                let _ = x11.set_fullscreen(false);
-                if let Some(saved) = saved {
-                    let _ = x11.configure(saved);
-                }
-            }
-            if let Some(saved) = saved {
-                self.place_window(window, saved.loc, raise);
-            }
-        }
-
-        if let Some(toplevel) = toplevel.filter(|t| t.is_initial_configure_sent()) {
-            toplevel.send_pending_configure();
-        }
-        self.queue_redraw();
+                .unwrap_or(false)
+        })
     }
 
     pub fn begin_move(
@@ -1702,22 +1163,48 @@ impl Pila {
         start_data: PointerGrabStartData<Self>,
         serial: Serial,
     ) {
+        self.start_move(window, start_data, serial, false);
+    }
+
+    /// A move an xdg client asked for with its press: the window keeps the
+    /// pointer until it moves (`MoveSurfaceGrab::keeps_pointer`).
+    pub fn begin_client_move(
+        &mut self,
+        window: Window,
+        start_data: PointerGrabStartData<Self>,
+        serial: Serial,
+    ) {
+        self.start_move(window, start_data, serial, true);
+    }
+
+    fn start_move(
+        &mut self,
+        window: Window,
+        start_data: PointerGrabStartData<Self>,
+        serial: Serial,
+        keeps_pointer: bool,
+    ) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        if self.is_locked() {
+        if self.is_locked() || self.moving_or_resizing() {
             return;
         }
 
         // A maximized, fullscreen or snapped window stays as it is until the
         // pointer has really moved (a click on its title bar isn't a drag):
         // then the grab restores it under the cursor (`restore_for_drag`).
-        let (maximized, fullscreen) = fill_state(&window);
-        let restore_on_drag =
-            maximized || fullscreen || crate::snap::snapped_side(&window).is_some();
+        let restore_on_drag = is_filled(&window) || crate::snap::snapped_side(&window).is_some();
 
         let Some(initial_window_location) = self.space.element_location(&window) else {
             return;
+        };
+        let origin = crate::grabs::move_grab::MoveOrigin {
+            location: initial_window_location,
+            fill: fill_state(&window),
+            output: self.window_output(&window),
+            restore: restore_geometry(&window),
+            snapped: crate::snap::snapped_side(&window).zip(crate::snap::snapped_from(&window)),
         };
         let grab = MoveSurfaceGrab {
             start_data,
@@ -1726,7 +1213,14 @@ impl Pila {
             snap: None,
             moved: false,
             restore_on_drag,
+            keeps_pointer,
+            origin,
+            cancelled: false,
         };
+        if keeps_pointer {
+            pointer.set_grab(self, grab, serial, Focus::Keep);
+            return;
+        }
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After set_grab: clearing the focus resets the cursor to the default.
         self.set_cursor(CursorImageStatus::Named(CursorIcon::Grabbing));
@@ -1741,8 +1235,7 @@ impl Pila {
         pressed: Point<f64, Logical>,
         at: Point<f64, Logical>,
     ) {
-        let (maximized, fullscreen) = fill_state(window);
-        if maximized || fullscreen {
+        if is_filled(window) {
             let width = restore_geometry(window)
                 .map(|r| r.size.w)
                 .unwrap_or(window.geometry().size.w);
@@ -1779,8 +1272,7 @@ impl Pila {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let (maximized, fullscreen) = fill_state(&window);
-        if maximized || fullscreen || self.is_locked() {
+        if is_filled(&window) || self.is_locked() || self.moving_or_resizing() {
             return;
         }
         // A resized window isn't snapped anymore.
@@ -1818,8 +1310,16 @@ impl Pila {
 
     /// The `[[output]]` section for `name` (else none of its fields set),
     /// with what a display tool set at runtime on top
-    /// (`Outputs::overrides`).
+    /// (`Outputs::overrides`), and the built-in screen off while a laptop's
+    /// lid is closed with a monitor on (`Pila::lid_rule`).
     pub fn effective_output_config(&self, name: &str) -> crate::config::OutputConfig {
+        let mut config = self.configured_output_config(name);
+        self.lid_rule(name, &mut config);
+        config
+    }
+
+    /// `effective_output_config` but the lid.
+    pub(crate) fn configured_output_config(&self, name: &str) -> crate::config::OutputConfig {
         let file = self
             .output_section(name)
             .unwrap_or_else(|| crate::config::OutputConfig::named(name));
@@ -1833,10 +1333,12 @@ impl Pila {
     /// concerns that output now, the rest once per event-loop iteration
     /// however many outputs were drawn (`after_frames`).
     pub fn post_render(&mut self, output: &Output) {
+        // A frame for the profiler (`profile-with-tracy`): one per output drawn.
+        profiling::finish_frame!();
         self.update_surface_scales(output);
         layer_map_for_output(output).cleanup();
         self.signal_barriers_on(output);
-        self.frame_drawn = true;
+        self.capture_due = true;
         self.frames_drawn += 1;
     }
 
@@ -1847,9 +1349,20 @@ impl Pila {
     /// screencopies if an output was drawn or one may have something new
     /// without (`capture_due`). Session saves and keyboard layout events every
     /// iteration.
+    #[profiling::function]
     pub fn after_frames(&mut self) {
         let started = std::time::Instant::now();
         let (housekeeping, captures) = self.after_frames_work();
+        // A capture prompt whose program gave up its requests and then left:
+        // that disconnect cancels nothing, so nothing else closes it. After
+        // the commits applied above, one of which can kill a client.
+        self.defer_redraws(Self::close_abandoned_capture_prompt);
+        // Every iteration, after the commits applied above: a window opened,
+        // closed or raised under a pointer that doesn't move tells the apps
+        // at once, not at the next motion (`pointer_focus.rs`).
+        if self.pointer_focus_stale {
+            self.defer_redraws(Self::refresh_stale_pointer_focus);
+        }
         let cpu = started.elapsed().saturating_sub(captures);
         self.record_loop(housekeeping, cpu);
     }
@@ -1868,30 +1381,40 @@ impl Pila {
         self.send_keyboard_events();
         // So can the window switch end (its window was already in front).
         self.send_switch_events();
+        // And a capture start or end (a screenshot: one frame, then gone).
+        // Its light's redraws held back, as everything this asks for
+        // (`defer_redraws`).
+        self.defer_redraws(Self::update_capture_indicator);
         // The cheatsheet's content, once it can be drawn: an output or the
         // fonts can come after it's shown (a reload asks for it itself).
         if self.shortcuts_need_content() {
             self.draw_shortcuts_text();
         }
-        let drawn = std::mem::take(&mut self.frame_drawn);
+        self.cancel_orphaned_drag();
         let capture_due = std::mem::take(&mut self.capture_due);
-        if !std::mem::take(&mut self.housekeeping) && !drawn && !capture_due {
+        if !std::mem::take(&mut self.housekeeping) && !capture_due {
             // A change no frame follows (every monitor turned off).
             self.send_ipc_events_due();
             return (false, std::time::Duration::ZERO);
         }
         self.apply_unblocked_commits();
+        // After the frames that say which windows were drawn.
+        self.update_suspensions();
         let mut captures = std::time::Duration::ZERO;
         // What a capture shows changes with a frame, or with a commit that
         // shows on no output (a hidden window's), and a capture client may
         // ask for a frame: not with every client dispatch.
-        if drawn || capture_due {
+        if capture_due
+            && (self.capture.has_work() || self.screencast.streaming() || self.share_picker_open())
+        {
             let started = std::time::Instant::now();
             // One scene for every capture of this pass, built at the first.
             let mut input = None;
             self.process_captures(&mut input);
             self.process_screencopies(&mut input);
-            self.capture.trim_textures();
+            self.process_screencasts(&mut input);
+            self.defer_redraws(|state| state.update_share_previews(&mut input));
+            self.capture.trim_textures(self.screencast.active());
             captures = started.elapsed();
         }
         // The space knows which outputs each window is on only after its
@@ -1923,11 +1446,12 @@ impl Pila {
     pub fn run_action(&mut self, action: Action, serial: Serial) {
         // Locked, only what gets past nothing (`runs_while_locked`), a VT
         // switch (the other VT has its own login) and, in debug builds, Quit
-        // to escape a nested session. Bindings, gestures and `pila msg`
-        // refuse the rest before getting here too.
+        // (or ConfirmQuit, which can't ask then) to escape a nested session.
+        // Bindings, gestures and `pila msg` refuse the rest before getting
+        // here too.
         let allowed = action.runs_while_locked()
             || matches!(action, Action::ChangeVt(_))
-            || (cfg!(debug_assertions) && action == Action::Quit);
+            || (cfg!(debug_assertions) && action.quits());
         if self.is_locked() && !allowed {
             debug!(?action, "refused while locked");
             return;
@@ -1948,6 +1472,12 @@ impl Pila {
                 }
             }
             Action::CloseFocused => self.close_focused(),
+            Action::ForceClose => {
+                if let Some(window) = self.focused_window() {
+                    self.force_close_window(&window);
+                }
+            }
+            Action::WindowMenu => self.open_focused_window_menu(serial),
             Action::CycleFocus => self.cycle_focus(true, serial),
             Action::CycleFocusBack => self.cycle_focus(false, serial),
             Action::Minimize => {
@@ -1955,30 +1485,8 @@ impl Pila {
                     self.minimize_window(&window);
                 }
             }
-            Action::SnapLeft | Action::SnapRight | Action::SnapTop | Action::SnapBottom => {
+            Action::Snap(side) => {
                 if let Some(window) = self.focused_window() {
-                    use crate::snap::Side;
-                    let side = match action {
-                        Action::SnapLeft => Side::Left,
-                        Action::SnapRight => Side::Right,
-                        Action::SnapTop => Side::Top,
-                        _ => Side::Bottom,
-                    };
-                    self.snap_window(&window, side);
-                }
-            }
-            Action::SnapTopLeft
-            | Action::SnapTopRight
-            | Action::SnapBottomLeft
-            | Action::SnapBottomRight => {
-                if let Some(window) = self.focused_window() {
-                    use crate::snap::Side;
-                    let side = match action {
-                        Action::SnapTopLeft => Side::TopLeft,
-                        Action::SnapTopRight => Side::TopRight,
-                        Action::SnapBottomLeft => Side::BottomLeft,
-                        _ => Side::BottomRight,
-                    };
                     self.snap_window(&window, side);
                 }
             }
@@ -1994,6 +1502,8 @@ impl Pila {
             }
             Action::ShowDesktop => self.show_desktop(),
             Action::ShowShortcuts => self.toggle_shortcuts(),
+            Action::ReloadConfig => self.reload_config(true),
+            Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
             Action::Overview(what) => self.overview_action(what),
             Action::FocusOutput(target) => self.focus_output(target),
             Action::MoveToOutput(target) => self.move_focused_to_output(target),
@@ -2038,11 +1548,19 @@ impl Pila {
                 }
             }
             Action::Workspace(target) => self.go_to_workspace(target),
-            Action::MoveToWorkspace(target) => self.move_focused_to_workspace(target),
+            Action::MoveToWorkspace(target, follow) => {
+                self.move_focused_to_workspace(target, follow)
+            }
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
             }
+            // Locked (debug builds alone get here), nothing can ask.
+            Action::ConfirmQuit if self.is_locked() => {
+                info!("quit requested while locked");
+                self.loop_signal.stop();
+            }
+            Action::ConfirmQuit => self.ask_quit(),
             Action::ChangeVt(vt) => {
                 if let Some(backend) = &mut self.backend {
                     backend.change_vt(vt);
@@ -2050,358 +1568,38 @@ impl Pila {
             }
         }
     }
+}
 
-    /// The startup programs, after the session bus knows pila's environment
-    /// (for portals), or `EXPORT_TIMEOUT` if that hangs. The X display is
-    /// reserved already (`reserve_xwayland`), so X11 apps among them work.
-    pub fn start_session(&mut self, commands: Vec<String>) {
-        self.pending_startup = commands;
-        if !self.export_environment() {
-            self.run_pending_startup();
-        }
-    }
+/// The Wayland display, shared between its event source and the one that
+/// finishes killed clients (`force_close::KilledClients`); its poll fd is
+/// the former's.
+struct SharedDisplay(Rc<RefCell<Display<Pila>>>);
 
-    /// The startup programs still waiting, if any (`start_session`). The
-    /// first call is when the session is ready: the environment is exported
-    /// (or that timed out), so systemd hears it now (`sd_notify::ready`, once)
-    /// and starts `graphical-session.target` with it.
-    fn run_pending_startup(&mut self) {
-        crate::sd_notify::ready();
-        let commands = std::mem::take(&mut self.pending_startup);
-        self.spawn_all(&commands);
-    }
-
-    /// Give the D-Bus session bus pila's `WAYLAND_DISPLAY`, `DISPLAY` (and
-    /// its `XAUTHORITY`) and desktop name, so services it activates (xdg-desktop-portal and its
-    /// wlr backend, for screen sharing) talk to pila.
-    ///
-    /// Only on bare metal; nested, apps use the host's portals. On the
-    /// systemd user bus (a login session, `scripts/install`) the variables go
-    /// to `systemd --user` too, which is what starts the portals and pipewire
-    /// there. A private bus (`scripts/tty` under `dbus-run-session`) has no
-    /// systemd: that's how a test instance on another VT leaves the login
-    /// session's services alone.
-    ///
-    /// The export runs on a thread (`session_bus::export`: D-Bus itself, no
-    /// program; a stuck bus mustn't freeze pila); `run_pending_startup`
-    /// follows when it's done or after `EXPORT_TIMEOUT`. Returns false if
-    /// nothing was started. A reload that changes `[environment]` or
-    /// `[cursor]`'s theme or size exports again (nothing then waits for it).
-    pub(crate) fn export_environment(&mut self) -> bool {
-        if !self.backend.as_ref().is_some_and(Backend::is_session) {
-            return false;
-        }
-        let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
-            info!("no D-Bus session bus; screen sharing through portals won't work");
-            return false;
-        };
-        let bus = bus.to_string_lossy().into_owned();
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
-        let systemd = is_user_bus(&bus, &runtime.to_string_lossy());
-        let vars = self.exported_env();
-
-        let (sender, channel) = calloop::channel::channel();
-        let exporter = std::thread::Builder::new()
-            .name("pila-dbus-env".into())
-            .spawn(move || {
-                let _ = sender.send(crate::session_bus::export(
-                    &bus,
-                    systemd,
-                    &vars,
-                    EXPORT_TIMEOUT,
-                ));
-            });
-        if let Err(err) = exporter {
-            warn!(
-                ?err,
-                "can't start exporting the environment to the session bus"
-            );
-            return false;
-        }
-        let done = self
-            .loop_handle
-            .insert_source(channel, move |event, _, state| {
-                if let calloop::channel::Event::Msg(result) = event {
-                    match result {
-                        Ok(()) => info!(systemd, "exported the environment to the session bus"),
-                        Err(err) => warn!(err, "can't export the environment"),
-                    }
-                    state.run_pending_startup();
-                }
-            });
-        if let Err(err) = done {
-            warn!(?err, "can't wait for the environment's export");
-            return false;
-        }
-        let timeout = Timer::from_duration(EXPORT_TIMEOUT);
-        let _ = self.loop_handle.insert_source(timeout, |_, _, state| {
-            if !state.pending_startup.is_empty() {
-                warn!("the session bus doesn't answer; starting the session anyway");
-                state.run_pending_startup();
-            }
-            TimeoutAction::Drop
-        });
-        true
-    }
-
-    /// What `export_environment` hands the bus: `SESSION_ENV`, the variables
-    /// `[environment]` sets and those `[cursor]` sets, with the values
-    /// Pila's programs get. One a program doesn't get (no `DISPLAY` without
-    /// Xwayland) isn't sent; one `[environment]` removes stays as the bus
-    /// has it.
-    fn exported_env(&self) -> Vec<(String, String)> {
-        let mut names: Vec<&str> = SESSION_ENV.to_vec();
-        names.extend(
-            self.config
-                .environment
-                .iter()
-                .filter(|(_, value)| value.is_some())
-                .map(|(name, _)| name.as_str()),
-        );
-        if self.config.cursor.theme.is_some() {
-            names.push("XCURSOR_THEME");
-        }
-        if self.config.cursor.size.is_some() {
-            names.push("XCURSOR_SIZE");
-        }
-        exported_vars(&names, &self.spawned_env(), |name| std::env::var(name).ok())
-    }
-
-    /// The variables everything Pila starts gets set (`Some`) or removed
-    /// (`None`), on top of Pila's own environment, in order: a name can come
-    /// twice, and the last one counts. `[environment]` comes first, so the
-    /// variables Pila sets itself (`config::PILA_ENV`, and `[cursor]`'s)
-    /// stay as Pila sets them.
-    fn spawned_env(&self) -> Vec<(String, Option<String>)> {
-        let mut env = self.config.environment.clone();
-        let mut set = |name: &str, value: Option<String>| env.push((name.to_string(), value));
-        set(
-            "WAYLAND_DISPLAY",
-            Some(self.socket_name.to_string_lossy().into_owned()),
-        );
-        set("XDG_CURRENT_DESKTOP", Some(DESKTOP_NAME.to_string()));
-        set("XDG_SESSION_TYPE", Some("wayland".to_string()));
-        for var in OTHER_COMPOSITORS_ENV {
-            set(var, None);
-        }
-        // systemd's socket for `pila.service` is Pila's alone: a child that
-        // speaks the protocol would answer for Pila.
-        set(crate::sd_notify::NOTIFY_SOCKET, None);
-        let socket = self.ipc_socket.as_ref();
-        set(
-            "PILA_SOCKET",
-            socket.map(|path| path.to_string_lossy().into_owned()),
-        );
-        // X11 apps go to pila's Xwayland, never the host's X server.
-        set(
-            "DISPLAY",
-            self.x11_display().map(|display| format!(":{display}")),
-        );
-        // Its cookie, which Xwayland asks for (`xauth.rs`).
-        set(
-            "XAUTHORITY",
-            self.x11_authority()
-                .map(|path| path.to_string_lossy().into_owned()),
-        );
-        // Apps that draw their own cursor (X11 ones among them) use the
-        // theme and size Pila draws its own with; unset, they inherit
-        // Pila's XCURSOR_THEME and XCURSOR_SIZE, which Pila reads too.
-        if let Some(theme) = &self.config.cursor.theme {
-            set("XCURSOR_THEME", Some(theme.clone()));
-        }
-        if let Some(size) = self.config.cursor.size {
-            set("XCURSOR_SIZE", Some(size.to_string()));
-        }
-        env
-    }
-
-    /// The environment of everything pila starts. Its output goes to pila's
-    /// log (stderr) instead of the terminal pila was started from (on a TTY,
-    /// the console), and it doesn't read that terminal. It starts with no
-    /// signals blocked: pila blocks SIGINT, SIGTERM and SIGCHLD for its
-    /// signal source (`main.rs`), and a blocked mask survives exec, so
-    /// programs would otherwise ignore `kill` and Ctrl+C, and so would
-    /// everything they start. It gets the limit of open files Pila was
-    /// started with (`raise_file_limit`), and the variables of
-    /// `spawned_env`.
-    pub(crate) fn session_env(&self, cmd: &mut Command) {
-        let file_limit = STARTING_FILE_LIMIT.get().copied();
-        // SAFETY: between fork and exec only async-signal-safe calls are
-        // allowed; sigemptyset, sigprocmask and setrlimit are.
-        unsafe {
-            cmd.pre_exec(move || {
-                let mut none = std::mem::zeroed::<libc::sigset_t>();
-                libc::sigemptyset(&mut none);
-                if libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // Lowering a soft limit can't fail; if it did, the program
-                // would still run.
-                if let Some(limit) = &file_limit {
-                    libc::setrlimit(libc::RLIMIT_NOFILE, limit);
-                }
-                Ok(())
-            });
-        }
-        cmd.stdin(Stdio::null());
-        if let Ok(stderr) = std::io::stderr().as_fd().try_clone_to_owned() {
-            cmd.stdout(Stdio::from(stderr));
-        }
-        for (name, value) in self.spawned_env() {
-            match value {
-                Some(value) => cmd.env(name, value),
-                None => cmd.env_remove(name),
-            };
-        }
-    }
-
-    pub fn spawn_all(&mut self, commands: &[String]) {
-        for command in commands {
-            self.spawn(command);
-        }
-    }
-
-    /// Run a shell command as a client of this compositor.
-    pub fn spawn(&mut self, command: &str) {
-        info!(command, "spawning");
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg(self.with_tool_configs(command));
-        self.session_env(&mut cmd);
-        // The output under the pointer, for commands that act on "this
-        // screen" (e.g. `grim -o "$PILA_OUTPUT"`).
-        let pointer = self.seat.get_pointer().map(|p| p.current_location());
-        match pointer.and_then(|pos| self.output_at(pos)) {
-            Some(output) => cmd.env("PILA_OUTPUT", output.name()),
-            None => cmd.env_remove("PILA_OUTPUT"),
-        };
-        match cmd.spawn() {
-            Ok(child) => {
-                self.children.push((child, Some(command.to_string())));
-                // A SIGCHLD may have come before this one was listed.
-                self.reap_children();
-            }
-            Err(err) => warn!(command, ?err, "failed to spawn"),
-        }
-    }
-
-    /// `command` as Pila runs it: one of the example's own (as written) with
-    /// Pila's configuration for its tools, where `tool-configs` is on and the
-    /// user has none of their own (`tool_configs.rs`).
-    fn with_tool_configs(&self, command: &str) -> String {
-        if !self.config.tool_configs || !crate::config::is_example_command(command) {
-            return command.to_string();
-        }
-        let colors = self.config.colors;
-        let dir = self
-            .tool_configs_dir
-            .get_or_init(|| crate::tool_configs::prepare_for_session(&colors));
-        let Some(dir) = dir else {
-            return command.to_string();
-        };
-        let run = crate::tool_configs::with_configs(
-            command,
-            dir,
-            &colors,
-            crate::tool_configs::user_has_config,
-        );
-        if run != command {
-            debug!(command = run.as_str(), "with Pila's tool configs");
-        }
-        run
-    }
-
-    /// Reap the programs pila started that exited (on SIGCHLD, `main.rs`).
-    /// Only pila's own: Smithay waits for Xwayland itself. A spawned command
-    /// the shell couldn't find a program of says which, once
-    /// (`notify_missing_programs`).
-    pub fn reap_children(&mut self) {
-        let mut not_found = Vec::new();
-        self.children
-            .retain_mut(|(child, command)| match child.try_wait() {
-                Ok(None) => true,
-                Ok(Some(status)) => {
-                    if status.code() == Some(crate::missing_program::NOT_FOUND) {
-                        not_found.extend(command.take());
-                    }
-                    false
-                }
-                Err(_) => false,
-            });
-        for command in not_found {
-            self.notify_missing_programs(&command);
-        }
+impl std::os::fd::AsFd for SharedDisplay {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsRawFd;
+        let fd = self.0.borrow().as_fd().as_raw_fd();
+        // SAFETY: the display, which owns the fd, lives as long as `self`
+        // (it holds one of its references).
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }
     }
 }
 
-/// What's under a point: a layer surface (with the surface hit and its origin
-/// in global coordinates), or a window and the part of it that was hit; while
-/// locked, only a lock surface.
-pub enum Under {
-    Layer(LayerSurface, WlSurface, Point<f64, Logical>),
-    Window(Window, Hit),
-    /// While locked, the (sub)surface of a lock surface, and nothing else.
-    Lock(WlSurface, Point<f64, Logical>),
-}
-
-impl Under {
-    /// The layer it's on, for a layer surface.
-    pub fn layer(&self) -> Option<Layer> {
-        match self {
-            Under::Layer(layer, ..) => Some(layer.layer()),
-            Under::Window(..) | Under::Lock(..) => None,
-        }
+/// Read and handle the clients' requests.
+fn dispatch_clients(display: &RefCell<Display<Pila>>, state: &mut Pila) {
+    // Never reentered: its source and `finish_killed_clients`' are apart.
+    let Ok(mut display) = display.try_borrow_mut() else {
+        warn!("the clients' dispatch reentered; skipped");
+        return;
+    };
+    if let Err(err) = display.dispatch_clients(state) {
+        // Nothing works without it: out, with the usual cleanup.
+        error!(?err, "can't talk to the clients; quitting");
+        state.loop_signal.stop();
     }
-}
-
-/// What part of a window is under a point: a client surface (with its origin
-/// in global coordinates), or a part that pila draws or handles itself.
-pub enum Hit {
-    Surface(WlSurface, Point<f64, Logical>),
-    Decoration(Decoration),
-}
-
-/// Geometry to restore when a window leaves maximized/fullscreen.
-#[derive(Default)]
-struct RestoreGeometry(RefCell<Option<Rectangle<i32, Logical>>>);
-
-/// Set where a window returns to when it leaves maximized/fullscreen.
-pub fn set_restore_geometry(window: &Window, rect: Rectangle<i32, Logical>) {
-    let restore = window.user_data().get_or_insert(RestoreGeometry::default);
-    *restore.0.borrow_mut() = Some(rect);
-}
-
-pub fn restore_geometry(window: &Window) -> Option<Rectangle<i32, Logical>> {
-    window
-        .user_data()
-        .get::<RestoreGeometry>()
-        .and_then(|r| *r.0.borrow())
-}
-
-/// (maximized, fullscreen) as last requested by the compositor.
-pub fn fill_state(window: &Window) -> (bool, bool) {
-    if let Some(x11) = window.x11_surface() {
-        return (x11.is_maximized(), x11.is_fullscreen());
-    }
-    window.toplevel().map_or((false, false), |toplevel| {
-        toplevel.with_pending_state(|state| {
-            (
-                state.states.contains(xdg_toplevel::State::Maximized),
-                state.states.contains(xdg_toplevel::State::Fullscreen),
-            )
-        })
-    })
-}
-
-fn set_state(
-    states: &mut smithay::wayland::shell::xdg::ToplevelStateSet,
-    state: xdg_toplevel::State,
-    on: bool,
-) {
-    if on {
-        states.set(state);
-    } else {
-        states.unset(state);
-    }
+    // What clients asked for redraws where it shows (`redraw.rs`); the rest
+    // of what it changed is `after_frames`'.
+    state.housekeeping = true;
 }
 
 /// Ask a window to close (xdg `close`, or `WM_DELETE_WINDOW` for X11).
@@ -2410,6 +1608,15 @@ pub fn close_window(window: &Window) {
         toplevel.send_close();
     } else if let Some(x11) = window.x11_surface() {
         let _ = x11.close();
+    }
+}
+
+impl Pila {
+    /// Ask `window` to close, and its app whether it's still there: one
+    /// that doesn't answer is marked not responding (`not_responding.rs`).
+    pub fn request_close(&mut self, window: &Window) {
+        close_window(window);
+        self.ping_window(window);
     }
 }
 
@@ -2422,20 +1629,6 @@ pub(crate) fn focus_target(window: &Window) -> Option<KeyboardFocus> {
     window
         .toplevel()
         .map(|toplevel| toplevel.wl_surface().clone().into())
-}
-
-/// Where a window of `size` goes to be centered in `area` together with its
-/// title bar (`bar` pixels above it), staying inside `area` if it's larger.
-pub fn centered_location(
-    area: Rectangle<i32, Logical>,
-    size: smithay::utils::Size<i32, Logical>,
-    bar: i32,
-) -> Point<i32, Logical> {
-    area.loc
-        + Point::from((
-            (area.size.w - size.w).max(0) / 2,
-            (area.size.h - size.h - bar).max(0) / 2 + bar,
-        ))
 }
 
 /// Turn Num Lock on (`[keyboard] numlock`); whether it was off. The state
@@ -2499,255 +1692,4 @@ pub fn forget_mapped(surface: &WlSurface) {
             was.0.store(false, std::sync::atomic::Ordering::Relaxed);
         }
     });
-}
-
-#[derive(Default)]
-pub struct ClientState {
-    pub compositor_state: CompositorClientState,
-    /// Set for a client that connected through a security context
-    /// (`handlers/protocols.rs`): a sandboxed app (Flatpak).
-    pub security_context: Option<SecurityContext>,
-    /// The client's process (its socket's peer credentials), for the log.
-    pub pid: Option<i32>,
-}
-
-impl ClientState {
-    pub fn for_stream(stream: &std::os::unix::net::UnixStream) -> Self {
-        Self {
-            pid: peer_pid(stream),
-            ..Default::default()
-        }
-    }
-}
-
-/// The process at the other end of a Unix socket (`SO_PEERCRED`).
-fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` describe a valid ucred buffer for the call.
-    let ret = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    (ret == 0 && cred.pid > 0).then_some(cred.pid)
-}
-
-/// Take a global away without killing the client binding it right then, before
-/// it heard: clients are told now, and it's removed some time later.
-pub fn retire_global(
-    display: &smithay::reexports::wayland_server::DisplayHandle,
-    loop_handle: &LoopHandle<'static, Pila>,
-    global: smithay::reexports::wayland_server::backend::GlobalId,
-) {
-    display.disable_global::<Pila>(global.clone());
-    let timer = Timer::from_duration(GLOBAL_RETIRE_DELAY);
-    let inserted = loop_handle.insert_source(timer, move |_, _, state| {
-        state.display_handle.remove_global::<Pila>(global.clone());
-        TimeoutAction::Drop
-    });
-    if let Err(err) = inserted {
-        warn!(%err, "can't schedule removing a global");
-    }
-}
-
-/// `GlobalDispatch::can_view` of a global not for sandboxed apps
-/// (`is_privileged`).
-macro_rules! privileged_global {
-    () => {
-        fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
-            $crate::state::is_privileged(&client)
-        }
-    };
-}
-pub(crate) use privileged_global;
-
-/// Global data of a Smithay global that Smithay can't filter, re-created by
-/// pila (`hide_from_sandboxes`) to be hidden like the privileged ones: binding
-/// is Smithay's (`GlobalData`), only `can_view` is pila's.
-pub struct Privileged;
-
-impl<I: Resource> smithay::wayland::GlobalDispatch2<I, Pila> for Privileged
-where
-    smithay::wayland::GlobalData: smithay::wayland::GlobalDispatch2<I, Pila>,
-{
-    fn bind(
-        &self,
-        state: &mut Pila,
-        handle: &DisplayHandle,
-        client: &Client,
-        resource: smithay::reexports::wayland_server::New<I>,
-        data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Pila>,
-    ) {
-        smithay::wayland::GlobalData.bind(state, handle, client, resource, data_init);
-    }
-
-    fn can_view(&self, client: &Client) -> bool {
-        is_privileged(client)
-    }
-}
-
-/// Replace the global `global` (of interface `I`, at `version`), which Smithay
-/// made visible to every client, by one only privileged clients see.
-pub fn hide_from_sandboxes<I: Resource + 'static>(
-    dh: &DisplayHandle,
-    global: smithay::reexports::wayland_server::backend::GlobalId,
-    version: u32,
-) where
-    Pila: smithay::reexports::wayland_server::GlobalDispatch<I, Privileged>,
-{
-    dh.remove_global::<Pila>(global);
-    dh.create_global::<Pila, I, _>(version, Privileged);
-}
-
-/// Whether `client` may use the privileged protocols (capturing the
-/// screen, reading the clipboard, typing for others, locking, panels and
-/// the like): any client but a sandboxed one, i.e. one that connected
-/// through a security context. Xwayland is trusted (X11 has no such
-/// boundary anyway).
-pub fn is_privileged(client: &Client) -> bool {
-    if client.get_data::<XWaylandClientData>().is_some() {
-        return true;
-    }
-    client
-        .get_data::<ClientState>()
-        .is_some_and(|state| state.security_context.is_none())
-}
-
-impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
-        let pid = self.pid.unwrap_or(0);
-        match reason {
-            DisconnectReason::ProtocolError(err) => {
-                warn!(pid, %err, "client disconnected by a protocol error");
-            }
-            DisconnectReason::ConnectionClosed => debug!(pid, "client disconnected"),
-        }
-    }
-}
-
-/// The value of each of `names` that a program Pila starts gets: the last
-/// word on it in `spawned` (`Pila::spawned_env`; `None`, removed), else
-/// `inherited`'s (Pila's own environment). A name it doesn't get is left out,
-/// and each comes once.
-fn exported_vars(
-    names: &[&str],
-    spawned: &[(String, Option<String>)],
-    inherited: impl Fn(&str) -> Option<String>,
-) -> Vec<(String, String)> {
-    let mut vars: Vec<(String, String)> = Vec::new();
-    for &name in names {
-        if vars.iter().any(|(known, _)| known == name) {
-            continue;
-        }
-        let value = match spawned.iter().rev().find(|(known, _)| known == name) {
-            Some((_, value)) => value.clone(),
-            None => inherited(name),
-        };
-        if let Some(value) = value {
-            vars.push((name.to_string(), value));
-        }
-    }
-    vars
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_bus_gets_what_programs_get() {
-        let set = |name: &str, value: Option<&str>| (name.to_string(), value.map(String::from));
-        let spawned = [
-            set("QT_QPA_PLATFORM", Some("wayland")),
-            set("WAYLAND_DISPLAY", Some("wayland-1")),
-            set("DISPLAY", Some(":1")),
-            set("XAUTHORITY", Some("/run/user/1000/pila-xauthority-1")),
-            set("PILA_SOCKET", None),
-            // The last word counts.
-            set("QT_QPA_PLATFORM", Some("wayland;xcb")),
-        ];
-        let host = |name: &str| match name {
-            "PILA_SOCKET" => Some("/elsewhere".to_string()),
-            "XDG_CURRENT_DESKTOP" => Some("host".to_string()),
-            _ => None,
-        };
-        let names = [
-            "WAYLAND_DISPLAY",
-            "DISPLAY",
-            "XAUTHORITY",
-            "XDG_CURRENT_DESKTOP",
-            "PILA_SOCKET",
-            "QT_QPA_PLATFORM",
-            "XDG_SESSION_TYPE",
-            "DISPLAY",
-        ];
-        let vars = super::exported_vars(&names, &spawned, host);
-        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
-        assert_eq!(
-            vars,
-            [
-                pair("WAYLAND_DISPLAY", "wayland-1"),
-                pair("DISPLAY", ":1"),
-                pair("XAUTHORITY", "/run/user/1000/pila-xauthority-1"),
-                // Not set by Pila: as Pila has it.
-                pair("XDG_CURRENT_DESKTOP", "host"),
-                // PILA_SOCKET, removed for programs, isn't the host's
-                // either; XDG_SESSION_TYPE is set nowhere; the last word
-                // counts.
-                pair("QT_QPA_PLATFORM", "wayland;xcb"),
-            ]
-        );
-    }
-
-    #[test]
-    fn without_xwayland_the_bus_gets_no_display_or_cookie() {
-        let spawned = [
-            ("DISPLAY".to_string(), None),
-            ("XAUTHORITY".to_string(), None),
-        ];
-        let host = |_: &str| Some("the host's".to_string());
-        assert!(super::exported_vars(&["DISPLAY", "XAUTHORITY"], &spawned, host).is_empty());
-    }
-
-    use super::*;
-
-    #[test]
-    fn centered_location_centers_window_and_title_bar() {
-        let area = Rectangle::new((100, 50).into(), (1000, 800).into());
-        // 600x400 window with a 30px bar: 430 tall in total.
-        let loc = centered_location(area, (600, 400).into(), 30);
-        assert_eq!(loc, Point::from((100 + 200, 50 + 185 + 30)));
-    }
-
-    #[test]
-    fn the_user_bus_is_recognized_with_or_without_a_guid() {
-        let runtime = "/run/user/1000";
-        assert!(is_user_bus("unix:path=/run/user/1000/bus", runtime));
-        assert!(is_user_bus(
-            "unix:path=/run/user/1000/bus,guid=abc",
-            runtime
-        ));
-        // dbus-run-session's private bus, another user's, or no runtime dir.
-        assert!(!is_user_bus("unix:path=/tmp/dbus-XYZ,guid=abc", runtime));
-        assert!(!is_user_bus("unix:path=/run/user/1001/bus", runtime));
-        assert!(!is_user_bus("unix:abstract=/tmp/dbus-XYZ", runtime));
-        assert!(!is_user_bus("unix:path=/bus", ""));
-    }
-
-    #[test]
-    fn centered_location_keeps_oversized_windows_in_the_area() {
-        let area = Rectangle::new((1920, 0).into(), (1280, 720).into());
-        let loc = centered_location(area, (2000, 1000).into(), 30);
-        // Top-left corner (below the bar) instead of off the area.
-        assert_eq!(loc, Point::from((1920, 30)));
-    }
 }

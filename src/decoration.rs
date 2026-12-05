@@ -29,7 +29,7 @@ use smithay::{
         decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         shell::server::xdg_toplevel,
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 use tracing::warn;
 
@@ -85,9 +85,10 @@ pub fn is_ssd(window: &Window) -> bool {
     if let Some(x11) = window.x11_surface() {
         return !x11.is_decorated() && !x11.is_override_redirect();
     }
-    window.toplevel().is_some_and(|t| {
-        t.with_pending_state(|state| state.decoration_mode == Some(DecorationMode::ServerSide))
-    })
+    bar_forced(window)
+        || window.toplevel().is_some_and(|t| {
+            t.with_pending_state(|state| state.decoration_mode == Some(DecorationMode::ServerSide))
+        })
 }
 
 /// Whether a window rule hides pila's title bar (`title-bar = false`): the
@@ -96,8 +97,17 @@ fn bar_hidden(window: &Window) -> bool {
     crate::rules::with_window_props(window, |props| props.title_bar == Some(false))
 }
 
-/// Whether a title bar is drawn: the client acked server-side decorations,
-/// isn't fullscreen and no rule hides it.
+/// Whether a window rule puts pila's title bar on a Wayland window
+/// (`title-bar = true`) whatever it asked for: one that binds xdg-decoration
+/// is told server-side (`Pila::apply_title_bar_rule`), one that doesn't
+/// draws its own and gets pila's above it.
+pub fn bar_forced(window: &Window) -> bool {
+    window.toplevel().is_some()
+        && crate::rules::with_window_props(window, |props| props.title_bar == Some(true))
+}
+
+/// Whether a title bar is drawn: the client acked server-side decorations (or
+/// a rule puts one on it), isn't fullscreen and no rule hides it.
 pub fn has_title_bar(window: &Window) -> bool {
     if bar_hidden(window) {
         return false;
@@ -105,10 +115,11 @@ pub fn has_title_bar(window: &Window) -> bool {
     if let Some(x11) = window.x11_surface() {
         return is_ssd(window) && !x11.is_fullscreen();
     }
+    let forced = bar_forced(window);
     window.toplevel().is_some_and(|t| {
         t.with_committed_state(|state| {
             state.is_some_and(|state| {
-                state.decoration_mode == Some(DecorationMode::ServerSide)
+                (forced || state.decoration_mode == Some(DecorationMode::ServerSide))
                     && !state.states.contains(xdg_toplevel::State::Fullscreen)
             })
         })
@@ -126,6 +137,19 @@ pub fn layout_offset(window: &Window, fullscreen: bool) -> i32 {
     }
 }
 
+/// The smallest size a window laid out with Pila's title bar
+/// (`layout_offset`) is resized to: as wide as the bar's buttons and the
+/// title's padding (narrower, they'd be drawn left of the window, and
+/// minimize couldn't be clicked), as tall as the bar. Nothing for one
+/// without.
+pub fn min_size(window: &Window) -> Size<i32, Logical> {
+    if layout_offset(window, false) > 0 {
+        (BUTTONS * BUTTON_WIDTH + 2 * TITLE_PADDING, TITLE_BAR_HEIGHT).into()
+    } else {
+        Size::default()
+    }
+}
+
 /// The title bar of a window whose geometry origin is at `loc`, if it has one.
 pub fn title_bar_rect(
     window: &Window,
@@ -140,17 +164,25 @@ pub fn title_bar_rect(
 }
 
 /// Which part of a title bar `pos` is on. `pos` must be inside `bar`.
-pub fn title_bar_part(bar: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> TitleBarPart {
+/// Without a `maximize` button (a window that can't change size,
+/// `fill::resizable`), minimize takes its place.
+pub fn title_bar_part(
+    bar: Rectangle<i32, Logical>,
+    pos: Point<f64, Logical>,
+    maximize: bool,
+) -> TitleBarPart {
     let from_right = (bar.loc.x + bar.size.w) as f64 - pos.x;
-    if from_right <= BUTTON_WIDTH as f64 {
-        TitleBarPart::Close
-    } else if from_right <= 2.0 * BUTTON_WIDTH as f64 {
-        TitleBarPart::Maximize
-    } else if from_right <= 3.0 * BUTTON_WIDTH as f64 {
-        TitleBarPart::Minimize
+    let buttons: &[TitleBarPart] = if maximize {
+        &[
+            TitleBarPart::Close,
+            TitleBarPart::Maximize,
+            TitleBarPart::Minimize,
+        ]
     } else {
-        TitleBarPart::Drag
-    }
+        &[TitleBarPart::Close, TitleBarPart::Minimize]
+    };
+    let slot = (from_right / BUTTON_WIDTH as f64).ceil().max(1.0) as usize - 1;
+    buttons.get(slot).copied().unwrap_or(TitleBarPart::Drag)
 }
 
 /// The resize edge(s) for `pos` if it's on the invisible border around a
@@ -161,7 +193,7 @@ pub fn border_edges(
     pos: Point<f64, Logical>,
 ) -> Option<ResizeEdge> {
     let bar = title_bar_rect(window, loc)?;
-    if is_maximized(window) {
+    if is_maximized(window) || !crate::fill::resizable(window) {
         return None;
     }
     // The window plus its title bar.
@@ -222,10 +254,10 @@ enum Icon {
 /// A rasterized button and what it was drawn for, so it's only redrawn
 /// (and re-uploaded) when the icon or its colors change.
 struct ButtonTexture {
-    /// Icon, circle fill color, optional hover glyph color, buffer scale and
+    /// Icon, circle fill color, optional hover glyph color, buffer scale,
     /// the rounded corner it's cut by (in buffer pixels; the close button's,
-    /// at the bar's top-right).
-    key: (Icon, [f32; 3], Option<[f32; 3]>, i32, i32),
+    /// at the bar's top-right), and whether it's drawn pressed.
+    key: (Icon, [f32; 3], Option<[f32; 3]>, i32, i32, bool),
     buffer: MemoryRenderBuffer,
 }
 
@@ -255,9 +287,9 @@ struct ScaledParts {
 }
 
 /// How many looks of a button a window keeps (`variant`): focused,
-/// unfocused, hovered. Focus going back and forth (Mod+Tab) and the pointer
-/// passing over a button then rasterize nothing again.
-const BUTTON_LOOKS: usize = 3;
+/// unfocused, hovered, pressed. Focus going back and forth (Mod+Tab) and the
+/// pointer passing over a button then rasterize nothing again.
+const BUTTON_LOOKS: usize = 4;
 
 /// How many titles a window keeps: focused and unfocused.
 const TITLE_LOOKS: usize = 2;
@@ -343,6 +375,7 @@ pub fn title_bar_elements(
     rect: Rectangle<i32, Logical>,
     focused: bool,
     hover: Option<TitleBarPart>,
+    pressed: bool,
     colors: &Colors,
     radius: Option<f64>,
     alpha: f32,
@@ -395,7 +428,22 @@ pub fn title_bar_elements(
     };
     let close_loc = Point::from((rect.loc.x + rect.size.w - BUTTON_WIDTH, rect.loc.y));
     let maximize_loc = close_loc - Point::from((BUTTON_WIDTH, 0));
-    let minimize_loc = maximize_loc - Point::from((BUTTON_WIDTH, 0));
+    // No maximize button for a window that can't change size: minimize
+    // takes its place (`title_bar_part`).
+    let has_maximize = crate::fill::resizable(window);
+    let minimize_loc = if has_maximize {
+        maximize_loc - Point::from((BUTTON_WIDTH, 0))
+    } else {
+        maximize_loc
+    };
+
+    let bar_color = if focused {
+        colors.bar
+    } else if crate::urgency::is_urgent(window) {
+        colors.bar_urgent
+    } else {
+        colors.bar_inactive
+    };
 
     let mut elements = Vec::with_capacity(4);
     let upload =
@@ -418,7 +466,7 @@ pub fn title_bar_elements(
     // centered on the bar where it fits (see `title_x`).
     let title_width =
         (rect.size.w - BUTTONS * BUTTON_WIDTH - 2 * TITLE_PADDING).min(MAX_TITLE_WIDTH);
-    let text = crate::foreign_toplevel::title(window);
+    let text = crate::not_responding::title(window, crate::foreign_toplevel::title(window));
     if title_width >= MIN_TITLE_WIDTH && !text.is_empty() {
         let key = (text, icon_color, buffer_scale);
         let fits = |texture: &TitleTexture| texture.shows(&key, title_width);
@@ -432,14 +480,7 @@ pub fn title_bar_elements(
                 buffer_scale,
             )?;
             Some(TitleTexture {
-                buffer: MemoryRenderBuffer::from_slice(
-                    &drawn.pixels,
-                    Fourcc::Argb8888,
-                    (drawn.width, TITLE_BAR_HEIGHT * buffer_scale),
-                    buffer_scale,
-                    Transform::Normal,
-                    None,
-                ),
+                buffer: drawn.buffer(TITLE_BAR_HEIGHT, buffer_scale),
                 width: drawn.width / buffer_scale,
                 max_width: title_width,
                 whole: drawn.whole,
@@ -460,6 +501,9 @@ pub fn title_bar_elements(
         (maximize, Icon::Maximize, TitleBarPart::Maximize, maximize_loc),
         (close, Icon::Close, TitleBarPart::Close, close_loc),
     ] {
+        if part == TitleBarPart::Maximize && !has_maximize {
+            continue;
+        }
         let corner = match (part, radius) {
             (TitleBarPart::Close, Some(radius)) => {
                 (radius * f64::from(buffer_scale)).round() as i32
@@ -467,11 +511,17 @@ pub fn title_bar_elements(
             _ => 0,
         };
         let (fill, glyph) = button_colors(part);
-        let key = (icon, fill, glyph, buffer_scale, corner);
+        let sunk = pressed && hover == Some(part);
+        let fill = if sunk {
+            fill.map(|c| c * SUNKEN)
+        } else {
+            fill
+        };
+        let key = (icon, fill, glyph, buffer_scale, corner, sunk);
         let make = || {
             Some(ButtonTexture {
                 key,
-                buffer: button_buffer(icon, fill, glyph, buffer_scale, corner),
+                buffer: button_buffer(icon, fill, glyph, buffer_scale, corner, sunk),
             })
         };
         if let Some(texture) = variant(slot, |texture| texture.key == key, BUTTON_LOOKS, make) {
@@ -479,16 +529,7 @@ pub fn title_bar_elements(
         }
     }
 
-    bar.update(
-        rect.size,
-        if focused {
-            colors.bar
-        } else if crate::urgency::is_urgent(window) {
-            colors.bar_urgent
-        } else {
-            colors.bar_inactive
-        },
-    );
+    bar.update(rect.size, bar_color);
     let loc: Point<i32, Physical> = rect.loc.to_physical_precise_round(scale);
     let bar = SolidColorRenderElement::from_buffer(bar, loc, scale, alpha, Kind::Unspecified);
     elements.push(match (radius, &shaders) {
@@ -504,19 +545,23 @@ pub fn title_bar_elements(
     elements
 }
 
+/// How much darker a pressed button's fill is.
+const SUNKEN: f32 = 0.8;
+
 /// Draw one circular button ("bolinha") centered in a `BUTTON_WIDTH` x
 /// `TITLE_BAR_HEIGHT` logical-pixel cell at `scale` physical pixels each.
 /// `glyph_color` is `Some` when hovered, drawing a crisp symbol inside the
 /// circle. A nonzero `corner` (buffer pixels) clips against the bar's
-/// rounded top-right corner.
+/// rounded top-right corner; `sunk`, the button a logical pixel lower (pressed).
 fn button_buffer(
     icon: Icon,
     fill: [f32; 3],
     glyph_color: Option<[f32; 3]>,
     scale: i32,
     corner: i32,
+    sunk: bool,
 ) -> MemoryRenderBuffer {
-    let pixels = rasterize_button(icon, fill, glyph_color, scale, corner);
+    let pixels = rasterize_button(icon, fill, glyph_color, scale, corner, sunk);
     MemoryRenderBuffer::from_slice(
         &pixels,
         Fourcc::Argb8888,
@@ -527,20 +572,79 @@ fn button_buffer(
     )
 }
 
+/// A round close button `diameter` logical pixels across, as the overview
+/// shows on the window under the pointer (`overview.rs`): a disc of
+/// `background` with the title bar's × in `color`, `scale` physical pixels
+/// per logical one.
+pub(crate) fn round_close_button(
+    diameter: i32,
+    background: [f32; 3],
+    color: [f32; 3],
+    scale: i32,
+) -> MemoryRenderBuffer {
+    let pixels = rasterize_round_close(diameter, background, color, scale);
+    let side = diameter * scale;
+    MemoryRenderBuffer::from_slice(
+        &pixels,
+        Fourcc::Argb8888,
+        (side, side),
+        scale,
+        Transform::Normal,
+        None,
+    )
+}
+
+/// `round_close_button`'s premultiplied ARGB8888 pixels.
+fn rasterize_round_close(
+    diameter: i32,
+    background: [f32; 3],
+    color: [f32; 3],
+    scale: i32,
+) -> Vec<u8> {
+    let s = f64::from(scale);
+    let side = diameter * scale;
+    let r = f64::from(diameter) / 2.0;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let p = ((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s);
+            let dist = (p.0 - r).hypot(p.1 - r);
+            let disc = ((r - dist) * s + 0.5).clamp(0.0, 1.0) as f32;
+            let glyph = glyph_coverage(Icon::Close, p, (r, r), s) as f32 * disc;
+            let channel = |i: usize| color[i] * glyph + background[i] * disc * (1.0 - glyph);
+            let alpha = glyph + disc * (1.0 - glyph);
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels.extend([
+                byte(channel(2)),
+                byte(channel(1)),
+                byte(channel(0)),
+                byte(alpha),
+            ]);
+        }
+    }
+    pixels
+}
+
 /// Premultiplied ARGB8888 pixels (little-endian: B, G, R, A) for a circular
 /// button, `scale` physical pixels per logical one, with the top-right corner
-/// rounded by `corner` physical pixels.
+/// rounded by `corner` physical pixels; `sunk`, the button a logical pixel
+/// lower (pressed).
 fn rasterize_button(
     icon: Icon,
     fill: [f32; 3],
     glyph_color: Option<[f32; 3]>,
     scale: i32,
     corner: i32,
+    sunk: bool,
 ) -> Vec<u8> {
     let radius = f64::from(corner) / f64::from(scale);
     let (w, h) = (BUTTON_WIDTH * scale, TITLE_BAR_HEIGHT * scale);
     let s = scale as f64;
-    let (cx, cy) = (BUTTON_WIDTH as f64 / 2.0, TITLE_BAR_HEIGHT as f64 / 2.0);
+    // Button center, in logical pixels.
+    let (cx, cy) = (
+        BUTTON_WIDTH as f64 / 2.0,
+        TITLE_BAR_HEIGHT as f64 / 2.0 + if sunk { 1.0 } else { 0.0 },
+    );
     let mut pixels = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
@@ -628,6 +732,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_round_close_button_is_a_disc_with_a_cross() {
+        let (bg, fg) = ([0.0, 0.0, 1.0], [1.0, 1.0, 1.0]);
+        for scale in [1, 2] {
+            let pixels = rasterize_round_close(28, bg, fg, scale);
+            let side = 28 * scale;
+            let at = |x: f64, y: f64| {
+                let (x, y) = ((x * f64::from(scale)) as i32, (y * f64::from(scale)) as i32);
+                let i = ((y * side + x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+            };
+            // B, G, R, A.
+            assert_eq!(at(14.0, 14.0), [255, 255, 255, 255], "the cross's middle");
+            assert_eq!(at(14.0, 3.0), [255, 0, 0, 255], "the disc");
+            assert_eq!(at(0.5, 0.5)[3], 0, "outside the disc");
+        }
+    }
+
+    #[test]
     fn a_buttons_looks_are_kept_and_made_again_only_when_gone() {
         let mut slot: Vec<u32> = Vec::new();
         let mut made = 0;
@@ -686,27 +808,50 @@ mod tests {
         Rectangle::new((100, 50).into(), (300, TITLE_BAR_HEIGHT).into())
     }
 
+    fn title_bar_part_3(bar: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> TitleBarPart {
+        title_bar_part(bar, pos, true)
+    }
+
+    #[test]
+    fn without_maximize_minimize_takes_its_place() {
+        let y = 50.0 + TITLE_BAR_HEIGHT as f64 / 2.0;
+        let right = 400.0;
+        let part = |x: f64| title_bar_part(bar(), (x, y).into(), false);
+        assert_eq!(part(right - 1.0), TitleBarPart::Close);
+        assert_eq!(
+            part(right - BUTTON_WIDTH as f64 - 1.0),
+            TitleBarPart::Minimize
+        );
+        assert_eq!(
+            part(right - 2.0 * BUTTON_WIDTH as f64 - 1.0),
+            TitleBarPart::Drag
+        );
+    }
+
     #[test]
     fn title_bar_buttons_are_at_the_right_end() {
         let y = 50.0 + TITLE_BAR_HEIGHT as f64 / 2.0;
         let right = 400.0;
         assert_eq!(
-            title_bar_part(bar(), (right - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 1.0, y).into()),
             TitleBarPart::Close
         );
         assert_eq!(
-            title_bar_part(bar(), (right - BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Maximize
         );
         assert_eq!(
-            title_bar_part(bar(), (right - 2.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 2.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Minimize
         );
         assert_eq!(
-            title_bar_part(bar(), (right - 3.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
+            title_bar_part_3(bar(), (right - 3.0 * BUTTON_WIDTH as f64 - 1.0, y).into()),
             TitleBarPart::Drag
         );
-        assert_eq!(title_bar_part(bar(), (101.0, y).into()), TitleBarPart::Drag);
+        assert_eq!(
+            title_bar_part_3(bar(), (101.0, y).into()),
+            TitleBarPart::Drag
+        );
     }
 
     fn alpha_at(pixels: &[u8], x: i32, y: i32) -> u8 {
@@ -717,9 +862,28 @@ mod tests {
         pixels[((y * BUTTON_WIDTH * 2 + x) * 4 + 3) as usize]
     }
 
+    /// A pressed button's icon is the same a logical pixel lower, on a
+    /// darker background.
+    #[test]
+    fn a_pressed_button_sinks() {
+        let colors = crate::config::Config::default().colors;
+        for scale in [1, 2] {
+            let up = rasterize_button(Icon::Maximize, None, colors.icon, scale, 0, false);
+            let down = rasterize_button(Icon::Maximize, None, colors.icon, scale, 0, true);
+            let row = (BUTTON_WIDTH * scale * 4) as usize;
+            let lower = &down[row * scale as usize..];
+            assert_eq!(&up[..lower.len()], lower, "scale {scale}");
+            assert_ne!(up, down);
+        }
+        let close = sunken(TitleBarPart::Close, &colors, colors.bar);
+        assert!((0..3).all(|i| close[i] < colors.close_hover[i]));
+        let other = sunken(TitleBarPart::Maximize, &colors, colors.bar);
+        assert!((0..3).all(|i| other[i] < colors.bar[i]));
+    }
+
     #[test]
     fn button_circles_are_centered_and_crisp() {
-        let px = rasterize_button(Icon::Close, [1.0, 0.37, 0.34], None, 1, 0);
+        let px = rasterize_button(Icon::Close, [1.0, 0.37, 0.34], None, 1, 0, false);
         // Center of the circle is opaque; cell corners stay transparent.
         assert_eq!(alpha_at(&px, BUTTON_WIDTH / 2, TITLE_BAR_HEIGHT / 2), 255);
         assert_eq!(alpha_at(&px, 0, 0), 0);
@@ -732,6 +896,7 @@ mod tests {
             Some([0.12, 0.12, 0.12]),
             1,
             0,
+            false,
         );
         let center_idx = ((TITLE_BAR_HEIGHT / 2 * BUTTON_WIDTH + BUTTON_WIDTH / 2) * 4) as usize;
         assert_eq!(px_hover[center_idx + 3], 255);
@@ -741,7 +906,7 @@ mod tests {
 
     #[test]
     fn buttons_at_scale_2_have_crisp_circles() {
-        let px = rasterize_button(Icon::Maximize, [0.16, 0.78, 0.25], None, 2, 0);
+        let px = rasterize_button(Icon::Maximize, [0.16, 0.78, 0.25], None, 2, 0, false);
         assert_eq!(px.len() as i32, BUTTON_WIDTH * 2 * TITLE_BAR_HEIGHT * 2 * 4);
         assert_eq!(alpha_at_2x(&px, BUTTON_WIDTH, TITLE_BAR_HEIGHT), 255);
         assert_eq!(alpha_at_2x(&px, 0, 0), 0);

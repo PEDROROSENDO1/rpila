@@ -10,6 +10,12 @@
 //! windows. Every change to a switch (its start, a step, a window gone, its
 //! end) is sent to the IPC's `switch` subscribers (`Pila::switch_changed`),
 //! and shown by Pila's own switcher (`switcher_view.rs`).
+//!
+//! The windows only passed over leave no trace: their urgency stays
+//! (`focus_changed` keeps it while switching), and the stacking order goes
+//! back to the one the switch started from, with the pick on top. Escape
+//! cancels a switch (`Pila::cancel_switch`): focus and stacking as before;
+//! the arrows step through it as Tab and Shift+Tab do.
 
 use smithay::{
     desktop::Window,
@@ -28,6 +34,11 @@ pub struct Switch {
     /// The output the pointer was on when it started, where a switcher
     /// shows it (`docs/IPC.md`).
     output: Option<String>,
+    /// The focused window when it started, focused again if it's cancelled.
+    before: Option<Window>,
+    /// The `Space`'s windows when it started, back to front: the order it
+    /// leaves behind.
+    stacking: Vec<Window>,
 }
 
 impl Switch {
@@ -87,7 +98,11 @@ impl Pila {
             .collect();
         let never_focused: Vec<Window> = mapped
             .into_iter()
-            .filter(|w| !crate::workspaces::is_override_redirect(w) && !order.contains(w))
+            .filter(|w| {
+                !crate::workspaces::is_override_redirect(w)
+                    && !crate::xwayland::is_splash(w)
+                    && !order.contains(w)
+            })
             .collect();
         order.extend(never_focused);
         order
@@ -112,13 +127,16 @@ impl Pila {
                 // minimized), the first step lands on the most recent.
                 let focused = self.focused_window();
                 let index = focused
-                    .and_then(|f| order.iter().position(|w| *w == f))
+                    .as_ref()
+                    .and_then(|f| order.iter().position(|w| w == f))
                     .unwrap_or(if forward { order.len() - 1 } else { 0 });
                 Switch {
                     order,
                     index,
                     shown_minimized: None,
                     output: self.output_at(self.pointer_location()).map(|o| o.name()),
+                    before: focused,
+                    stacking: self.space.elements().cloned().collect(),
                 }
             }
         };
@@ -134,8 +152,10 @@ impl Pila {
         switch.index = step(switch.index, switch.order.len(), forward);
         let window = switch.order[switch.index].clone();
         if self.is_minimized(&window) {
-            self.show_window(&window);
-            switch.shown_minimized = Some(window.clone());
+            // A dialog that went with its window, with that window.
+            let shown = self.minimized_root(&window);
+            self.show_window(&shown);
+            switch.shown_minimized = Some(shown);
         }
         // `focus_window` must not reorder the history mid-switch.
         self.windows.switch = Some(switch);
@@ -151,10 +171,53 @@ impl Pila {
             return;
         };
         self.switch_changed();
-        if let Some(window) = switch.order.get(switch.index).filter(|w| w.alive()) {
-            let window = window.clone();
+        let pick = switch
+            .order
+            .get(switch.index)
+            .filter(|w| w.alive())
+            .cloned();
+        self.restore_stacking(&switch.stacking, pick.as_ref());
+        if let Some(window) = pick {
             self.touch_focus_history(&window);
+            // Stopping there is looking at it (`urgency.rs`).
+            self.set_urgent(&window, false);
         }
+    }
+
+    /// Escape during Mod+Tab: the focus and the stacking order go back to
+    /// how they were when it started; a minimized pick is hidden again.
+    pub fn cancel_switch(&mut self, serial: Serial) {
+        let Some(mut switch) = self.windows.switch.take() else {
+            return;
+        };
+        if let Some(shown) = switch.shown_minimized.take() {
+            self.hide_window(&shown);
+        }
+        self.switch_changed();
+        self.restore_stacking(&switch.stacking, None);
+        match switch
+            .before
+            .filter(|w| w.alive() && self.space.element_location(w).is_some())
+        {
+            Some(window) => self.focus_window(Some(window), serial),
+            None => self.focus_recent_window(),
+        }
+    }
+
+    /// Put the windows of `order` (back to front) back in that order, then
+    /// `pick` with its family on top: what the steps of a switch raised is
+    /// undone.
+    fn restore_stacking(&mut self, order: &[Window], pick: Option<&Window>) {
+        let back: Vec<Window> = order
+            .iter()
+            .filter(|w| w.alive() && Some(*w) != pick && self.space.element_location(w).is_some())
+            .cloned()
+            .collect();
+        self.raise_in_order(&back);
+        if let Some(pick) = pick.filter(|w| self.space.element_location(w).is_some()) {
+            self.raise_family(pick);
+        }
+        self.keep_on_top();
     }
 
     /// Take a window that went away out of a Mod+Tab in progress.
@@ -177,11 +240,22 @@ impl Pila {
     /// A managed window went away, for whatever reason: nothing of pila's
     /// keeps it, on screen or off.
     pub fn forget_window(&mut self, window: &Window) {
+        // Its place in the overview and its workspace's thumbnail, which
+        // nothing else redraws for a window on another workspace.
+        self.overview_committed(window);
         self.close_window_menu_of(window);
         self.remove_foreign_toplevel(window);
         self.windows.focus_history.retain(|w| w != window);
+        if self.last_focused.as_ref() == Some(window) {
+            self.last_focused = None;
+        }
         self.forget_in_switch(window);
         self.forget_off_space(window);
+        // A capture or screencast of an off-space window (minimized or on
+        // another workspace) has no output redraw when it closes.
+        if self.capture.has_work() || self.screencast.active() {
+            self.capture_due = true;
+        }
     }
 }
 

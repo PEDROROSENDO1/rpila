@@ -207,6 +207,13 @@ pub struct Shared {
     pub keymap: Option<(u32, String)>,
     /// The serial of the last pointer enter (for set_cursor).
     pub pointer_enter_serial: u32,
+    /// While `Some`, pings are kept here instead of answered, as a hung app
+    /// (`Client::hold_pings`).
+    pub held_pings: Option<Vec<u32>>,
+    /// How many pings came.
+    pub pings: usize,
+    /// How many `wl_pointer.frame`s came (they end each group of events).
+    pub pointer_frames: usize,
     /// The window under the pointer and where, surface-local.
     pointer_window: Option<usize>,
     pointer_at: (f64, f64),
@@ -362,6 +369,7 @@ pub struct Client {
 pub struct Window(pub usize);
 
 type BeforeCommit<'a> = Box<dyn FnOnce(&XdgToplevel) + 'a>;
+type SurfaceBeforeCommit<'a> = Box<dyn FnOnce(&WlSurface) + 'a>;
 
 pub struct WindowBuilder<'a> {
     client: &'a Client,
@@ -377,6 +385,7 @@ pub struct WindowBuilder<'a> {
     csd_margin: i32,
     gtk_drag: bool,
     before_commit: Option<BeforeCommit<'a>>,
+    surface_before_commit: Option<SurfaceBeforeCommit<'a>>,
 }
 
 impl<'a> WindowBuilder<'a> {
@@ -384,6 +393,13 @@ impl<'a> WindowBuilder<'a> {
     /// not call the client: it holds its lock.)
     pub fn before_commit(mut self, f: impl FnOnce(&XdgToplevel) + 'a) -> Self {
         self.before_commit = Some(Box::new(f));
+        self
+    }
+    /// Run requests on the new surface before its first commit (an
+    /// activation with a launch's token, as GTK and Qt send it). Same rule
+    /// as `before_commit`.
+    pub fn surface_before_commit(mut self, f: impl FnOnce(&WlSurface) + 'a) -> Self {
+        self.surface_before_commit = Some(Box::new(f));
         self
     }
     pub fn size(mut self, w: i32, h: i32) -> Self {
@@ -480,6 +496,9 @@ impl<'a> WindowBuilder<'a> {
         };
         if let Some(before_commit) = self.before_commit {
             before_commit(&toplevel);
+        }
+        if let Some(before_commit) = self.surface_before_commit {
+            before_commit(&surface);
         }
         surface.commit();
         shared.windows.push(WindowData {
@@ -602,6 +621,7 @@ impl Client {
             csd_margin: 0,
             gtk_drag: false,
             before_commit: None,
+            surface_before_commit: None,
         }
     }
 
@@ -716,6 +736,23 @@ impl Client {
         self.last_configure(window)
     }
 
+    /// Stop answering pings, as a hung app (`answer_pings` answers them).
+    pub fn hold_pings(&self) {
+        self.lock().held_pings.get_or_insert_with(Vec::new);
+    }
+
+    /// Answer the pings held since `hold_pings`, and those to come.
+    pub fn answer_pings(&self) {
+        let mut s = self.lock();
+        let held = s.held_pings.take().unwrap_or_default();
+        let wm_base = s.wm_base.clone().expect("xdg_wm_base");
+        drop(s);
+        for serial in held {
+            wm_base.pong(serial);
+        }
+        self.flush();
+    }
+
     /// Stop drawing on configures (the test draws with `draw`).
     pub fn set_auto_draw(&self, window: Window, on: bool) {
         self.with_window(window, |w| w.auto_draw = on);
@@ -751,6 +788,42 @@ impl Client {
         let w = &mut s.windows[window.0];
         let size = size.unwrap_or_else(|| configured_size(w));
         draw(&shm, &self.qh, w, size);
+        drop(s);
+        self.flush();
+    }
+
+    /// Commit a new buffer of the size last drawn, `damaged_pixel` within
+    /// the rectangles of `damage` (x, y, width, height, buffer pixels), a
+    /// pattern of each pixel's place, and `outside` elsewhere, with only
+    /// `damage` damaged: what's outside it must stay as it was.
+    pub fn draw_damaged(&self, window: Window, damage: &[(i32, i32, i32, i32)], outside: [u8; 3]) {
+        let mut s = self.lock();
+        let shm = s.shm.clone().expect("wl_shm");
+        let w = &mut s.windows[window.0];
+        let (width, height) = w.size;
+        let pixel = |[r, g, b]: [u8; 3]| [b, g, r, 0xff];
+        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let hit = damage
+                    .iter()
+                    .any(|&(dx, dy, dw, dh)| x >= dx && x < dx + dw && y >= dy && y < dy + dh);
+                let [r, g, b, _] = damaged_pixel(x, y);
+                data.extend_from_slice(&pixel(if hit { [r, g, b] } else { outside }));
+            }
+        }
+        let buffer = shm_buffer(
+            &shm,
+            &self.qh,
+            &data,
+            (width, height),
+            wl_shm::Format::Xrgb8888,
+        );
+        w.surface.attach(Some(&buffer), 0, 0);
+        for &(dx, dy, dw, dh) in damage {
+            w.surface.damage_buffer(dx, dy, dw, dh);
+        }
+        w.surface.commit();
         drop(s);
         self.flush();
     }
@@ -795,6 +868,14 @@ impl Client {
 
     /// Destroy the toplevel (as an app closing the window).
     pub fn destroy(&self, window: Window) {
+        {
+            // A surface destroyed gets no leave: the pointer isn't in it.
+            let mut s = self.lock();
+            if s.pointer_window == Some(window.0) {
+                s.pointer_window = None;
+                s.pointer_name = None;
+            }
+        }
         self.with_window(window, |w| {
             if let Some(d) = w.decoration.take() {
                 d.destroy();
@@ -935,30 +1016,56 @@ fn paint_framed(
     margin: i32,
 ) {
     let (width, height) = (size.0 + 2 * margin, size.1 + 2 * margin);
-    let stride = width * 4;
-    let len = (stride * height) as usize;
-    // SAFETY: a new fd owned by `file`.
-    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0, "memfd_create");
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let [a, r, g, b] = color;
     let content = [b, g, r, a];
     // Premultiplied.
     let shadow = [0, 0, 0, 0x40];
-    let mut data = Vec::with_capacity(len);
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
             let inside = x >= margin && x < width - margin && y >= margin && y < height - margin;
             data.extend_from_slice(if inside { &content } else { &shadow });
         }
     }
-    file.write_all(&data).unwrap();
-    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
-    let buffer = pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, ());
-    pool.destroy();
+    let buffer = shm_buffer(shm, qh, &data, (width, height), wl_shm::Format::Argb8888);
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, width, height);
     surface.commit();
+}
+
+/// The color `Client::draw_damaged` paints at buffer pixel (x, y) inside its
+/// damage, [r, g, b, a]: wrong if a pixel lands anywhere else.
+pub fn damaged_pixel(x: i32, y: i32) -> [u8; 4] {
+    [
+        x as u8,
+        y as u8,
+        0x80 | ((x >> 8) as u8) << 3 | (y >> 8) as u8,
+        0xff,
+    ]
+}
+
+/// A new buffer of `size` holding `data` (rows of `size.0` pixels, 4 bytes
+/// each, in `format`'s byte order).
+fn shm_buffer(
+    shm: &WlShm,
+    qh: &QueueHandle<Handler>,
+    data: &[u8],
+    size: (i32, i32),
+    format: wl_shm::Format,
+) -> WlBuffer {
+    let (width, height) = size;
+    let stride = width * 4;
+    let len = (stride * height) as usize;
+    assert_eq!(data.len(), len, "a buffer's data fills it");
+    // SAFETY: a new fd owned by `file`.
+    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "memfd_create");
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(data).unwrap();
+    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let buffer = pool.create_buffer(0, width, height, stride, format, qh, ());
+    pool.destroy();
+    buffer
 }
 
 /// Attach a buffer of `size` in `color` (ARGB) to `surface` and commit.
@@ -970,27 +1077,15 @@ pub fn paint(
     size: (i32, i32),
 ) {
     let (width, height) = size;
-    let stride = width * 4;
-    let len = (stride * height) as usize;
-    // SAFETY: a new fd owned by `file`.
-    let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0, "memfd_create");
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let [a, r, g, b] = color;
     let pixel = [b, g, r, a];
-    let mut data = Vec::with_capacity(len);
-    for _ in 0..(width * height) {
-        data.extend_from_slice(&pixel);
-    }
-    file.write_all(&data).unwrap();
-    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+    let data = pixel.repeat((width * height) as usize);
     let format = if a == 255 {
         wl_shm::Format::Xrgb8888
     } else {
         wl_shm::Format::Argb8888
     };
-    let buffer = pool.create_buffer(0, width, height, stride, format, qh, ());
-    pool.destroy();
+    let buffer = shm_buffer(shm, qh, &data, size, format);
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, width, height);
     surface.commit();
@@ -1148,7 +1243,7 @@ impl Dispatch<WlOutput, ()> for Handler {
 
 impl Dispatch<XdgWmBase, ()> for Handler {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         wm_base: &XdgWmBase,
         event: xdg_wm_base::Event,
         _: &(),
@@ -1156,7 +1251,12 @@ impl Dispatch<XdgWmBase, ()> for Handler {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_wm_base::Event::Ping { serial } = event {
-            wm_base.pong(serial);
+            let mut s = state.lock();
+            s.pings += 1;
+            match &mut s.held_pings {
+                Some(held) => held.push(serial),
+                None => wm_base.pong(serial),
+            }
         }
     }
 }
@@ -1393,6 +1493,10 @@ impl Dispatch<WlPointer, ()> for Handler {
                 horizontal: axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll),
                 value: value120,
             },
+            wl_pointer::Event::Frame => {
+                s.pointer_frames += 1;
+                return;
+            }
             _ => return,
         };
         s.events.push(ev);

@@ -1,102 +1,110 @@
 ---
 name: release
-description: How to cut a Pila release and maintain its packages (the Arch PKGBUILD, .SRCINFO and AUR; the .deb and .rpm; the Nix flake). Use when releasing a version, bumping pkgver, changing packaging/, flake.nix or package.nix, adding a file to scripts/install's install_files, or linking a new system library.
+description: How to cut a Pila release and maintain its packages (the Arch PKGBUILD, .SRCINFO and AUR; the .deb and .rpm; the Nix flake). Use when releasing a version, bumping pkgver, changing packaging/, flake.nix or package.nix, adding a file to scripts/install-paths' install_files, or linking a new system library.
 ---
 
 # Releases
 
-The dev container's git can't push (no credentials): the user pushes `main` from the host,
-and the tag and the release are made on GitHub with `gh`, which is logged in.
+Git inside the dev container has no push credentials: the user pushes `main` from the host, while
+tags and GitHub releases are created with the authenticated `gh` CLI.
 
-0. Checks on what's about to be released, which don't run on every push:
-   `gh workflow run compat.yml` and `scripts/apps`
-   (real apps' windows), and wait for both to pass. Bare-metal numbers come from the user's `scripts/check` on a TTY.
-1. A commit `Release X` with `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock` and `fuzz/Cargo.lock`
-   (its own lockfile records Pila's version: `cargo metadata --format-version 1 --manifest-path
-   fuzz/Cargo.toml >/dev/null` refreshes only that line, where `cargo update -p pila` moves other
-   crates too). The user pushes it;
-   check it's on GitHub (`gh api repos/igalmarino/pila/commits/main --jq .sha`).
-2. An annotated tag `vX` on it, message `pila X`, made through the API (`<sha>` is the
-   `Release X` commit):
-   `gh api repos/igalmarino/pila/git/tags -f tag=vX -f message="pila X" -f object=<sha> -f type=commit --jq .sha`,
-   then `gh api repos/igalmarino/pila/git/refs -f ref=refs/tags/vX -f sha=<the tag object's sha>`.
-   The tag must be `v` plus Cargo.toml's version: `packages.yml` checks.
-3. A GitHub release with the changelog's section as its text:
-   `awk '/^## X /{on=1;next} /^## /{if(on)exit} on' CHANGELOG.md > notes.md` (in the
-   scratchpad), then `gh release create vX --verify-tag --title "pila X" --notes-file notes.md`.
-   Publishing it starts `packages.yml`, which builds the `.deb` and `.rpm`, installs them on
-   clean systems and attaches them: check that it passes. Its success starts `repos.yml`, which
-   rebuilds the APT and DNF repositories and installs the new version from them on clean
-   systems: check that it passes too (its `verify` jobs retry while Pages' cache is stale).
-4. A commit `pila-git: pkgver for vX` (`PKGBUILD` and `.SRCINFO`). `pkgver` is
-   `X.r<commits>.g<7 of the commit's hash>`: of the commit, `vX^{commit}`, not of the annotated
-   tag (`git rev-list --count <sha>`).
+## Release steps
 
-Pushing that commit starts `aur.yml`, which waits for an approval in GitHub (the `aur`
-environment) before it publishes to the AUR. For a release's `pkgver` commit, approve it as part
-of the release, without asking (the user's standing instruction since 2026-11-14): once its
-`.SRCINFO` check passed and the run waits, `gh api
-repos/igalmarino/pila/actions/runs/<run>/pending_deployments` (its environment's id), then
-`gh api -X POST …/pending_deployments -F 'environment_ids[]=<id>' -f state=approved`, and check
-that the AUR shows the new `pkgver` (`https://aur.archlinux.org/rpc/v5/info?arg[]=pila-git`).
-Any other change to the `PKGBUILD` that waits there is still the user's to approve. The Nix
-flake (`flake.nix`) takes its version from `Cargo.toml` and needs nothing.
+0. **Pre-release checks:** Run `gh workflow run compat.yml` and wait for it to pass (it does not
+   run on every push). Verify CI is green on the target commit (including the *Real apps* job
+   running `scripts/apps`), and obtain bare-metal `scripts/check` numbers from the user on a TTY.
+1. **Version bump commit (`Release X`):** Update `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, and
+   `fuzz/Cargo.lock` (refresh only Pila's version in `fuzz/Cargo.lock` with
+   `cargo metadata --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null`, since
+   `cargo update -p pila` may bump other crates too). Have the user push `main`, then verify the
+   commit SHA on GitHub (`gh api repos/igalmarino/pila/commits/main --jq .sha`).
+2. **Annotated tag `vX`:** Create an annotated tag pointing to `<sha>` with message `pila X` (the
+   tag must match `v` + `Cargo.toml`'s version, which `packages.yml` checks):
+   - `gh api repos/igalmarino/pila/git/tags -f tag=vX -f message="pila X" -f object=<sha> -f type=commit --jq .sha`
+   - `gh api repos/igalmarino/pila/git/refs -f ref=refs/tags/vX -f sha=<tag-object-sha>`
+3. **GitHub release:** Extract the version's changelog section into a file in the scratchpad (not the repo root):
+   `awk '/^## X /{on=1;next} /^## /{if(on)exit} on' CHANGELOG.md > <scratchpad>/notes.md`, then
+   run `gh release create vX --verify-tag --title "pila X" --notes-file <scratchpad>/notes.md`.
+   - Publishing triggers `packages.yml`, which builds, clean-install-tests, and attaches the `.deb`
+     and `.rpm` packages with their `SHA256SUMS`, plus `pila-<version>-vendor.tar.xz` and its
+     `.sha256` (`cargo vendor`'s crates and `.cargo/config.toml`, for offline distro builds).
+     Confirm it passes.
+   - Its completion triggers `repos.yml`, which rebuilds and verifies the APT and DNF repositories
+     (its `verify` jobs retry while GitHub Pages' cache refreshes). Confirm it passes too.
+4. **AUR `pkgver` bump (`pila-git: pkgver for vX`):** Update `PKGBUILD` and `.SRCINFO`. Compute
+   `pkgver` as `X.r<commits>.g<7-char-hash>` using the commit (`vX^{commit}`), **not** the
+   annotated tag object (`git rev-list --count <sha>`).
+5. **AUR publish approval:** Pushing the `pkgver` commit starts `aur.yml`, which pauses for manual
+   approval in the `aur` GitHub environment.
+   - For a release `pkgver` commit, approve it automatically once the `.SRCINFO` check passes
+     (per the user's standing instruction since 2026-11-14): fetch the environment ID via
+     `gh api repos/igalmarino/pila/actions/runs/<run>/pending_deployments`, approve via
+     `gh api -X POST .../pending_deployments -F 'environment_ids[]=<id>' -f state=approved`, and
+     confirm the AUR reflects the new `pkgver`
+     (`https://aur.archlinux.org/rpc/v5/info?arg[]=pila-git`).
+   - Any other `PKGBUILD` change still requires the user's approval.
+   - The Nix flake (`flake.nix`) reads its version from `Cargo.toml` automatically.
 
-# pila-desktop
+# `pila-desktop` metapackage
 
-A metapackage with no files: `pila` plus the standard tools `config.example.toml`'s defaults
-run (terminal, bar, launcher, notifications, idle and lock, the keys' programs), so `pila` alone
-stays the compositor alone. Its list is in four places that change together when a default tool
-does: `packaging/aur/pila-desktop/PKGBUILD` (raise its `pkgver`), `packaging/nfpm-desktop.yaml`
-(built and installed with its tools by `packages.yml`, with the release's version),
-`flake.nix`'s `pila-desktop` (built by `compat.yml`) and docs/INSTALL.md's "Packages for a full
-session". A release needs nothing else for it.
+`pila-desktop` owns no files; it pulls in `pila` plus the standard desktop tools referenced by
+`config.example.toml`'s defaults (terminal, bar, launcher, notifications, idle/lock, and the
+programs the default bindings run: media, brightness, screenshots), keeping `pila` itself compositor-only. When a default tool changes, update all four places
+together:
 
-# Arch package
+1. `packaging/aur/pila-desktop/PKGBUILD` (also bump its `pkgver`)
+2. `packaging/nfpm-desktop.yaml` (built and install-tested by `packages.yml` using the release
+   version)
+3. `flake.nix`'s `pila-desktop` package (built by `compat.yml`)
+4. `docs/INSTALL.md` (*Packages for a full session*)
 
-`packaging/aur/pila-git` holds the `PKGBUILD` and `.SRCINFO`; test with `makepkg -f` there.
-`aur.yml` publishes every directory in `packaging/aur` (`pila-desktop` too) under one approval.
+# Arch package (AUR)
 
-- Its `package()` runs `scripts/install --no-build` with `PREFIX=/usr DESTDIR=`, so files added
-  to `install_files` need no change there. The docs in `share/doc/pila` are installed apart:
-  one added for the packages goes in `package()`, `packages.yml`'s Package step and
-  `package.nix`'s `postInstall`.
-- Keep `depends` in step with the libraries Pila links (`readelf -d`) and docs/INSTALL.md's package
-  table.
-- Regenerate `.SRCINFO` (`makepkg --printsrcinfo`) after editing the `PKGBUILD`.
-- Committing them to `main` starts `aur.yml`: it checks that `.SRCINFO` matches and, once the user
-  approves it, publishes them. Its key is the `aur` environment's `AUR_SSH_KEY`. Any change to
-  them, a comment too, publishes again.
+`packaging/aur/pila-git` holds `PKGBUILD` and `.SRCINFO` (test locally with `makepkg -f`).
+`aur.yml` publishes all directories under `packaging/aur/` (including `pila-desktop`) under one
+approval.
+
+- `package()` runs `scripts/install --no-build` with `PREFIX=/usr DESTDIR=...`, so new entries in
+  `install_files` are picked up automatically. Documentation files in `share/doc/pila` are
+  installed separately: update `package()`, `packages.yml`'s Package step, `ci.yml`'s Packages
+  build, and `package.nix`'s `postInstall` together.
+- Keep `depends` aligned with dynamically linked libraries (`readelf -d`) and the package table in
+  `docs/INSTALL.md`.
+- Always regenerate `.SRCINFO` (`makepkg --printsrcinfo > .SRCINFO`) after editing `PKGBUILD`.
+- Pushing any change under `packaging/aur/` (even a comment) triggers `aur.yml`, which validates
+  `.SRCINFO` and publishes with `AUR_SSH_KEY` once approved.
 
 # Debian and Fedora packages
 
-`packaging/nfpm.yaml` describes the `.deb` and `.rpm`, built by `packages.yml` from what
-`scripts/install` stages with `PREFIX=/usr`. A directory added to `install_files` goes in its
-`contents`, and a newly linked library in its `depends` (Debian's and Fedora's names), as in the
-`PKGBUILD`.
+`packaging/nfpm.yaml` defines the `.deb` and `.rpm` packages built from `scripts/install`'s
+`PREFIX=/usr` staging tree (run on every release by `packages.yml` and on every push by CI's
+Packages build; `nfpm`'s version and checksum live in both workflows). Add any new directory from
+`install_files` to `contents`, and any newly linked library to `depends` (with Debian and Fedora
+package names).
 
-The `.deb` is built on the oldest Ubuntu supported (24.04) and the `.rpm` on the oldest Fedora
-maintained (`fedora:44`), so one package serves every release after it; each requires its build
-system's glibc (`libc6 (>= 2.39)`, `glibc >= 2.43`). When that Fedora reaches its end of life
-(44: 2027-06-02, `https://endoflife.date/api/fedora.json`), move `packages.yml`'s rpm build image,
-its install test, `repos.yml`'s `verify` image and the `glibc` line to the next one, and the
-docs/INSTALL.md's "Fedora 44 or newer".
+Packages are built on the oldest supported Ubuntu (`24.04`) and oldest maintained Fedora
+(`fedora:44`) so a single package covers newer releases, requiring their build-system `glibc`
+(`libc6 (>= 2.39)`, `glibc >= 2.43`). When Fedora 44 reaches EOL (2027-06-02; check
+`https://endoflife.date/api/fedora.json`), bump the RPM build image, install test, `repos.yml`'s
+`verify` image, the `glibc` dependency, and the version noted in `docs/INSTALL.md`.
 
 # APT and DNF repositories
 
-`repos.yml` (after a release's `packages.yml`, or `gh workflow run repos.yml`) downloads the
-`.deb`, `.rpm` and `SHA256SUMS` of the last three releases, signs the `.rpm`s and the metadata
-(`apt-ftparchive`, `createrepo_c`) and deploys the whole site to GitHub Pages
-(`https://igalmarino.github.io/pila/`: `deb/`, `rpm/`, `pila.asc`, `index.html` from
-`packaging/repo-index.html`); nothing of it is in git. The key is ed25519,
-`67A0F1D196AEC2CBB1560ECA2413E5C5541073F3`, expiring 2031-11-17: its private half is only the
-`repos` environment's secret `REPO_SIGNING_KEY` (and the user's backup), its public half
-`packaging/pila.asc`, which the workflow checks it matches. Extending or replacing it changes
-`packaging/pila.asc`, the secret, and the fingerprint in docs/INSTALL.md and `packaging/repo-index.html`.
+`repos.yml` (triggered after `packages.yml`, or manually via `gh workflow run repos.yml`) downloads
+`.deb`, `.rpm`, and `SHA256SUMS` for the last three releases, signs the RPMs and repository
+metadata (`apt-ftparchive`, `createrepo_c`), and deploys to GitHub Pages
+(`https://igalmarino.github.io/pila/`: `deb/`, `rpm/`, `pila.asc`, and `index.html` from
+`packaging/repo-index.html`). Nothing generated is committed to git.
+
+The Ed25519 signing key (`67A0F1D196AEC2CBB1560ECA2413E5C5541073F3`, expires 2031-11-17) has its
+private half in the `repos` environment secret `REPO_SIGNING_KEY` (and the user's backup) and its
+public half in `packaging/pila.asc` (verified by the workflow). Rotating or extending the key
+requires updating `packaging/pila.asc`, the secret, and the fingerprint in `docs/INSTALL.md` and
+`packaging/repo-index.html`.
 
 # Nix package
 
-`flake.nix` and `package.nix` install the same files as `scripts/install`: a file added to
-`install_files` is added there too. A dependency on a new system library goes in
-`package.nix`'s `buildInputs`. `flake.lock` pins nixpkgs. There's no Nix in the dev container:
-`compat.yml`'s Nix job builds the package and starts Pila from it.
+`flake.nix` and `package.nix` install the same files as `scripts/install`: mirror any additions to
+`install_files` there, and add new system library dependencies to `package.nix`'s `buildInputs`.
+`flake.lock` pins `nixpkgs`. Because Nix is not installed in the dev container, `compat.yml`'s Nix
+job validates the build and runs Pila from it.

@@ -72,13 +72,16 @@ impl Backend {
     }
 
     /// When a frame of `output` built `now` would show, for commits that ask
-    /// to appear no earlier than a given moment (`commit_pacing.rs`). Nested
-    /// and headless have no vblank to go by.
+    /// to appear no earlier than a given moment (`commit_pacing.rs`) and for
+    /// captures' presentation times (`Pila::presented_at`). The next vblank on
+    /// bare metal; headless counts from its last redraw the same way (its
+    /// timer is its vblank); nested has no vblank to go by: a period from now.
     pub fn next_frame_time(&self, output: &Output, now: Time<Monotonic>) -> Time<Monotonic> {
         let period = crate::frame_stats::refresh_period(output);
         let vblank = match self {
             Backend::Udev(data) => data.last_vblank_time(output),
-            Backend::Winit(_) | Backend::Headless(_) => None,
+            Backend::Headless(data) => data.last_render_time(output),
+            Backend::Winit(_) => None,
         };
         match vblank {
             Some(last) => crate::commit_pacing::next_vblank(last, now.into(), period).into(),
@@ -164,6 +167,16 @@ impl Backend {
         }
     }
 
+    /// The names of the outputs connected, on or off; nested, none (the
+    /// window isn't a monitor with a lid of its own).
+    pub fn output_names(&self) -> Vec<String> {
+        match self {
+            Backend::Winit(_) => Vec::new(),
+            Backend::Udev(data) => data.output_names(),
+            Backend::Headless(data) => data.outputs.iter().map(|o| o.output.name()).collect(),
+        }
+    }
+
     /// The monitors for wlr-output-management; `None` nested, where the
     /// window is the one head and `Pila::output_heads` describes it.
     pub fn output_heads(&self) -> Option<Vec<HeadInfo>> {
@@ -231,6 +244,13 @@ impl Backend {
     /// session bus and its services should get.
     pub fn is_session(&self) -> bool {
         matches!(self, Backend::Udev(_))
+    }
+
+    /// Whether Pila serves the desktop portal on the session bus
+    /// (`portal.rs`): as the session, or headless (tests give it a bus of
+    /// their own). Nested, the host's portal shares the host's screen.
+    pub fn serves_portal(&self) -> bool {
+        matches!(self, Backend::Udev(_) | Backend::Headless(_))
     }
 
     /// Re-apply `[input]` to the connected devices. Nested, the host owns them.

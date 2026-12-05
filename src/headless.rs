@@ -14,12 +14,18 @@
 //! none would only show at an unrelated redraw.
 //!
 //! With `PILA_HEADLESS_CHECK_INVARIANTS=1` (the harness sets it too) Pila
-//! checks every `CHECK_EVERY` that input is in a state it can leave
-//! (`broken_invariant`): no popup grab outlives its popups, and the keyboard
-//! isn't left on a layer surface that takes none. One that stays broken for
-//! `INVARIANT_GRACE` (a client may take a moment to destroy a dismissed menu)
-//! is a panic: a stuck grab or a lost keyboard otherwise only shows as the
-//! next click or key going nowhere.
+//! checks every `CHECK_EVERY` that input is in a state it can leave and the
+//! windows are where they belong (`broken_invariant`): no popup grab outlives
+//! its popups, the keyboard isn't left on a layer surface that takes none,
+//! nothing but the lock screen has the keyboard or the pointer while locked,
+//! each window is in one place only (on screen, on another workspace,
+//! minimized or unmapped; one ever focused is in one of the first three), and
+//! the always-on-top windows are above the others with X11 menus above all
+//! (`Pila::keep_on_top`). One that stays broken for `INVARIANT_GRACE` (a
+//! client may take a moment to destroy a dismissed menu) is a panic: a stuck
+//! grab or a lost keyboard otherwise only shows as the next click or key going
+//! nowhere, a window in two places or under a window kept on top as a wrong
+//! picture.
 
 use std::{
     os::unix::fs::MetadataExt,
@@ -28,6 +34,7 @@ use std::{
 };
 
 use crate::edid::Monitor;
+use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::DeviceFd;
@@ -42,7 +49,7 @@ use smithay::{
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, InputBackend,
             InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent, UnusedEvent,
+            PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent, UnusedEvent,
         },
         renderer::{
             damage::OutputDamageTracker,
@@ -62,7 +69,10 @@ use smithay::{
         wayland_server::backend::GlobalId,
     },
     utils::{Physical, Point, Rectangle, Size, Transform},
-    wayland::{dmabuf::DmabufFeedbackBuilder, presentation::Refresh},
+    wayland::{
+        dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, SurfaceDmabufFeedbackState},
+        presentation::Refresh,
+    },
 };
 use tracing::{error, info, warn};
 
@@ -82,14 +92,17 @@ pub const DEFAULT_OUTPUTS: &str = "HEADLESS-1:1280x800@60";
 const EXTRA_MODES: [(i32, i32, i32); 2] = [(1024, 768, 60_000), (1920, 1080, 60_000)];
 
 /// A virtual output as `--headless-outputs` gives it:
-/// `NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]]`. A real output's monitor comes from
-/// its EDID (`edid.rs`); this one stands in for it.
+/// `NAME:WxH[@HZ][/fixed][=MAKE/MODEL[/SERIAL]]`. A real output's monitor
+/// comes from its EDID (`edid.rs`); this one stands in for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputSpec {
     pub name: String,
     pub size: (i32, i32),
     pub refresh_mhz: i32,
     pub monitor: Option<Monitor>,
+    /// It can do adaptive sync: all but a `/fixed` one (a monitor of a
+    /// fixed refresh rate, as most are).
+    pub vrr: bool,
 }
 
 /// Parse `OutputSpec`s, several separated by commas.
@@ -124,6 +137,11 @@ pub fn parse_output_spec(spec: &str) -> Result<OutputSpec, String> {
     if name.is_empty() {
         return Err(format!("output {spec:?}: empty name"));
     }
+    let (mode, vrr) = match mode.split_once('/') {
+        None => (mode, true),
+        Some((mode, "fixed")) => (mode, false),
+        Some(_) => return Err(format!("output {spec:?}: expected /fixed after the mode")),
+    };
     let (size, hz) = match mode.split_once('@') {
         Some((size, hz)) => (size, Some(hz)),
         None => (mode, None),
@@ -147,6 +165,7 @@ pub fn parse_output_spec(spec: &str) -> Result<OutputSpec, String> {
         size: (w, h),
         refresh_mhz,
         monitor,
+        vrr,
     })
 }
 
@@ -165,6 +184,11 @@ pub struct HeadlessOutput {
     /// The last redraw, with something new or not: an output redraws at most
     /// once per refresh.
     last_render: Option<Instant>,
+    /// When it last redrew, on Pila's clock: the frames' vblank, which
+    /// `Backend::next_frame_time` counts from as bare metal does from its
+    /// last vblank, so a frame presented in a refresh period is presented at
+    /// the same time however many passes copy it.
+    rendered_at: Option<Duration>,
     /// `PILA_HEADLESS_CHECK_REDRAWS`: a damage tracker of its own, and since
     /// when it has found damage no redraw was asked for (`check_redraws`).
     check: Option<(OutputDamageTracker, Option<Instant>)>,
@@ -175,9 +199,10 @@ pub struct HeadlessOutput {
     pub power: bool,
     /// The gamma ramps set (red, green, blue concatenated); `None` linear.
     pub gamma: Option<Vec<u16>>,
-    /// Adaptive sync as `[[output]]` or a display tool asked: a virtual
-    /// output can always do it, and reports it back as udev does.
+    /// Adaptive sync as `[[output]]` or a display tool asked, reported back
+    /// as udev does, on an output that can do it (`vrr`).
     pub adaptive_sync: bool,
+    pub vrr: bool,
 }
 
 pub struct HeadlessData {
@@ -190,6 +215,10 @@ pub struct HeadlessData {
     timer: Option<(RegistrationToken, Instant)>,
     /// `PILA_HEADLESS_CHECK_REDRAWS` is set (see the module docs).
     check_redraws: bool,
+    /// A render feedback and a scanout one, as bare metal tells a surface
+    /// as it goes on and off a plane (`set_surface_feedback`); `None`
+    /// without a render node.
+    feedbacks: Option<(DmabufFeedback, DmabufFeedback)>,
 }
 
 /// How often outputs not asked to redraw are checked for damage, and how long
@@ -276,7 +305,7 @@ impl HeadlessData {
                     position: (loc.x, loc.y),
                     transform: o.output.current_transform(),
                     scale: o.output.current_scale().fractional_scale(),
-                    adaptive_sync: Some(o.adaptive_sync),
+                    adaptive_sync: o.vrr.then_some(o.adaptive_sync),
                 }
             })
             .collect()
@@ -308,6 +337,11 @@ impl HeadlessData {
         for o in &mut self.outputs {
             o.gamma = None;
         }
+    }
+
+    /// When `output` last redrew, its last "vblank" (`rendered_at`).
+    pub fn last_render_time(&self, output: &Output) -> Option<Duration> {
+        self.find(output).and_then(|o| o.rendered_at)
     }
 
     pub fn output_power(&self, output: &Output) -> Option<bool> {
@@ -464,6 +498,17 @@ pub fn init_headless(
             .build()
             .ok()
     });
+    // A scanout one as `udev::outputs::scanout_feedback` makes it.
+    let feedbacks = node
+        .as_ref()
+        .zip(feedback.clone())
+        .and_then(|((_, dev), render)| {
+            DmabufFeedbackBuilder::new(*dev, formats.clone())
+                .add_preference_tranche(*dev, TrancheFlags::Scanout, formats.iter().copied(), 4..=6)
+                .build()
+                .ok()
+                .map(|scanout| (render, scanout))
+        });
     match feedback {
         Some(feedback) => {
             state
@@ -489,7 +534,7 @@ pub fn init_headless(
         }
     }
     if let Some((_, dev)) = node {
-        state.capture.dmabuf = Some(crate::capture::DmabufTarget::new(dev, &renderer));
+        state.capture.dmabuf = crate::capture::DmabufTarget::new(dev, &renderer);
     }
 
     let checking = std::env::var_os("PILA_HEADLESS_CHECK_REDRAWS").is_some_and(|v| v == "1");
@@ -500,6 +545,7 @@ pub fn init_headless(
         fail_next_apply: false,
         timer: None,
         check_redraws: checking,
+        feedbacks,
     })));
     if std::env::var_os("PILA_HEADLESS_CHECK_INVARIANTS").is_some_and(|v| v == "1") {
         info!("checking input invariants");
@@ -599,23 +645,28 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
         .then(|| (OutputDamageTracker::from_output(&output), None));
     data.outputs.push(HeadlessOutput {
         damage_tracker: OutputDamageTracker::from_output(&output),
-        output,
+        output: output.clone(),
         modes,
         global: None,
         texture: None,
         redraw_needed: true,
         drawn: false,
         last_render: None,
+        rendered_at: None,
         check,
         frames: 0,
         idle: 0,
         power: true,
         gamma: None,
         adaptive_sync: false,
+        vrr: spec.vrr,
     });
     info!(name = spec.name, size = ?spec.size, refresh_mhz = spec.refresh_mhz, "output connected");
     apply_output_config(state);
-    state.refit_to_usable_area();
+    state.keep_off_until_input(&output);
+    state.reserve_uploads();
+    // Windows follow the outputs that moved, and refit.
+    state.fixup_windows();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
     state.refresh_workspaces();
@@ -635,10 +686,15 @@ pub fn remove_output(state: &mut Pila, name: &str) -> bool {
     state.outputs.monitors.remove(name);
     info!(name, "output disconnected");
     if let Some(global) = removed.global {
-        crate::state::retire_global(&state.display_handle, &state.loop_handle, global);
-        state.space.unmap_output(&removed.output);
-        state.output_removed(&removed.output);
+        state.retire_output(&removed.output, global);
     }
+    // With the lid closed, the built-in screen comes back if that was the
+    // last monitor (`Pila::lid_rule`), as on bare metal.
+    if state.outputs.lid_closed {
+        state.apply_outputs();
+    }
+    // Fewer outputs: the room for uploads and its limit too.
+    state.reserve_uploads();
     state.refresh_output_heads();
     state.refresh_workspaces();
     state.queue_redraw();
@@ -676,6 +732,11 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         .map(|o| state.effective_output_config(&o.output.name()))
         .collect();
     let any_on = configs.iter().any(|c| c.enabled.unwrap_or(true));
+    let kept = data
+        .outputs
+        .first()
+        .filter(|_| !any_on)
+        .map(|o| o.output.name());
     let display_handle = state.display_handle.clone();
     let loop_handle = state.loop_handle.clone();
     let Some(Backend::Headless(data)) = &mut state.backend else {
@@ -692,7 +753,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         let transform = config.transform.unwrap_or(Transform::Normal);
         let loc: Point<i32, smithay::utils::Logical> =
             config.position.unwrap_or((right_edge, 0)).into();
-        if let Some(on) = config.adaptive_sync {
+        if let Some(on) = config.adaptive_sync.filter(|_| o.vrr) {
             o.adaptive_sync = on;
         }
         if o.output.current_mode() != Some(mode) {
@@ -711,7 +772,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
             // Enabled until now: it has a global.
             if let Some(global) = o.global.take() {
                 o.drawn = false;
-                crate::state::retire_global(&display_handle, &loop_handle, global);
+                crate::clients::retire_global(&display_handle, &loop_handle, global);
                 info!(name = o.output.name(), "output disabled");
                 disabled.push(o.output.clone());
             }
@@ -721,20 +782,8 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
             o.global = Some(o.output.create_global::<Pila>(&display_handle));
             info!(name = o.output.name(), "output enabled");
         }
-        // Rounded up, as `Space::output_geometry` does: the next output
-        // starts where the `Space` says this one ends.
-        let size = o
-            .output
-            .current_mode()
-            .map(|m| {
-                transform
-                    .transform_size(m.size)
-                    .to_f64()
-                    .to_logical(scale)
-                    .to_i32_ceil::<i32>()
-            })
-            .unwrap_or_default();
-        right_edge = right_edge.max(loc.x + size.w);
+        let width = crate::scale::logical_width(&o.output, transform, scale);
+        right_edge = right_edge.max(loc.x + width);
         placed.push((o.output.clone(), loc));
     }
     for (output, loc) in placed {
@@ -744,6 +793,9 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     for output in disabled {
         state.space.unmap_output(&output);
         state.output_removed(&output);
+    }
+    if let Some(name) = kept {
+        state.no_output_left_on(&name);
     }
     true
 }
@@ -795,8 +847,114 @@ fn render_all(state: &mut Pila) {
 }
 
 /// `PILA_HEADLESS_CHECK_INVARIANTS` (see the module docs): what's wrong
-/// with the input state, if anything.
-fn broken_invariant(state: &Pila) -> Option<String> {
+/// with the input state or the windows, if anything.
+pub fn broken_invariant(state: &Pila) -> Option<String> {
+    locked_input(state)
+        .or_else(|| misplaced_window(state))
+        .or_else(|| misstacked_window(state))
+        .or_else(|| broken_input(state))
+}
+
+/// While locked, the keyboard and the pointer are on a lock surface or on
+/// nothing.
+fn locked_input(state: &Pila) -> Option<String> {
+    if !state.is_locked() {
+        return None;
+    }
+    let keyboard = state.keyboard_focus();
+    let pointer = state
+        .seat
+        .get_pointer()
+        .and_then(|p| p.current_focus())
+        .and_then(|focus| {
+            smithay::wayland::seat::WaylandFocus::wl_surface(&focus).map(|s| s.into_owned())
+        });
+    [("keyboard", keyboard), ("pointer", pointer)]
+        .into_iter()
+        .find_map(|(what, focus)| {
+            let focus = focus?;
+            (!state.is_lock_surface(&focus)).then(|| {
+                format!("the {what} is on something other than the lock screen while locked")
+            })
+        })
+}
+
+/// Each window in one place: on screen, on another workspace, minimized or
+/// unmapped; one ever focused (and still there) is in one of the first three.
+fn misplaced_window(state: &Pila) -> Option<String> {
+    use smithay::{desktop::Window, utils::IsAlive};
+    let places = [
+        ("on screen", state.space.elements().collect::<Vec<_>>()),
+        (
+            "on another workspace",
+            state.workspaces.parked.iter().collect(),
+        ),
+        ("minimized", state.windows.minimized.iter().collect()),
+        ("unmapped", state.windows.unmapped.iter().collect()),
+    ];
+    let mut seen: Vec<(&Window, &str)> = Vec::new();
+    for (place, windows) in &places {
+        for window in windows {
+            if let Some((_, first)) = seen.iter().find(|(w, _)| w == window) {
+                let name = crate::foreign_toplevel::app_id(window);
+                return Some(format!("{name:?} is both {first} and {place}"));
+            }
+            seen.push((window, place));
+        }
+    }
+    let mapped = |window: &Window| {
+        places[..3]
+            .iter()
+            .any(|(_, windows)| windows.contains(&window))
+    };
+    state
+        .windows
+        .focus_history
+        .iter()
+        .find(|w| w.alive() && !mapped(w))
+        .map(|w| {
+            let name = crate::foreign_toplevel::app_id(w);
+            format!("{name:?}, focused before, is nowhere (not on screen, parked or minimized)")
+        })
+}
+
+/// The always-on-top windows above the others (below an active fullscreen
+/// window on their output: `Pila::kept_on_top`), X11 menus above all
+/// (`Pila::keep_on_top`).
+fn misstacked_window(state: &Pila) -> Option<String> {
+    use crate::workspaces::is_override_redirect;
+    let mut menu_seen = false;
+    let mut managed = Vec::new();
+    for window in state.space.elements() {
+        if is_override_redirect(window) {
+            menu_seen = true;
+        } else if menu_seen {
+            let name = crate::foreign_toplevel::app_id(window);
+            return Some(format!("{name:?} is above an X11 menu"));
+        } else {
+            managed.push(window.clone());
+        }
+    }
+    let top = state.kept_on_top(&managed);
+    if managed.ends_with(&top) {
+        return None;
+    }
+    let names = |windows: &[smithay::desktop::Window]| -> Vec<String> {
+        windows
+            .iter()
+            .map(crate::foreign_toplevel::app_id)
+            .collect()
+    };
+    Some(format!(
+        "the windows kept on top aren't at the top as {:?} (back to front: {:?})",
+        names(&top),
+        names(&managed)
+    ))
+}
+
+/// No popup grab outlives its popups, and the keyboard isn't left on a layer
+/// surface that takes none.
+fn broken_input(state: &Pila) -> Option<String> {
     use smithay::{
         desktop::{layer_map_for_output, PopupKind, PopupManager},
         wayland::{seat::WaylandFocus, shell::wlr_layer::KeyboardInteractivity},
@@ -896,20 +1054,16 @@ fn check_redraws(state: &mut Pila) {
             continue;
         };
         let scale = crate::scale::output_scale(&output);
-        let mut elements = Vec::new();
-        if output_geo.to_f64().contains(input.pointer) {
-            elements =
-                render::pointer_elements(renderer, &input, cursor_theme, output_geo.loc, scale);
-        }
-        elements.extend(render::output_elements(
+        let elements = render::frame_elements(
             renderer,
             blur,
-            &input.scene,
+            cursor_theme,
+            &input,
             &output.name(),
             output_geo,
-            output_geo.loc,
             scale,
-        ));
+            output_geo.to_f64().contains(input.pointer),
+        );
         if let Ok((Some(damage), _)) = tracker.damage_output(1, &elements) {
             if !damage.is_empty() {
                 warn!(
@@ -931,14 +1085,19 @@ type Prepared = Result<(Output, Rectangle<i32, smithay::utils::Logical>, Duratio
 /// waits); if so, its commit timers applied, so the scene built next has what
 /// they unblocked.
 fn prepare(state: &mut Pila, index: usize, lock_pending: bool) -> Prepared {
-    let Some(Backend::Headless(data)) = &state.backend else {
+    let Some(Backend::Headless(data)) = &mut state.backend else {
         return Err(false);
     };
-    let Some(o) = data.outputs.get(index) else {
+    let Some(o) = data.outputs.get_mut(index) else {
         return Err(false);
     };
-    // An output that is off or asleep shows nothing, locked or not.
+    // An output that is off or asleep shows nothing, locked or not. What was
+    // asked for it is dropped, as bare metal drops it for an output without a
+    // CRTC: kept, it would bring the frame timer back at once, forever (its
+    // last frame doesn't move on). Coming back asks for a redraw of its own
+    // (`Pila::set_output_power`, `apply_outputs`).
     if !o.enabled() || !o.power {
+        o.redraw_needed = false;
         return Err(true);
     }
     if !o.redraw_needed && !lock_pending {
@@ -960,6 +1119,7 @@ fn prepare(state: &mut Pila, index: usize, lock_pending: bool) -> Prepared {
 /// Draw output `index` from `input` (shared by the outputs of a pass), with
 /// `cpu` already spent on it (`prepare`, the scene's share). Returns whether
 /// the output now shows the scene (for a pending lock: a locked frame).
+#[profiling::function]
 fn render_output(
     state: &mut Pila,
     index: usize,
@@ -992,6 +1152,7 @@ fn render_output(
     let o = &mut outputs[index];
     o.redraw_needed = false;
     o.last_render = Some(Instant::now());
+    o.rendered_at = Some(rendering_started);
 
     let Some(mode) = output.current_mode() else {
         return false;
@@ -1012,28 +1173,27 @@ fn render_output(
             }
         }
     }
+    #[expect(clippy::expect_used, reason = "created just above")]
     let texture = o.texture.as_mut().expect("created above");
 
     // Named cursors are left out unless magnified, as nested (the host
     // would draw them).
-    let mut elements = Vec::new();
-    if pointer_here {
-        elements = render::pointer_elements(renderer, input, cursor_theme, output_geo.loc, scale);
-    }
-    elements.extend(render::output_elements(
+    let mut elements = render::frame_elements(
         renderer,
         blur,
-        scene,
+        cursor_theme,
+        input,
         &output.name(),
         output_geo,
-        output_geo.loc,
         scale,
-    ));
+        pointer_here,
+    );
     // The check's tracker follows what's drawn (`check_redraws`).
     if let Some((tracker, suspect)) = &mut o.check {
         let _ = tracker.damage_output(1, &elements);
         *suspect = None;
     }
+    crate::debug_damage::add(&output, output_geo.size, scale, &mut elements);
     // The texture keeps the last frame: age 1, or 0 to draw it whole. A
     // frame confirming a lock keeps nothing of the unlocked screen.
     let age = if o.drawn && !lock_pending { 1 } else { 0 };
@@ -1076,7 +1236,8 @@ fn render_output(
         o.idle += 1;
     }
     let cursor_surface = input.cursor_wl_surface();
-    frame::update_primary_outputs(scene, cursor_surface, &output, &states);
+    state.hidden_frames_dirty |=
+        frame::update_primary_outputs(scene, cursor_surface, &output, &states);
     if damaged {
         frame::presentation_feedback(scene, cursor_surface, &output, &states).presented(
             state.clock.now(),
@@ -1286,6 +1447,21 @@ impl GesturePinchEndEvent<TestInput> for GestureEvent {}
 impl GestureHoldBeginEvent<TestInput> for GestureEvent {}
 impl GestureHoldEndEvent<TestInput> for GestureEvent {}
 
+/// A laptop's lid (the control socket's `lid`).
+pub struct SwitchEvent {
+    pub time: u64,
+    pub state: SwitchState,
+}
+test_event!(SwitchEvent);
+impl SwitchToggleEvent<TestInput> for SwitchEvent {
+    fn switch(&self) -> Option<Switch> {
+        Some(Switch::Lid)
+    }
+    fn state(&self) -> SwitchState {
+        self.state
+    }
+}
+
 impl InputBackend for TestInput {
     type Device = TestDevice;
     type KeyboardKeyEvent = KeyEvent;
@@ -1310,7 +1486,7 @@ impl InputBackend for TestInput {
     type TabletToolProximityEvent = UnusedEvent;
     type TabletToolTipEvent = UnusedEvent;
     type TabletToolButtonEvent = UnusedEvent;
-    type SwitchToggleEvent = UnusedEvent;
+    type SwitchToggleEvent = SwitchEvent;
     type SpecialEvent = ();
 }
 
@@ -1321,6 +1497,28 @@ pub fn redraw_pending(data: &HeadlessData) -> bool {
             .outputs
             .iter()
             .any(|o| o.enabled() && o.power && o.redraw_needed)
+}
+
+/// Tell every window's surfaces the scanout feedback (`scanout`) or the
+/// render one, as bare metal does as they go on and off a plane
+/// (`frame::send_dmabuf_feedback`): the control socket's
+/// `dmabuf_feedback`. An error without a render node.
+pub fn set_surface_feedback(state: &mut Pila, scanout: bool) -> Result<(), String> {
+    let Some(Backend::Headless(data)) = &state.backend else {
+        return Err("not headless".into());
+    };
+    let Some((render, scanout_feedback)) = &data.feedbacks else {
+        return Err("no render node".into());
+    };
+    let feedback = if scanout { scanout_feedback } else { render };
+    for window in state.space.elements() {
+        window.with_surfaces(|_, states| {
+            if let Some(surface_feedback) = SurfaceDmabufFeedbackState::from_states(states) {
+                surface_feedback.set_feedback(feedback);
+            }
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1337,15 +1535,20 @@ mod tests {
                     size: (800, 600),
                     refresh_mhz: 60_000,
                     monitor: None,
+                    vrr: true,
                 },
                 OutputSpec {
                     name: "B-2".into(),
                     size: (1920, 1080),
                     refresh_mhz: 144_000,
                     monitor: None,
+                    vrr: true,
                 },
             ]
         );
+        let fixed = parse_output_spec("A:800x600@75/fixed=GSM/27GL 850").unwrap();
+        assert_eq!((fixed.refresh_mhz, fixed.vrr), (75_000, false));
+        assert!(parse_output_spec("A:800x600/vrr").is_err());
         assert!(parse_output_spec("A").is_err());
         let monitor = parse_output_spec("A:800x600=GSM/27GL 850/ABC")
             .unwrap()

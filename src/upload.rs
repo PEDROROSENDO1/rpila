@@ -79,6 +79,13 @@ impl Pila {
         if !needs_upload(surface, Some(&renderer.context_id())) {
             return;
         }
+        let size = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|s| s.locked().buffer_size())
+                .map(|sz| (sz.w, sz.h))
+        });
         let started = Instant::now();
         if let Err(err) = import_surface_tree(&mut *renderer, surface) {
             // The frame tries again.
@@ -94,7 +101,74 @@ impl Pila {
                 .set(Some(frame));
         });
         self.early_uploads += 1;
-        self.record_upload(cpu);
+        self.record_upload(cpu, size);
+    }
+
+    /// Make room in the renderer for uploads of a whole-screen buffer
+    /// (Smithay's `GlesRenderer::reserve_shm_uploads`), so its commit finds
+    /// the room ready (swaybg's first picture, a window made fullscreen)
+    /// instead of paying for it on the event loop: the largest output's
+    /// pixels at 4 bytes each, as clients draw them. On a fractional scale
+    /// that's at the integer scale above it, which clients without
+    /// fractional-scale-v1 draw at (`scale::buffer_scale`; GTK 3's and
+    /// Qt 5's, in shared memory): 2.56 times the pixels at 1.25. That room
+    /// is kept whether such a client runs or not, the price of none of them
+    /// paying for it later: a copy that has to grow its buffer takes about
+    /// twice as long (11 to 13 ms against 5 to 6 for a 4096x2304 buffer on
+    /// a Renoir APU), and with the room at the output's own pixels each
+    /// step of such a client's window made larger did ("Uploads" in
+    /// docs/ARCHITECTURE.md has the measurements).
+    ///
+    /// Uploads past the room still go through the buffers, which grow for
+    /// them by doubling (a window across outputs, a format of 8 bytes a
+    /// pixel), up to a limit: every output's pixels together, as drawn, at
+    /// 8 bytes each. Larger ones, which no window on screen needs, are
+    /// copied without the buffers rather than leave them that large for
+    /// good. Room and limit are each buffer's: the two together hold twice
+    /// them.
+    ///
+    /// Called whenever the outputs may have changed: asking again for the
+    /// room that's there costs nothing, and a buffer short of it (new, or
+    /// emptied by an upload whose memory couldn't be had) or past the limit
+    /// (fewer outputs, a lower scale) is made the room's size.
+    pub fn reserve_uploads(&mut self) {
+        // Each output's pixels as a client told only its integer scale
+        // draws them: its logical size times that scale, each way. No fewer
+        // than its own, which a client told its fractional scale draws.
+        let drawn: Vec<usize> = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let size = self.space.output_geometry(output)?.size;
+                let scale = crate::scale::buffer_scale(crate::scale::output_scale(output)) as usize;
+                Some(size.w.max(0) as usize * scale * size.h.max(0) as usize * scale)
+            })
+            .collect();
+        let Some(largest) = drawn.iter().max() else {
+            return;
+        };
+        let bytes = largest * 4;
+        let limit = drawn.iter().sum::<usize>() * 8;
+        let Some(backend) = self.backend.as_mut() else {
+            return;
+        };
+        let Some(mut renderer) = backend.renderer() else {
+            return;
+        };
+        let made = renderer.shm_upload_buffers_made();
+        let started = Instant::now();
+        match renderer.reserve_shm_uploads(bytes, limit) {
+            Ok(reserved) => tracing::debug!(
+                target: "pila::frames",
+                bytes,
+                limit,
+                reserved,
+                made = renderer.shm_upload_buffers_made() - made,
+                cpu_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "room for uploads"
+            ),
+            Err(err) => tracing::warn!(%err, "no room made for uploads"),
+        }
     }
 }
 

@@ -135,6 +135,69 @@ fn a_popup_slides_back_onto_the_output_when_allowed() {
     );
 }
 
+/// A window of 400x300 on two outputs side by side (A and B, 1280x800
+/// each), moved with Mod+drag: grabbed `grab` from its left edge and
+/// dropped with the pointer at `to_x` (away from the edges, where it would
+/// snap).
+fn window_moved_on_two_outputs(
+    grab: i64,
+    to_x: i64,
+) -> (TestPila, Client, common::client::Window, i64) {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    pila.move_to((x + grab) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(to_x as f64, (y + 100) as f64);
+    pila.release("left");
+    pila.key_release("Super");
+    let state = pila.wait("moved", |s| s["pointer"]["grabbed"] == false);
+    let x = rect(&window_in(&state, "a").unwrap()["geometry"]).0;
+    (pila, client, window, x)
+}
+
+/// A popup of a window across two outputs is kept on the output it opens
+/// on, not on the one the window's corner is on: a menu opened on the part
+/// on B stays there.
+#[test]
+fn a_popup_stays_on_the_output_it_opens_on() {
+    let (_pila, client, window, x) = window_moved_on_two_outputs(100, 1200);
+    assert!(x < 1280 && x + 400 > 1280, "across both outputs: {x}");
+    let anchor = 1280 - x as i32 + 50;
+    let placement = Placement {
+        size: (300, 80),
+        anchor_rect: (anchor, 10, 1, 1),
+        constraints: ConstraintAdjustment::SlideX,
+        ..Placement::default()
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    let (px, ..) = client.wait_surface_configured(menu);
+    assert_eq!(px, anchor, "on B, where it fits, and not slid onto A");
+}
+
+/// A popup of a window whose corner is off every output is still kept on
+/// the output.
+#[test]
+fn a_popup_of_a_window_partly_off_the_outputs_is_kept_on_them() {
+    let (_pila, client, window, x) = window_moved_on_two_outputs(380, 60);
+    assert!(x < 0, "partly off the left edge: {x}");
+    let placement = Placement {
+        anchor_rect: (-(x as i32) - 50, 10, 1, 1),
+        constraints: ConstraintAdjustment::SlideX,
+        ..Placement::default()
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    let (px, ..) = client.wait_surface_configured(menu);
+    assert_eq!(x + px as i64, 0, "slid onto the output");
+}
+
 #[test]
 fn a_popup_flips_when_allowed_and_that_fits() {
     let (_pila, client, window, (_, y, _, h)) = window_at_its_place();
@@ -153,6 +216,44 @@ fn a_popup_flips_when_allowed_and_that_fits() {
         (10, h as i32 - 1 - 300, 100, 300)
     );
     assert!(y + h - 1 - 300 >= 0);
+}
+
+/// A window's menu flips away from a panel's exclusive zone (a bottom bar
+/// on the Top layer would cover it) as from the output's edge.
+#[test]
+fn a_popup_flips_away_from_a_panel() {
+    let (mut pila, client, window, (_, y, _, h)) = window_at_its_place();
+    let panels = pila.client();
+    let (bar, _) = panels.layer_surface(
+        "panel",
+        &LayerSpec {
+            anchor: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Bottom
+                | wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Left
+                | wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Right,
+            size: (0, 100),
+            exclusive_zone: 100,
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    panels.wait_surface_configured(bar);
+    panels.roundtrip();
+    pila.settle();
+    // From the window's bottom edge down, 200 tall: on the output (800)
+    // but into the panel (700..800). Flipped up, it's clear of it.
+    assert!(y + h - 1 + 200 > 700 && y + h - 1 + 200 <= 800, "{y} {h}");
+    let placement = Placement {
+        size: (100, 200),
+        anchor_rect: (10, h as i32 - 1, 1, 1),
+        anchor: Anchor::BottomLeft,
+        gravity: Gravity::BottomRight,
+        constraints: ConstraintAdjustment::FlipY,
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    assert_eq!(
+        client.wait_surface_configured(menu),
+        (10, h as i32 - 1 - 200, 100, 200)
+    );
 }
 
 #[test]
@@ -200,6 +301,127 @@ fn a_grabbing_popup_takes_the_keyboard_and_a_click_outside_dismisses_it() {
     pila.click_at(5.0, 795.0);
     client.wait_surface_closed(menu);
     pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
+}
+
+/// Another app asking for a menu grab while one app's menu holds it gets
+/// its menu dismissed, and stays connected: the topmost-popup rule (a
+/// protocol error) is about an app's own menus (found by
+/// `random_sequences`).
+#[test]
+fn another_apps_menu_grab_while_a_menu_has_one_is_dismissed() {
+    let mut pila = TestPila::start();
+    let other = pila.client();
+    let b = other.window("b").size(300, 200).create();
+    pila.wait_focus("b");
+    let client = pila.client();
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
+    let (b_menu, _) = other.popup("b-menu", Ok(b), &Placement::default(), true, BLUE);
+    other.wait_surface_closed(b_menu);
+    other.roundtrip();
+    assert!(
+        window_in(&pila.state(), "b").is_some(),
+        "b's app disconnected"
+    );
+    let state = pila.state();
+    assert_eq!(state["keyboard_focus"], "popup:a");
+}
+
+/// A window destroyed under its grabbing popup (the popup left) ends the
+/// grab: Smithay ends a popup grab whose root isn't alive
+/// (`KeyboardFocus`'s `IsAlive`), and the keyboard is free again.
+#[test]
+fn a_window_destroyed_under_its_grabbing_popup_ends_the_grab() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.key("a");
+    pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
+}
+
+/// A menu asking for a grab with no press behind it (the app's last
+/// serial is its keyboard focus's), then a new window: no grab is left
+/// without its menu (found by `random_sequences`).
+#[test]
+fn a_new_window_dismisses_a_menu_grabbing_without_a_press_and_its_grab() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.roundtrip();
+    pila.settle();
+    client.window("b").create();
+    pila.wait_focus("b");
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "no grab without a menu",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A window destroyed under its grabbing menu, the menu left alive: the
+/// pointer's grab ends too, with no input after (found by
+/// `random_sequences`).
+#[test]
+fn a_window_destroyed_under_its_grabbing_menu_frees_the_pointer() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    client.destroy(window);
+    pila.wait("closed", |s| window_in(s, "a").is_none());
+    pila.stays(
+        "no grab without a window",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A window its app unmaps (a null buffer) under its grabbing menu: the
+/// menu is dismissed and the grab ends with no input after (found by
+/// `random_sequences`).
+#[test]
+fn a_window_unmapped_under_its_grabbing_menu_frees_the_pointer() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    client.unmap(window);
+    pila.wait("unmapped", |s| window_in(s, "a").is_none());
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "no grab without a window",
+        std::time::Duration::from_millis(700),
+        |s| s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false,
+    );
+}
+
+/// A menu asking for a grab on a minimized window, which shows nowhere:
+/// refused (dismissed), nothing grabbed.
+#[test]
+fn a_menu_of_a_minimized_window_takes_no_grab() {
+    let (mut pila, client, window, _) = window_at_its_place();
+    client.request(window, |t| t.set_minimized());
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_closed(menu);
+    pila.stays(
+        "nothing grabbed",
+        std::time::Duration::from_millis(300),
+        |s| s["pointer"]["grabbed"] == false && s["keyboard_grabbed"] == false,
+    );
 }
 
 #[test]
@@ -293,6 +515,63 @@ fn a_layer_surface_can_have_popups() {
     );
 }
 
+/// A panel on the Bottom layer (waybar's own default) opens its menus above
+/// the windows: drawn on top of a window that covers the panel, and the
+/// click on them reaches the panel's client, not the window's.
+#[test]
+fn a_bottom_layer_popup_is_above_the_windows() {
+    let mut pila = TestPila::start();
+    let apps = pila.client();
+    apps.window("a").size(1200, 780).create();
+    pila.wait_focus("a");
+    let geometry = rect(&pila.window("a")["geometry"]);
+    let panels = pila.client();
+    let (panel, _) = panels.layer_surface(
+        "panel",
+        &LayerSpec {
+            layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Bottom,
+            anchor:
+                wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Bottom,
+            size: (300, 40),
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    panels.wait_surface_configured(panel);
+    // Up from the panel's top-left corner: (490, 560) to (590, 760).
+    let placement = Placement {
+        size: (100, 200),
+        anchor_rect: (0, 0, 1, 1),
+        gravity: Gravity::TopRight,
+        ..Placement::default()
+    };
+    let (menu, _) = panels.popup("menu", Err(panel), &placement, false, BLUE);
+    panels.wait_surface_configured(menu);
+    pila.wait("the popup", |s| mapped_popup(s, "panel"));
+    let (x, y, w, h) = geometry;
+    assert!(
+        x < 490 && y < 560 && x + w > 590 && y + h > 760,
+        "{geometry:?}"
+    );
+    pila.settle();
+    assert_eq!(pila.pixel(540.0, 650.0), [0, 0, 255, 255]);
+    pila.move_to(540.0, 650.0);
+    pila.click("left");
+    panels.wait("the click on the menu", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    assert!(
+        !apps
+            .lock()
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { .. })),
+        "the window got the click"
+    );
+}
+
 #[test]
 fn a_popup_closes_with_its_window() {
     let (mut pila, client, window, _) = window_at_its_place();
@@ -364,4 +643,120 @@ fn a_popup_on_the_surface_of_a_hidden_one_is_configured_and_shows() {
         s["pointer"]["grabbed"] == false && s["keyboard_grabbed"] == false
     });
     assert_eq!(client.error(), None);
+}
+
+/// While a menu is open (its grab holds the pointer), a scroll over it and a
+/// touchpad pinch reach it: a long menu scrolls, and the grab passes them on.
+#[test]
+fn a_menu_open_gets_the_scroll_and_gestures_over_it() {
+    use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    let gestures: ZwpPointerGesturesV1 = client.bind("zwp_pointer_gestures_v1", 3);
+    let pointer = client.lock().pointer.clone().expect("a pointer");
+    gestures.get_pinch_gesture(&pointer, &client.qh, "pinch".into());
+    client.flush();
+    client.roundtrip();
+
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    let state = pila.wait("the menu's grab", |s| {
+        s["pointer"]["grab"] == "popup" && mapped_popup(s, "a")
+    });
+    let (mx, my, mw, mh) = rect(&popup_of(&state, "a").unwrap()["geometry"]);
+    pila.move_to((mx + mw / 2) as f64, (my + mh / 2) as f64);
+    client.wait("the pointer on the menu", |s| {
+        s.pointer_name.as_deref() == Some("menu")
+    });
+
+    client.clear_events();
+    pila.scroll("wheel", 0.0, 15.0);
+    client.wait("the menu's scroll", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value > 0.0))
+    });
+    pila.gesture(json!({ "kind": "pinch", "phase": "begin", "fingers": 2 }));
+    pila.gesture(json!({ "kind": "pinch", "phase": "update", "scale": 1.5, "rotation": 0.0 }));
+    pila.gesture(json!({ "kind": "pinch", "phase": "end" }));
+    client.wait_logged("pinch", "End");
+    assert!(client.has_logged("pinch", "scale: 1.5"));
+    assert_eq!(
+        pila.state()["pointer"]["grab"],
+        "popup",
+        "the menu is still open"
+    );
+}
+
+/// A context menu used in one gesture: the right button pressed in the
+/// window opens a menu grabbing on that press, the pointer goes to an item
+/// with the button held, and the release there picks it. The menu gets the
+/// motion and the release, the window none of them, and closing the menu
+/// leaves no grab.
+#[test]
+fn a_context_menu_opened_by_a_press_takes_the_drag_and_the_release() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    let (from_x, from_y) = ((x + 200) as f64, (y + 200) as f64);
+    pila.move_to(from_x, from_y);
+    pila.press("right");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let (menu, popup) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    let state = pila.wait("the menu's grab", |s| {
+        s["pointer"]["grab"] == "popup" && mapped_popup(s, "a")
+    });
+    let (mx, my, mw, mh) = rect(&popup_of(&state, "a").unwrap()["geometry"]);
+    client.clear_events();
+    // Up and left to the menu's middle, in steps, the button held.
+    let (to_x, to_y) = ((mx + mw / 2) as f64, (my + mh / 2) as f64);
+    for step in 1..=5 {
+        let t = f64::from(step) / 5.0;
+        pila.move_to(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
+    }
+    client.wait("the pointer on the menu", |s| {
+        s.pointer_name.as_deref() == Some("menu")
+    });
+    pila.release("right");
+    client.wait("the release", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: false, .. }))
+    });
+    assert_eq!(client.lock().pointer_name.as_deref(), Some("menu"));
+    let events = client.events();
+    let on_menu = events
+        .iter()
+        .position(|e| matches!(e, Ev::PointerEnter { window: None, .. }))
+        .expect("the menu entered");
+    // Over the window on the way (its own app's surface, as a menu grab
+    // allows), then the menu's from the enter on: motion and release, and
+    // the window entered no more.
+    let on_menu = &events[on_menu..];
+    assert!(
+        on_menu.iter().any(|e| matches!(e, Ev::Motion { .. }))
+            && on_menu
+                .iter()
+                .any(|e| matches!(e, Ev::Button { pressed: false, .. })),
+        "{events:?}"
+    );
+    assert!(
+        !on_menu.iter().any(|e| matches!(
+            e,
+            Ev::PointerEnter {
+                window: Some(_),
+                ..
+            } | Ev::PointerLeave(None)
+        )),
+        "{events:?}"
+    );
+    // The item picked, the app closes its menu.
+    client.hide_popup_keeping_surface(menu, &popup);
+    pila.wait("no grab left", |s| {
+        s["pointer"]["grab"] != "popup" && s["keyboard_grabbed"] == false && !mapped_popup(s, "a")
+    });
 }

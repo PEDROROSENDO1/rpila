@@ -17,7 +17,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle, Size},
     wayland::{
         compositor,
-        shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
+        shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
 
@@ -88,6 +88,9 @@ pub struct ResizeSurfaceGrab {
 
     initial_rect: Rectangle<i32, Logical>,
     last_window_size: Size<i32, Logical>,
+    /// Escape gave the window back its size: the rest of the drag resizes
+    /// nothing.
+    cancelled: bool,
 }
 
 impl ResizeSurfaceGrab {
@@ -117,6 +120,7 @@ impl ResizeSurfaceGrab {
             edges,
             initial_rect,
             last_window_size: initial_rect.size,
+            cancelled: false,
         }
     }
 }
@@ -125,6 +129,39 @@ impl ResizeSurfaceGrab {
     /// The window being resized.
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// Ask the window for `last_window_size` (an X11 one is set to it), the
+    /// edge opposite the one dragged staying put.
+    fn apply_size(&self, data: &mut Pila) {
+        if let Some(xdg) = self.window.toplevel() {
+            xdg.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+                state.size = Some(self.last_window_size);
+            });
+            // One configure in flight: a pointer reports up to a thousand
+            // motions a second, more than an app draws. The size pending
+            // when the app acks goes then (`resize_acked`).
+            if !awaiting_ack(xdg) {
+                xdg.send_pending_configure();
+            }
+        } else if let Some(x11) = self.window.x11_surface() {
+            // Keep the opposite edge in place when resizing from top/left.
+            let mut loc = self.initial_rect.loc;
+            if self.edges.intersects(ResizeEdge::LEFT) {
+                loc.x += self.initial_rect.size.w - self.last_window_size.w;
+            }
+            if self.edges.intersects(ResizeEdge::TOP) {
+                loc.y += self.initial_rect.size.h - self.last_window_size.h;
+            }
+            // Placed now if X has the size already, else once the app has
+            // drawn it (`configure_shown_synced`).
+            let rect = Rectangle::new(loc, self.last_window_size);
+            if crate::xwayland::configure_shown_synced(x11, rect) {
+                data.map_window(self.window.clone(), loc, true);
+                data.keep_transients_above(&self.window);
+            }
+        }
     }
 }
 
@@ -143,6 +180,15 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         // resize is over (and must not map the window again).
         if !self.window.alive() || data.space.element_location(&self.window).is_none() {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            return;
+        }
+        // Escape: its size and place when the resize started.
+        if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
+            self.cancelled = true;
+            self.last_window_size = self.initial_rect.size;
+            self.apply_size(data);
+        }
+        if self.cancelled {
             return;
         }
 
@@ -167,62 +213,9 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
             new_window_height = (self.initial_rect.size.h as f64 + delta.y) as i32;
         }
 
-        let (min_size, max_size) = match (self.window.toplevel(), self.window.x11_surface()) {
-            (Some(toplevel), _) => compositor::with_states(toplevel.wl_surface(), |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            }),
-            (None, Some(x11)) => (
-                x11.min_size().unwrap_or_default(),
-                x11.max_size().unwrap_or_default(),
-            ),
-            (None, None) => return,
-        };
-
-        let min_width = min_size.w.max(1);
-        let min_height = min_size.h.max(1);
-
-        let max_width = if max_size.w == 0 {
-            i32::MAX
-        } else {
-            max_size.w
-        };
-        let max_height = if max_size.h == 0 {
-            i32::MAX
-        } else {
-            max_size.h
-        };
-
-        self.last_window_size = Size::from((
-            new_window_width.max(min_width).min(max_width),
-            new_window_height.max(min_height).min(max_height),
-        ));
-
-        if let Some(xdg) = self.window.toplevel() {
-            xdg.with_pending_state(|state| {
-                state.states.set(xdg_toplevel::State::Resizing);
-                state.size = Some(self.last_window_size);
-            });
-            // One configure in flight: a pointer reports up to a thousand
-            // motions a second, more than an app draws. The size pending
-            // when the app acks goes then (`resize_acked`).
-            if !awaiting_ack(xdg) {
-                xdg.send_pending_configure();
-            }
-        } else if let Some(x11) = self.window.x11_surface() {
-            // Keep the opposite edge in place when resizing from top/left.
-            let mut loc = self.initial_rect.loc;
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                loc.x += self.initial_rect.size.w - self.last_window_size.w;
-            }
-            if self.edges.intersects(ResizeEdge::TOP) {
-                loc.y += self.initial_rect.size.h - self.last_window_size.h;
-            }
-            let _ = x11.configure(Rectangle::new(loc, self.last_window_size));
-            data.map_window(self.window.clone(), loc, true);
-            data.keep_transients_above(&self.window);
-        }
+        self.last_window_size =
+            crate::fill::resize_size(&self.window, (new_window_width, new_window_height).into());
+        self.apply_size(data);
     }
 
     fn relative_motion(
@@ -348,8 +341,15 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
     fn unset(&mut self, data: &mut Pila) {
         data.set_cursor(CursorImageStatus::default_named());
 
-        // X11 windows already have their final geometry.
-        let Some(xdg) = self.window.toplevel().filter(|t| t.alive()) else {
+        // X11 windows already have their final geometry. An xdg toplevel
+        // its app unmapped meanwhile gets no configure: it must commit again
+        // first, as a new window (`unmap_if_buffer_removed`), and an app
+        // answering it would map itself again.
+        let Some(xdg) = self
+            .window
+            .toplevel()
+            .filter(|t| t.alive() && t.is_initial_configure_sent())
+        else {
             return;
         };
         xdg.with_pending_state(|state| {
@@ -358,10 +358,12 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         });
         xdg.send_pending_configure();
 
+        let placed_at = data.space.element_location(&self.window);
         ResizeSurfaceState::with(xdg.wl_surface(), |state| {
             *state = ResizeSurfaceState::WaitingForLastCommit {
                 edges: self.edges,
                 initial_rect: self.initial_rect,
+                placed_at,
             };
         });
     }
@@ -385,6 +387,10 @@ enum ResizeSurfaceState {
         edges: ResizeEdge,
         /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
+        /// Where the window was as the resize ended: placed elsewhere by then
+        /// (maximized, snapped, moved by a key), its last commit is that
+        /// place's, and the move is skipped.
+        placed_at: Option<Point<i32, Logical>>,
     },
 }
 
@@ -400,7 +406,12 @@ impl ResizeSurfaceState {
         })
     }
 
-    fn commit(&mut self) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
+    /// A commit of the window, now at `loc`: the resize's edges and start if
+    /// it's to be moved for them.
+    fn commit(
+        &mut self,
+        loc: Point<i32, Logical>,
+    ) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
         match *self {
             Self::Resizing {
                 edges,
@@ -409,11 +420,12 @@ impl ResizeSurfaceState {
             Self::WaitingForLastCommit {
                 edges,
                 initial_rect,
+                placed_at,
             } => {
                 // The resize is done, let's go back to idle
                 *self = Self::Idle;
 
-                Some((edges, initial_rect))
+                (placed_at == Some(loc)).then_some((edges, initial_rect))
             }
             Self::Idle => None,
         }
@@ -469,7 +481,7 @@ impl Pila {
 
         let new_loc: Point<Option<i32>, Logical> = ResizeSurfaceState::with(surface, |state| {
             state
-                .commit()
+                .commit(window_loc)
                 .and_then(|(edges, initial_rect)| {
                     // If the window is being resized by top or left, its location must be adjusted
                     // accordingly.

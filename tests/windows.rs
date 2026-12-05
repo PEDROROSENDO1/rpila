@@ -6,6 +6,7 @@ mod common;
 use common::client::{states, Decorations, Ev};
 use common::*;
 use wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 /// Title bar height (`decoration::TITLE_BAR_HEIGHT`).
 const BAR: i64 = 28;
@@ -173,6 +174,27 @@ fn clicking_a_window_focuses_and_raises_it_and_the_click_reaches_it() {
     client.wait_configure(a, "a activated", |c| c.has(states::ACTIVATED));
 }
 
+/// Each group of pointer events (an enter, a motion, a button) ends with a
+/// `wl_pointer.frame`, which clients wait for before acting on them.
+#[test]
+fn pointer_events_end_with_a_frame() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let frames = |client: &Client| client.lock().pointer_frames;
+    for step in 0..3 {
+        let before = frames(&client);
+        match step {
+            0 => pila.move_to((x + 10) as f64, (y + 10) as f64),
+            1 => pila.move_by(5.0, 5.0),
+            _ => pila.click("left"),
+        }
+        client.wait("a frame", |s| s.pointer_frames > before);
+    }
+}
+
 #[test]
 fn clicking_the_background_clears_focus() {
     let mut pila = TestPila::start();
@@ -326,6 +348,186 @@ fn the_title_bar_minimize_button_minimizes() {
         let w = window_in(s, "a").unwrap();
         w["minimized"] == true && w["mapped"] == false
     });
+}
+
+/// A title bar button acts when the left button is let go over it, not when
+/// it's pressed: the press only holds it.
+#[test]
+fn a_title_bar_button_acts_on_release_not_on_press() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, width, _) = rect(&w["geometry"]);
+    let bar_y = (y - BAR / 2) as f64;
+
+    // Close.
+    pila.move_to((x + width - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+    client.roundtrip();
+    assert!(!client.with_window(a, |w| w.close_requested));
+    pila.release("left");
+    client.wait("close request", |s| s.windows[a.0].close_requested);
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+
+    // Maximize.
+    pila.move_to((x + width - BUTTON - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    let state = pila.wait("maximize held", |s| s["pointer"]["grab"] == "button");
+    assert_eq!(window_in(&state, "a").unwrap()["maximized"], false);
+    pila.release("left");
+    pila.wait("maximized", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == true && w["geometry"]["w"] == 1280
+    });
+    client.wait_configure(a, "maximized configure", |c| c.has(states::MAXIMIZED));
+    pila.click_at((1280 - BUTTON - BUTTON / 2) as f64, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && rect(&w["geometry"]) == (x, y, 400, 300)
+    });
+
+    // Minimize.
+    pila.move_to((x + width - 2 * BUTTON - BUTTON / 2) as f64, bar_y);
+    pila.press("left");
+    let state = pila.wait("minimize held", |s| s["pointer"]["grab"] == "button");
+    assert_eq!(window_in(&state, "a").unwrap()["minimized"], false);
+    pila.release("left");
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+}
+
+/// Let go off the button it was pressed on, a title bar button does nothing
+/// (nor does the bar it's let go on drag the window); back on it, it acts.
+#[test]
+fn leaving_a_title_bar_button_before_release_cancels_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, width, height) = rect(&w["geometry"]);
+    let bar_y = (y - BAR / 2) as f64;
+    let close = (x + width - BUTTON / 2) as f64;
+    let maximize = (x + width - BUTTON - BUTTON / 2) as f64;
+
+    // Off to the title bar's drag area, and to the maximize button.
+    for away in [(x + 20) as f64, maximize] {
+        pila.move_to(close, bar_y);
+        pila.press("left");
+        pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+        pila.move_to(away, bar_y);
+        pila.release("left");
+        let state = pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+        let w = window_in(&state, "a").unwrap();
+        assert_eq!(rect(&w["geometry"]), (x, y, width, height));
+        assert_eq!(w["maximized"], false);
+        client.roundtrip();
+        assert!(!client.with_window(a, |w| w.close_requested));
+    }
+
+    // Off and back on.
+    pila.move_to(maximize, bar_y);
+    pila.press("left");
+    pila.wait("maximize held", |s| s["pointer"]["grab"] == "button");
+    pila.move_to((x + 20) as f64, bar_y);
+    pila.move_to(maximize, bar_y);
+    pila.release("left");
+    pila.wait("maximized", |s| {
+        window_in(s, "a").unwrap()["maximized"] == true
+    });
+}
+
+/// A double click on the title bar maximizes the window and another one
+/// restores it, as on other desktops; two clicks too far apart, in place or
+/// in time, are two clicks.
+#[test]
+fn a_double_click_on_the_title_bar_maximizes_and_restores() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    let w = pila.wait_window("a");
+    let (x, y, _, _) = rect(&w["geometry"]);
+    let (bar_x, bar_y) = ((x + 20) as f64, (y - BAR / 2) as f64);
+    let maximized = |s: &serde_json::Value| window_in(s, "a").unwrap()["maximized"] == true;
+
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x, bar_y);
+    pila.wait("maximized", |s| {
+        maximized(s) && window_in(s, "a").unwrap()["geometry"]["w"] == 1280
+    });
+    client.wait_configure(a, "maximized configure", |c| c.has(states::MAXIMIZED));
+    // Its bar is at the top of the output now.
+    pila.click_at(bar_x, (BAR / 2) as f64);
+    pila.click_at(bar_x, (BAR / 2) as f64);
+    pila.wait("restored", |s| {
+        !maximized(s) && rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 400, 300)
+    });
+    client.wait_configure(a, "restored configure", |c| !c.has(states::MAXIMIZED));
+    pila.settle();
+    client.roundtrip();
+
+    // Too far apart.
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x + 40.0, bar_y);
+    pila.stays(
+        "not maximized",
+        std::time::Duration::from_millis(300),
+        |s| !maximized(s),
+    );
+    // Too slow.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    pila.click_at(bar_x, bar_y);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    pila.click_at(bar_x, bar_y);
+    pila.stays(
+        "not maximized",
+        std::time::Duration::from_millis(300),
+        |s| !maximized(s),
+    );
+    // The client never saw any of these clicks.
+    assert!(client.buttons().is_empty());
+}
+
+/// A middle click on a title bar sends the window below the others, as on
+/// GNOME, KDE and Xfce. The focused one gives the focus to the window now on
+/// top; another one only goes down, the focus staying where it was. Its
+/// client never sees the click.
+#[test]
+fn a_middle_click_on_the_title_bar_lowers_the_window() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    for app in ["a", "b", "c"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("c focused", |s| s["focused"] == "c");
+    assert_eq!(stacking(&state), ["a", "b", "c"]);
+    let bar = |state: &serde_json::Value, app: &str| {
+        let (x, y, _, _) = rect(&window_in(state, app).unwrap()["geometry"]);
+        // The left end, which the windows cascaded over it leave clear.
+        ((x + 10) as f64, (y - BAR / 2) as f64)
+    };
+
+    let (x, y) = bar(&state, "c");
+    pila.move_to(x, y);
+    pila.click("middle");
+    let state = pila.wait("c lowered, b focused", |s| {
+        stacking(s) == ["c", "a", "b"] && s["focused"] == "b"
+    });
+
+    // a, under b and not focused.
+    let (x, y) = bar(&state, "a");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("a lowered", |s| stacking(s) == ["a", "c", "b"]);
+    pila.stays(
+        "b still focused",
+        std::time::Duration::from_millis(200),
+        |s| s["focused"] == "b",
+    );
+    assert!(client.buttons().is_empty());
 }
 
 #[test]
@@ -518,6 +720,73 @@ fn a_parent_set_late_brings_the_child_above_it_without_the_focus() {
     assert_eq!(state["focused"], "parent");
 }
 
+/// Move "parent" with Mod+drag, grabbed `grab` pixels in, so its left edge
+/// lands at about `to`; its geometry after.
+fn drag_parent(pila: &mut TestPila, to: (i64, i64)) -> (i64, i64, i64, i64) {
+    let (x, y, ..) = rect(&pila.window("parent")["geometry"]);
+    pila.move_to((x + 50) as f64, (y + 50) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to((to.0 + 50) as f64, (to.1 + 50) as f64);
+    pila.release("left");
+    pila.key_release("Super");
+    let state = pila.wait("moved", |s| s["pointer"]["grabbed"] == false);
+    rect(&window_in(&state, "parent").unwrap()["geometry"])
+}
+
+/// A dialog opens centered over its parent, on the parent's output, not on
+/// the pointer's.
+#[test]
+fn a_dialog_opens_centered_over_its_parent() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let parent = client.window("parent").size(400, 300).create();
+    pila.wait_focus("parent");
+    let (px, py, ..) = drag_parent(&mut pila, (1280 + 700, 150));
+    assert!(px > 1280, "on B: {px}");
+    // The pointer back on A.
+    pila.move_to(300.0, 300.0);
+    pila.settle();
+    let toplevel = client.toplevel(parent);
+    client
+        .window("child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    let state = pila.wait_focus("child");
+    let child = rect(&window_in(&state, "child").unwrap()["geometry"]);
+    assert_eq!((child.0, child.1), (px + 100, py + 100), "{state}");
+}
+
+/// A dialog over a parent partly off the screen stays inside the output's
+/// usable area.
+#[test]
+fn a_dialog_over_a_parent_off_the_edge_stays_on_the_output() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let parent = client.window("parent").size(400, 300).create();
+    pila.wait_focus("parent");
+    let (px, py, ..) = drag_parent(&mut pila, (1280 - 120, 800 - 100));
+    assert!(px + 400 > 1280 && py + 300 > 800, "partly off: {px},{py}");
+    let toplevel = client.toplevel(parent);
+    client
+        .window("child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    let state = pila.wait_focus("child");
+    let child = rect(&window_in(&state, "child").unwrap()["geometry"]);
+    assert_eq!(
+        (child.0 + child.2, child.1 + child.3),
+        (1280, 800),
+        "{state}"
+    );
+}
+
 #[test]
 fn moving_a_parent_keeps_its_child_above() {
     let mut pila = TestPila::start();
@@ -679,6 +948,43 @@ fn a_dialog_turning_modal_takes_the_focus_from_its_parent() {
     pila.wait_focus("child");
 }
 
+/// Minimizing a modal dialog minimizes its window with it: the window
+/// left on screen would take the focus and ignore every key. They come
+/// back together, the dialog focused. A dialog that isn't modal goes alone.
+#[test]
+fn minimizing_a_modal_dialog_minimizes_its_window_too() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    let (parent, child) = parent_and_child(&mut pila, &client);
+    set_dialog(&client, child, true);
+    client.roundtrip();
+    pila.combo("Super+n");
+    let state = pila.wait("both minimized", |s| {
+        window_in(s, "parent").unwrap()["mapped"] == false
+            && window_in(s, "child").unwrap()["mapped"] == false
+    });
+    assert_eq!(state["focused"], "other");
+    pila.combo("Super+Tab");
+    let state = pila.wait_focus("child");
+    assert_eq!(window_in(&state, "parent").unwrap()["mapped"], true);
+
+    let toplevel = client.toplevel(parent);
+    let other_child = client
+        .window("other_child")
+        .size(200, 100)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    set_dialog(&client, other_child, false);
+    pila.wait_focus("other_child");
+    pila.combo("Super+n");
+    let state = pila.wait("the dialog alone minimized", |s| {
+        window_in(s, "other_child").unwrap()["mapped"] == false
+    });
+    assert_eq!(window_in(&state, "parent").unwrap()["mapped"], true);
+}
+
 #[test]
 fn the_parent_gets_the_focus_again_when_its_modal_dialog_closes() {
     let mut pila = TestPila::start();
@@ -694,15 +1000,88 @@ fn the_parent_gets_the_focus_again_when_its_modal_dialog_closes() {
     pila.wait_focus("parent");
 }
 
+/// A dialog closed gives the focus back to its window, though another one
+/// was focused in between (Save As, a look at a terminal, back to confirm).
+/// A window that asks to be minimized before it maps (an app started
+/// minimized, Qt's `showMinimized()`) opens minimized, and the focused
+/// window keeps the focus.
 #[test]
-fn a_modal_dialog_minimized_alone_doesnt_take_the_parents_focus() {
+fn a_window_minimized_before_it_maps_opens_minimized() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    client
+        .window("b")
+        .before_commit(|t| t.set_minimized())
+        .create();
+    let state = pila.wait("b mapped minimized", |s| {
+        window_in(s, "b").is_some_and(|w| w["minimized"] == true)
+    });
+    assert_eq!(state["focused"], "a");
+    pila.stays(
+        "a keeps the focus",
+        std::time::Duration::from_millis(300),
+        |s| s["focused"] == "a",
+    );
+}
+
+#[test]
+fn a_closed_dialog_gives_the_focus_to_its_window() {
     let mut pila = TestPila::start();
     let client = pila.client();
     let (_, child) = parent_and_child(&mut pila, &client);
-    set_dialog(&client, child, true);
-    client.roundtrip();
-    pila.combo("Super+n");
+    let other = pila.client();
+    other.window("other").size(100, 100).create();
+    pila.wait_focus("other");
+    pila.combo("Super+Tab");
+    pila.wait("back on the dialog", |s| {
+        s["focused"] == "child" && s["switch"].is_null()
+    });
+    client.destroy(child);
     pila.wait_focus("parent");
+    let state = pila.state();
+    assert_eq!(stacking(&state).last().map(String::as_str), Some("parent"));
+}
+
+/// Another app's dialog set on a window through xdg-foreign (a portal's
+/// file chooser: a browser's Save As), whose link the portal ends (its
+/// imported object destroyed) before it closes the dialog, still gives the
+/// focus back to that window, though another was focused in between.
+#[test]
+fn a_portal_dialog_closed_gives_the_focus_to_its_window() {
+    use wayland_protocols::xdg::foreign::zv2::client::{
+        zxdg_exporter_v2::ZxdgExporterV2, zxdg_importer_v2::ZxdgImporterV2,
+    };
+    let mut pila = TestPila::start();
+    let app = pila.client();
+    let window = app.window("browser").size(500, 400).create();
+    pila.wait_focus("browser");
+    let exporter: ZxdgExporterV2 = app.bind("zxdg_exporter_v2", 1);
+    let _exported = exporter.export_toplevel(&app.surface(window), &app.qh, "exported".into());
+    app.flush();
+    app.wait_logged("exported", "Handle");
+    let event = app.logged("exported").join(" ");
+    let handle = event.split('"').nth(1).unwrap().to_string();
+
+    let portal = pila.client();
+    let importer: ZxdgImporterV2 = portal.bind("zxdg_importer_v2", 1);
+    let imported = importer.import_toplevel(handle, &portal.qh, "imported".into());
+    let dialog = portal.window("chooser").size(200, 100).create();
+    pila.wait_focus("chooser");
+    imported.set_parent_of(&portal.surface(dialog));
+    portal.roundtrip();
+    let other = pila.client();
+    other.window("terminal").size(100, 100).create();
+    pila.wait_focus("terminal");
+    pila.combo("Super+Tab");
+    pila.wait("back on the dialog", |s| {
+        s["focused"] == "chooser" && s["switch"].is_null()
+    });
+
+    imported.destroy();
+    portal.destroy(dialog);
+    pila.wait_focus("browser");
 }
 
 /// The wheel and the touchpad scroll the window under the pointer: a wheel
@@ -717,6 +1096,8 @@ fn scrolling_reaches_the_window_under_the_pointer() {
     pila.move_to((x + 100) as f64, (y + 100) as f64);
     client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
     pila.scroll("wheel", 0.0, 1.0);
+    // Both in one wait: `axis_value120` comes before `axis` and the client
+    // records them one at a time, so a wait on the first can see it alone.
     client.wait("a wheel notch", |s| {
         s.events.iter().any(|e| {
             matches!(
@@ -726,12 +1107,11 @@ fn scrolling_reaches_the_window_under_the_pointer() {
                     value: 120
                 }
             )
-        })
+        }) && s
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 15.0))
     });
-    assert!(client
-        .events()
-        .iter()
-        .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 15.0)));
     pila.scroll("finger", -7.5, 0.0);
     client.wait("a touchpad scroll", |s| {
         s.events
@@ -745,6 +1125,51 @@ fn scrolling_reaches_the_window_under_the_pointer() {
             ..
         }
     )));
+}
+
+/// `scroll-factor` scales what reaches the window by how the scroll was
+/// made: a wheel's by `[input.mouse]`'s (its `value120` too), fingers' by
+/// `[input.touchpad]`'s, a held button's (continuous) by
+/// `[input.trackpoint]`'s.
+#[test]
+fn scroll_factor_scales_each_kind_of_scrolling() {
+    let mut pila = TestPila::with_config(
+        "[input.mouse]\nscroll-factor = 2.0\n[input.touchpad]\nscroll-factor = 0.5\n\
+         [input.trackpoint]\nscroll-factor = 3.0\n",
+    );
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, ..) = rect(&pila.window("a")["geometry"]);
+    pila.move_to((x + 100) as f64, (y + 100) as f64);
+    client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
+    pila.scroll("wheel", 0.0, 1.0);
+    client.wait("a wheel notch, doubled", |s| {
+        s.events.iter().any(|e| {
+            matches!(
+                e,
+                Ev::AxisV120 {
+                    horizontal: false,
+                    value: 240
+                }
+            )
+        }) && s
+            .events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 30.0))
+    });
+    pila.scroll("finger", -7.5, 0.0);
+    client.wait("a touchpad scroll, halved", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: true, value } if *value == -3.75))
+    });
+    pila.scroll("continuous", 0.0, 2.0);
+    client.wait("a trackpoint scroll, tripled", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Axis { horizontal: false, value } if *value == 6.0))
+    });
 }
 
 /// A window that destroys its decoration object draws its own decorations
@@ -776,4 +1201,548 @@ fn a_window_that_destroys_its_decoration_object_loses_its_title_bar() {
         (w["ssd"].clone(), w["title_bar"].clone()),
         (false.into(), false.into())
     );
+}
+
+/// Lowering the focused window gives the focus to the regular window now on
+/// top, not to an always-on-top one above it (a picture-in-picture video the
+/// next key would reach); with no regular window left, the always-on-top
+/// one takes it rather than none.
+#[test]
+fn lowering_the_focused_window_skips_always_on_top_ones() {
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"pip\"\nalways-on-top = true\n\
+         size = [300, 200]\nposition = [860, 480]\n",
+    );
+    let client = pila.client();
+    for app in ["pip", "a", "c"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("c focused", |s| s["focused"] == "c");
+    assert_eq!(stacking(&state), ["a", "c", "pip"]);
+    let bar = |state: &serde_json::Value, app: &str| {
+        let (x, y, _, _) = rect(&window_in(state, app).unwrap()["geometry"]);
+        ((x + 10) as f64, (y - BAR / 2) as f64)
+    };
+
+    let (x, y) = bar(&state, "c");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("c lowered, a focused", |s| {
+        stacking(s) == ["c", "a", "pip"] && s["focused"] == "a"
+    });
+    pila.stays(
+        "a still focused",
+        std::time::Duration::from_millis(200),
+        |s| s["focused"] == "a",
+    );
+
+    // With only the always-on-top window left, it takes the focus.
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"pip\"\nalways-on-top = true\n\
+         size = [300, 200]\nposition = [860, 480]\n",
+    );
+    let client = pila.client();
+    for app in ["pip", "a"] {
+        client.window(app).size(400, 300).create();
+        pila.wait_window(app);
+    }
+    let state = pila.wait("a focused", |s| s["focused"] == "a");
+    let (x, y) = bar(&state, "a");
+    pila.move_to(x, y);
+    pila.click("middle");
+    pila.wait("a lowered, pip focused", |s| {
+        stacking(s) == ["a", "pip"] && s["focused"] == "pip"
+    });
+}
+
+/// Where the still pointer of the pointer-focus sweeps rests: inside the
+/// windows they open, all centered on the output.
+const STILL: (f64, f64) = (640.0, 440.0);
+
+/// After `step`, the pointer (not moved) must be in `client_name` (a
+/// window's app id or a surface's name, `None` for nothing of `client`'s):
+/// `client` was told, with an enter or a leave, and Pila's pointer focus
+/// (`pointer.entered`) is `pila_name`.
+#[track_caller]
+fn pointer_now_in(
+    pila: &mut TestPila,
+    client: &Client,
+    step: &str,
+    client_name: Option<&str>,
+    pila_name: Option<&str>,
+) {
+    pila.wait(
+        &format!("{step}: Pila's pointer focus on {pila_name:?}"),
+        |s| s["pointer"]["entered"].as_str() == pila_name,
+    );
+    client.wait(
+        &format!("{step}: the client told the pointer is in {client_name:?}"),
+        |s| s.pointer_name.as_deref() == client_name,
+    );
+}
+
+/// `pointer_now_in` a window, which is also what's under the pointer.
+#[track_caller]
+fn pointer_now_in_window(pila: &mut TestPila, client: &Client, step: &str, app_id: Option<&str>) {
+    pointer_now_in(pila, client, step, app_id, app_id);
+    let state = pila.state();
+    assert_eq!(
+        state["pointer"]["focus"].as_str(),
+        app_id,
+        "{step}: what's under the pointer"
+    );
+}
+
+/// `pila msg <args>`, which must succeed.
+#[track_caller]
+fn msg_ok(pila: &TestPila, args: &[&str]) {
+    let out = pila.msg(args);
+    assert!(
+        out.status.success(),
+        "pila msg {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The IPC id of the window with `app_id`.
+#[track_caller]
+fn ipc_id(pila: &TestPila, app_id: &str) -> String {
+    let out = pila.msg(&["--json", "windows"]);
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    answer["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["app_id"] == app_id)
+        .unwrap_or_else(|| panic!("no window {app_id} in {answer}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The window with `app_id` covers `STILL` (a sweep's premise).
+#[track_caller]
+fn covers_still(pila: &mut TestPila, app_id: &str) {
+    let (x, y, w, h) = pila.geometry(app_id);
+    let (px, py) = (STILL.0 as i64, STILL.1 as i64);
+    assert!(
+        x <= px && px < x + w && y <= py && py < y + h,
+        "{app_id} at {:?} doesn't cover {STILL:?}",
+        (x, y, w, h)
+    );
+}
+
+/// The pointer doesn't move, and what's under it changes, every way a window
+/// can come, go, rise or sink there: each time the app is told at once (an
+/// enter, a leave) and Pila's pointer focus is what's now on top, or the next
+/// click and scroll would go to what was there before.
+#[test]
+fn the_still_pointer_follows_windows_coming_going_and_rising_under_it() {
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"quiet\"\nopen-focused = false\n\n\
+         [[window-rule]]\napp-id = \"elsewhere\"\nopen-on-workspace = 3\n",
+    );
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let b = client.window("b").size(300, 200).create();
+    pila.wait_focus("b");
+    covers_still(&mut pila, "a");
+    covers_still(&mut pila, "b");
+    pila.settle();
+    client.roundtrip();
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "the pointer moved onto b", Some("b"));
+
+    // Opened over it, closed.
+    let c = client.window("c").size(200, 150).create();
+    pila.wait_focus("c");
+    covers_still(&mut pila, "c");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("c"));
+    client.destroy(c);
+    pointer_now_in_window(&mut pila, &client, "a window closed", Some("b"));
+
+    // Unmapped by its app (a null buffer), mapped again.
+    client.set_auto_draw(b, false);
+    client.unmap(b);
+    pointer_now_in_window(&mut pila, &client, "a window unmapped", Some("a"));
+    client.remap(b);
+    pila.wait_focus("b");
+    covers_still(&mut pila, "b");
+    pointer_now_in_window(&mut pila, &client, "a window mapped again", Some("b"));
+
+    // Minimized and restored, raised through IPC.
+    let b_id = ipc_id(&pila, "b");
+    let a_id = ipc_id(&pila, "a");
+    msg_ok(&pila, &["minimize", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "a window minimized", Some("a"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "a window restored", Some("b"));
+    msg_ok(&pila, &["focus", &a_id]);
+    pointer_now_in_window(&mut pila, &client, "a window raised by IPC", Some("a"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "the other raised by IPC", Some("b"));
+
+    // Workspaces: a window sent away, the workspace switched away and back.
+    msg_ok(&pila, &["action", "move-to-workspace", "2"]);
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window sent to workspace 2",
+        Some("a"),
+    );
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "switched to workspace 2", Some("b"));
+    msg_ok(&pila, &["action", "workspace", "3"]);
+    pointer_now_in_window(&mut pila, &client, "switched to empty workspace 3", None);
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "back on workspace 2", Some("b"));
+    msg_ok(&pila, &["action", "move-to-workspace", "1"]);
+    pointer_now_in_window(&mut pila, &client, "the last window sent away", None);
+    msg_ok(&pila, &["action", "workspace", "1"]);
+    pila.wait_focus("b");
+    pointer_now_in_window(&mut pila, &client, "back on workspace 1", Some("b"));
+
+    // Show desktop, and back.
+    msg_ok(&pila, &["action", "show-desktop"]);
+    pointer_now_in_window(&mut pila, &client, "the desktop shown", None);
+    msg_ok(&pila, &["action", "show-desktop"]);
+    pointer_now_in_window(&mut pila, &client, "the windows shown again", Some("b"));
+
+    // Always on top, given to the window below (focused, not raised).
+    pila.request(json!({ "cmd": "keyboard_focus", "app_id": "a" }));
+    pila.wait_focus("a");
+    msg_ok(&pila, &["action", "toggle-always-on-top"]);
+    pointer_now_in_window(&mut pila, &client, "a window made always on top", Some("a"));
+    msg_ok(&pila, &["action", "toggle-always-on-top"]);
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over it again", Some("b"));
+
+    // A window below that becomes a child of the one above rises over it.
+    let d = client.window("d").size(100, 80).create();
+    pila.wait_focus("d");
+    covers_still(&mut pila, "d");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("d"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over the new one", Some("b"));
+    let b_toplevel = client.toplevel(b);
+    client.request(d, |t| t.set_parent(Some(&b_toplevel)));
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window set on the one above it",
+        Some("d"),
+    );
+    client.destroy(d);
+    pointer_now_in_window(&mut pila, &client, "the child closed", Some("b"));
+
+    // Opened unfocused (a rule): on top all the same.
+    let quiet = client.window("quiet").size(200, 150).create();
+    pila.wait_window("quiet");
+    covers_still(&mut pila, "quiet");
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window opened unfocused",
+        Some("quiet"),
+    );
+    client.destroy(quiet);
+    pointer_now_in_window(&mut pila, &client, "the unfocused window closed", Some("b"));
+
+    // Opened on another workspace (a rule): nothing changes here.
+    client.clear_events();
+    client.window("elsewhere").size(200, 150).create();
+    pila.wait("elsewhere on workspace 3", |s| {
+        window_in(s, "elsewhere").is_some_and(|w| w["workspace"] == 3)
+    });
+    pila.settle();
+    client.roundtrip();
+    pointer_now_in_window(&mut pila, &client, "a window opened elsewhere", Some("b"));
+    let crossings: Vec<Ev> = client
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Ev::PointerEnter { .. } | Ev::PointerLeave(_)))
+        .collect();
+    assert!(
+        crossings.is_empty(),
+        "a window opened elsewhere: {crossings:?}"
+    );
+
+    // An overlay over the pointer, and gone.
+    let (osd, layer) = client.layer_surface(
+        "osd",
+        &common::protocols::LayerSpec {
+            layer: Layer::Overlay,
+            size: (200, 100),
+            ..Default::default()
+        },
+        [255, 0, 0, 255],
+    );
+    client.wait_surface_configured(osd);
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "an overlay shown",
+        Some("osd"),
+        Some("layer:osd"),
+    );
+    layer.destroy();
+    client.wl_surface_of(osd).destroy();
+    client.flush();
+    pointer_now_in_window(&mut pila, &client, "the overlay gone", Some("b"));
+
+    // The overview, opened and closed.
+    msg_ok(&pila, &["action", "overview", "open"]);
+    pointer_now_in_window(&mut pila, &client, "the overview opened", None);
+    msg_ok(&pila, &["action", "overview", "close"]);
+    pointer_now_in_window(&mut pila, &client, "the overview closed", Some("b"));
+
+    // Locked and unlocked.
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "locked, no lock surface yet",
+        None,
+        None,
+    );
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 255, 255]);
+    pointer_now_in(&mut pila, &client, "locked", None, Some("lock"));
+    locker.wait(
+        "locked: the locker told the pointer is in its surface",
+        |s| s.pointer_name.as_deref() == Some("lock HEADLESS-1"),
+    );
+    // Unlocking is allowed once the lock is confirmed.
+    locker.wait_logged("lock", "Locked");
+    lock.unlock_and_destroy();
+    locker.flush();
+    pointer_now_in_window(&mut pila, &client, "unlocked", Some("b"));
+
+    // Fullscreen over the pointer, and back.
+    client.request(a, |t| t.set_fullscreen(None));
+    pila.wait("a fullscreen", |s| {
+        window_in(s, "a").is_some_and(|w| w["fullscreen"] == true)
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window below made fullscreen",
+        Some("a"),
+    );
+    client.request(a, |t| t.unset_fullscreen());
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over it again", Some("b"));
+}
+
+/// The pointer doesn't move (or only within a grab that hides it from the
+/// apps), and what's under it changes with Pila's own title bars, menus and
+/// the outputs: each time the app is told at once and Pila's pointer focus
+/// is what's now under the pointer.
+#[test]
+fn the_still_pointer_follows_menus_drags_title_bars_and_outputs_under_it() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        config: "workspaces = 3\n".into(),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(100.0, 100.0);
+    let w = client.window("w").size(400, 300).create();
+    pila.wait_focus("w");
+    covers_still(&mut pila, "w");
+    pila.settle();
+    client.roundtrip();
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window opened away from the pointer",
+        None,
+    );
+
+    // Fullscreen grows it under the pointer, unfullscreen shrinks it away.
+    client.request(w, |t| t.set_fullscreen(None));
+    pointer_now_in_window(&mut pila, &client, "a window made fullscreen", Some("w"));
+    client.request(w, |t| t.unset_fullscreen());
+    pointer_now_in_window(&mut pila, &client, "the window back from fullscreen", None);
+
+    // A menu's grab ended by its app hiding the menu: back in the window.
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "the pointer moved onto w", Some("w"));
+    pila.click("left");
+    client.roundtrip();
+    let (x, y, ..) = pila.geometry("w");
+    let at = (
+        STILL.0 as i32 - x as i32 - 10,
+        STILL.1 as i32 - y as i32 - 10,
+    );
+    let placement = common::protocols::Placement {
+        anchor_rect: (at.0, at.1, 1, 1),
+        ..Default::default()
+    };
+    let (menu, popup) = client.popup("menu", Ok(w), &placement, true, [255, 0, 0, 255]);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    pila.settle();
+    client.roundtrip();
+    pila.move_by(1.0, 0.0);
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "over the menu",
+        Some("menu"),
+        Some("popup:w"),
+    );
+    client.hide_popup_keeping_surface(menu, &popup);
+    pila.wait("the menu's grab over", |s| s["pointer"]["grabbed"] == false);
+    pointer_now_in_window(&mut pila, &client, "the menu hidden by its app", Some("w"));
+
+    // A drag started in the window leaves it at once.
+    client.clear_events();
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let source = client.data_source("drag", "dragged text");
+    let manager: wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager =
+        client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
+    let serial = client.last_serial();
+    device.start_drag(Some(&source), &client.surface(w), None, serial);
+    client.flush();
+    pointer_now_in(&mut pila, &client, "a drag started", None, None);
+    pila.release("left");
+    client.wait_logged("drag", "Cancelled");
+    pointer_now_in_window(&mut pila, &client, "the drag dropped", Some("w"));
+
+    // The window menu closed by a right press elsewhere, which counts.
+    let (x, y, ..) = pila.geometry("w");
+    pila.move_to(x as f64 + 60.0, y as f64 - 14.0);
+    pointer_now_in_window(&mut pila, &client, "on the title bar", None);
+    pila.click("right");
+    pila.wait("the window menu", |s| !s["window_menu"].is_null());
+    pila.move_to(STILL.0, STILL.1);
+    client.clear_events();
+    pila.click("right");
+    pila.wait("the window menu closed", |s| s["window_menu"].is_null());
+    pointer_now_in_window(&mut pila, &client, "the window menu closed", Some("w"));
+    client.wait("the right press after the enter", |s| {
+        s.events
+            .iter()
+            .skip_while(|e| !matches!(e, Ev::PointerEnter { .. }))
+            .any(|e| {
+                matches!(
+                    e,
+                    Ev::Button {
+                        button: 0x111,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+    });
+
+    // The title bar removed under the pointer, over a window below.
+    let low = client.window("low").size(600, 500).create();
+    pila.wait_focus("low");
+    msg_ok(&pila, &["focus", &ipc_id(&pila, "w")]);
+    pila.wait_focus("w");
+    pila.move_to(x as f64 + 60.0, y as f64 - 14.0);
+    pointer_now_in_window(&mut pila, &client, "on the title bar over low", None);
+    client.with_window(w, |w| {
+        if let Some(decoration) = w.decoration.take() {
+            decoration.destroy();
+        }
+        w.surface.commit();
+    });
+    client.flush();
+    pila.wait("no title bar", |s| {
+        window_in(s, "w").is_some_and(|w| w["title_bar"] == false)
+    });
+    pointer_now_in_window(&mut pila, &client, "the title bar removed", Some("low"));
+    client.destroy(low);
+    pointer_now_in_window(&mut pila, &client, "the window below closed", None);
+
+    // Sent to the other output, away from the pointer.
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "back over w", Some("w"));
+    msg_ok(&pila, &["action", "move-to-output", "next"]);
+    pila.wait("w on B", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "B")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window sent to another output",
+        None,
+    );
+
+    // Its output unplugged under the pointer: the pointer and the window
+    // come to the other one.
+    pila.move_to(STILL.0 + 1280.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "over w on B", Some("w"));
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("w on A", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "A")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the output under the pointer unplugged",
+        Some("w"),
+    );
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1280x800" }));
+    pila.wait("w back on B", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "B")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window back on the output plugged again",
+        None,
+    );
+
+    // A workspace removed: its windows come onto the last one, shown.
+    client.window("far").size(400, 300).create();
+    pila.wait_focus("far");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("far"));
+    msg_ok(&pila, &["action", "move-to-workspace", "3"]);
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "on workspace 2", None);
+    pila.write_config("workspaces = 2\n");
+    msg_ok(&pila, &["action", "reload-config"]);
+    pila.wait("2 workspaces", |s| s["workspaces"] == 2);
+    pointer_now_in_window(&mut pila, &client, "its workspace removed", Some("far"));
+
+    // Locked with the pointer on the other output, which has no window:
+    // unplugged, the pointer comes onto the lock surface left.
+    pila.move_to(STILL.0 + 1280.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "on B, over no window", None);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "A", [0, 0, 255, 255]);
+    locker.lock_surface(&lock, "B", [0, 0, 255, 255]);
+    locker.wait_logged("lock", "Locked");
+    pointer_now_in(
+        &mut pila,
+        &locker,
+        "locked on B",
+        Some("lock B"),
+        Some("lock"),
+    );
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pointer_now_in(
+        &mut pila,
+        &locker,
+        "the output under the pointer unplugged while locked",
+        Some("lock A"),
+        Some("lock"),
+    );
+    lock.unlock_and_destroy();
+    locker.flush();
+    pointer_now_in_window(&mut pila, &client, "unlocked on A", Some("far"));
 }

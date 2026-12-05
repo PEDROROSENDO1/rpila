@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::*;
+use common::{client::Decorations, *};
 
 const BAR: i64 = 28;
 
@@ -19,6 +19,19 @@ fn a_new_binding_works_after_a_reload() {
     client.wait("close request", |s| s.windows[a.0].close_requested);
 }
 
+/// `reload-config` reads the file at once, for a script that changed it
+/// and goes on with the new config, without the watch's wait for the file
+/// to settle; `pila msg config` then says whether it's in use.
+#[test]
+fn reload_config_reads_the_file_at_once() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    pila.wait_log("watching the config for changes");
+    pila.write_config("workspaces = 3\n");
+    let out = pila.msg(&["action", "reload-config"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(pila.state()["workspaces"], 3);
+}
+
 /// A symlinked config (dotfiles managers keep the file elsewhere) is
 /// reloaded when the file it points to is edited.
 #[test]
@@ -30,6 +43,82 @@ fn a_symlinked_config_reloads_when_its_file_changes() {
     pila.wait_log("watching the config for changes");
     pila.write_config("[bindings]\n\"Mod+n\" = \"spawn echo ran > $XDG_RUNTIME_DIR/ran\"\n");
     pila.wait_log("config reloaded");
+    pila.combo("Super+n");
+    pila.wait_file("ran");
+}
+
+/// How many times "config reloaded" is in `pila`'s log.
+fn reloads(pila: &TestPila) -> usize {
+    pila.log().matches("config reloaded").count()
+}
+
+/// Wait for a reload past the `before`th.
+fn wait_reload(pila: &TestPila, before: usize) {
+    let started = std::time::Instant::now();
+    while reloads(pila) <= before {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "no reload:\n{}",
+            pila.log_tail()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A symlinked config pointed to another file, in another directory (stow,
+/// home-manager): reloaded then, and when that file is edited afterwards.
+#[test]
+fn a_symlinked_config_follows_its_new_target() {
+    let mut pila = TestPila::start_with(Options {
+        config_symlink: true,
+        ..Options::default()
+    });
+    pila.wait_log("watching the config for changes");
+    let text = std::fs::read_to_string(&pila.config_path).unwrap();
+    let elsewhere = pila.dir.join("generation-2");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let target = elsewhere.join("pila.toml");
+    std::fs::write(&target, &text).unwrap();
+    // As stow and home-manager do: a new link put in place of the old one.
+    let link = pila.dir.join("config/config.toml");
+    let tmp = pila.dir.join("config/config.toml.new");
+    std::os::unix::fs::symlink(&target, &tmp).unwrap();
+    std::fs::rename(&tmp, &link).unwrap();
+    wait_reload(&pila, 0);
+    let before = reloads(&pila);
+    let tmp = elsewhere.join("pila.toml.tmp");
+    std::fs::write(
+        &tmp,
+        format!("{text}\n[bindings]\n\"Mod+n\" = \"spawn echo ran > $XDG_RUNTIME_DIR/ran\"\n"),
+    )
+    .unwrap();
+    std::fs::rename(&tmp, &target).unwrap();
+    wait_reload(&pila, before);
+    pila.combo("Super+n");
+    pila.wait_file("ran");
+}
+
+/// More changes in the config's directory than inotify keeps while Pila
+/// isn't reading: the queue overflows, the config's own change is lost
+/// with the rest, and Pila reloads anyway.
+#[test]
+fn a_config_change_lost_to_an_overflow_still_reloads() {
+    let mut pila = TestPila::start();
+    pila.wait_log("watching the config for changes");
+    let max: usize = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(16384);
+    let pid = pila.pid() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let junk = pila.dir.join("config/junk");
+    for _ in 0..max / 2 + 1 {
+        std::fs::write(&junk, "").unwrap();
+        std::fs::remove_file(&junk).unwrap();
+    }
+    pila.write_config("[bindings]\n\"Mod+n\" = \"spawn echo ran > $XDG_RUNTIME_DIR/ran\"\n");
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    wait_reload(&pila, 0);
     pila.combo("Super+n");
     pila.wait_file("ran");
 }
@@ -193,6 +282,29 @@ fn an_invalid_keymap_at_startup_falls_back_to_the_default_one() {
     client.wait("close request", |s| s.windows[a.0].close_requested);
 }
 
+/// A keymap the environment breaks (`XKB_DEFAULT_*`, e.g. from a profile
+/// script) with no layout in the config: the fallback ignores the
+/// environment, so Pila still starts with a keyboard.
+#[test]
+fn a_bad_xkb_environment_at_startup_falls_back_to_the_default_keymap() {
+    for (var, config) in [
+        ("XKB_DEFAULT_LAYOUT", "[keyboard]\nrepeat-rate = 25\n"),
+        ("XKB_DEFAULT_RULES", "[keyboard]\nlayout = \"us\"\n"),
+    ] {
+        let mut pila = TestPila::start_with(Options {
+            config: config.into(),
+            env: vec![(var.into(), "no-such-thing".into())],
+            ..Default::default()
+        });
+        pila.wait_log("invalid keyboard config; using the default keymap");
+        let client = pila.client();
+        let a = client.window("a").create();
+        pila.wait_focus("a");
+        pila.combo("Super+Shift+q");
+        client.wait("close request", |s| s.windows[a.0].close_requested);
+    }
+}
+
 #[test]
 fn the_mod_key_changes_on_reload() {
     let mut pila = TestPila::start();
@@ -297,6 +409,58 @@ fn pila_tells_systemd_once_it_is_ready_and_keeps_its_socket_from_children() {
     pila.settle();
     systemd.set_nonblocking(true).unwrap();
     assert!(systemd.recv(&mut message).is_err(), "a second message");
+}
+
+/// dinit's readiness (`ready-notification = pipevar:NOTIFY_FD`), s6's alike:
+/// a line written to an inherited descriptor once ready, which what Pila
+/// starts gets neither the variable nor the descriptor of.
+#[test]
+fn pila_tells_a_notify_fd_once_it_is_ready_and_keeps_it_from_children() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut fds = [0; 2];
+    // The writing end inherited by pila (no close-on-exec), as from dinit;
+    // the reading end the test's alone.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) },
+        0
+    );
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::fstat(fds[0], &mut stat) }, 0);
+    let inode = stat.st_ino;
+    let pila = TestPila::start_with(Options {
+        config: "autostart = [\"env > $XDG_RUNTIME_DIR/env; ls -l /proc/self/fd > $XDG_RUNTIME_DIR/fds\"]\n"
+            .into(),
+        env: vec![("NOTIFY_FD".into(), fds[1].to_string())],
+        ..Options::default()
+    });
+    drop(write);
+    let mut poll = libc::pollfd {
+        fd: fds[0],
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = TIMEOUT.as_millis() as i32;
+    assert_eq!(
+        unsafe { libc::poll(&mut poll, 1, ms) },
+        1,
+        "nothing on NOTIFY_FD"
+    );
+    let mut message = [0u8; 64];
+    let len = unsafe { libc::read(fds[0], message.as_mut_ptr().cast(), message.len()) };
+    assert_eq!(&message[..len.max(0) as usize], b"READY=1\n");
+    drop(read);
+    let env = pila.wait_file("env");
+    assert!(
+        !env.lines().any(|l| l.starts_with("NOTIFY_FD=")),
+        "NOTIFY_FD reached the startup program:\n{env}"
+    );
+    let fds_listing = pila.wait_file("fds");
+    assert!(
+        !fds_listing.contains(&format!("pipe:[{inode}]")),
+        "the startup program has the descriptor:\n{fds_listing}"
+    );
 }
 
 #[test]
@@ -462,4 +626,77 @@ fn num_lock_stays_on_when_the_keymap_changes() {
     client.wait("Num Lock on with the new keymap", |s| {
         num_lock_on(s) == Some(true)
     });
+}
+
+/// How many "Config reloaded" notifications `pila` has sent.
+fn reload_notices(pila: &TestPila) -> usize {
+    pila.log().matches("summary=\"Config reloaded\"").count()
+}
+
+/// A file the config includes (a theme tool's colors, Noctalia's): written
+/// after Pila started, rewritten, then another one named instead, in a
+/// directory of its own. Each is applied and drawn as it's written, without a
+/// "Config reloaded" notification: the tool rewrites it on its own.
+#[test]
+fn an_included_file_applies_as_it_is_written_quietly() {
+    let mut pila = TestPila::with_config("include = [\"colors.toml\"]\n");
+    pila.wait_log("watching the config for changes");
+    let client = pila.client();
+    client
+        .window("a")
+        .size(400, 300)
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("a");
+    pila.settle();
+    let (x, y, _, _) = rect(&pila.window("a")["geometry"]);
+    let (bar_x, bar_y) = ((x + 4) as f64, (y - BAR / 2) as f64);
+    let bar_is = |pila: &mut TestPila, rgb: [u8; 3], what: &str| {
+        pila.wait_pixel_is(bar_x, bar_y, what, |px| {
+            px[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1)
+        });
+    };
+    let config_dir = pila.config_path.parent().unwrap().to_path_buf();
+    let notices = reload_notices(&pila);
+
+    // Written for the first time, as a tool writes it: in place.
+    std::fs::write(
+        config_dir.join("colors.toml"),
+        "[colors]\nbar = \"#102030\"\n",
+    )
+    .unwrap();
+    bar_is(&mut pila, [16, 32, 48], "the included bar color");
+    // Rewritten, as editors and tools that replace a file do.
+    let tmp = config_dir.join("colors.toml.tmp");
+    std::fs::write(&tmp, "[colors]\nbar = \"#304050\"\n").unwrap();
+    std::fs::rename(&tmp, config_dir.join("colors.toml")).unwrap();
+    bar_is(&mut pila, [48, 64, 80], "the rewritten bar color");
+    assert_eq!(reload_notices(&pila), notices, "{}", pila.log_tail());
+
+    // Another file, in another directory: the config's change says so.
+    let theme = pila.dir.join("theme");
+    std::fs::create_dir_all(&theme).unwrap();
+    let other = theme.join("colors.toml");
+    pila.write_config(&format!("include = [{:?}]\n", other.display().to_string()));
+    let started = std::time::Instant::now();
+    while reload_notices(&pila) == notices {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "no notice:\n{}",
+            pila.log_tail()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&other, "[colors]\nbar = \"#506070\"\n").unwrap();
+    bar_is(&mut pila, [80, 96, 112], "the other file's bar color");
+    // The first one isn't followed any more.
+    let before = reloads(&pila);
+    std::fs::write(
+        config_dir.join("colors.toml"),
+        "[colors]\nbar = \"#ffffff\"\n",
+    )
+    .unwrap();
+    // Longer than a reload takes to settle (250 ms).
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(reloads(&pila), before, "{}", pila.log_tail());
 }

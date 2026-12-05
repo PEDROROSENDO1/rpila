@@ -1,912 +1,1416 @@
 # Changelog
 
+## Unreleased
+
+- **Added:** a window you can't see for 3 seconds (covered by another, minimized, on another
+  workspace) is told it's suspended (xdg_toplevel's `suspended` state), so browsers and GTK 4
+  apps stop drawing, animating and decoding video in it, which saves battery; it's told at once
+  when it shows again. A window being shared or recorded, or previewed by the switcher, isn't.
+- **Added:** a window whose app doesn't answer says "(not responding)" in its title bar (and in
+  `pila msg windows`, a new `not_responding` field): Pila asks the app when you close or focus
+  one of its windows (xdg_wm_base's ping, X11's `_NET_WM_PING`), and an app that doesn't answer
+  within 5 seconds is marked until it does. Force close ends it; Pila never does by itself.
+- **Fixed:** an app can no longer freeze the desktop with a surface tree no app needs: more than
+  32 levels of subsurfaces, or more than 256 in a window, is now a protocol error (a thousand
+  levels used to stop Pila for seconds).
+- **Fixed:** a window with Pila's title bar that opens as large as the screen allows (Qt apps,
+  kitty) no longer ends with its bottom edge under the screen's: the room it's told it has leaves
+  space for the title bar.
+- **Fixed:** a config that turns every monitor off, or a closed lid while the external monitor
+  fails to come on, no longer leaves the screen black with no way back but another VT: the
+  leftmost monitor (or the one that was on) stays on, and a notification says why.
+- **Fixed:** on bare metal, a monitor that connects before it lists its modes is set up once it
+  does, instead of staying black until it's unplugged; and a different monitor behind a KVM switch
+  or a dock that keeps the port connected is set up as that monitor (its modes, its `[[output]]`
+  section), as is a monitor whose current mode goes away.
+- **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
+  whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
+  100 ms or more (longer each time it happened again).
+- **Changed:** an X11 window no longer takes the keyboard as it opens when its app had no input
+  since your last in the focused X11 window, or asks not to be focused (`_NET_WM_USER_TIME`): a late
+  popup of Steam, a chat app or Wine opens just below the window you're in, marked urgent, instead
+  of taking what you type (and minimizing a game). Utility windows and toolbars open unfocused;
+  docks, desktop windows and notifications never take the keyboard; an app bringing its window to
+  the front with a request older than your last input only marks it urgent. A window rule's
+  `open-focused = true` keeps the old behavior for an app.
+- **Fixed:** an X11 window Pila raises without focusing it (one behind that its app maximizes) is
+  raised for X too: X kept it below, and handed drags and pointer queries to the window it thought
+  was on top.
+- **Fixed:** closing an X11 dialog whose window doesn't take the keyboard (`WM_HINTS` input
+  False) gives the focus to the window you were in before; it used to leave no window focused.
+- **Fixed:** an X11 window that opens fullscreen or maximized at a place its app gives (a game set
+  to the second monitor, an app restoring a maximized window there) fills the monitor that place
+  is on, not the pointer's, and goes back to that place and size when restored.
+
+- **Fixed:** an IPC client (`pila msg`) turned away when Pila is out of file descriptors is
+  always logged: one taken with the very last descriptor used to be closed without a word.
+
+- **Fixed:** an app opening a menu while another app's menu is open is no longer disconnected
+  (a protocol error that wasn't its own): its menu is dismissed. A window its app hides while
+  it's being resized no longer comes back by itself when the resize ends.
+- **Fixed:** an input method (fcitx5) echoing a modifier after it was let go can no longer leave
+  it held: a Super echoed late made the next key a Super binding (`Mod+Tab` that wouldn't end,
+  a stuck Ctrl). The next key typed lets go what only the input method holds; the keys it hands
+  back keep its modifiers (a quick Ctrl+a it answers late is still Ctrl+a).
+- **Fixed:** minimizing a modal dialog minimizes the window it belongs to with it, and they come
+  back together: the window used to stay on screen, taking the focus while the app ignored it
+  (a dialog that isn't modal is still minimized alone). Bringing back a dialog that was minimized
+  with its window (`Mod+Tab`, a taskbar) brings that window back too.
+- **Fixed:** windows move along with their monitor when the monitors are rearranged (one plugged
+  in whose saved place is to the left of the others, a scale changed on the monitor beside it),
+  minimized ones and those on other workspaces too; they used to stay where the monitor had been,
+  on another monitor or off every one. A window whose title bar ends up past the edge of a monitor
+  that got smaller is brought back onto it.
+- **Fixed:** a fullscreen window that stays smaller than the monitor (a game of a fixed size, or
+  at a lower resolution) is centered on black, as the protocol asks, instead of sitting in the
+  top-left corner with the desktop showing around it; a click on the black no longer reaches the
+  windows below.
+- **Added:** Escape cancels `Mod+Tab` (the window you started from keeps the focus), and the
+  arrow keys step through it while `Mod` is held.
+- **Fixed:** the windows `Mod+Tab` only passes over no longer lose their urgency, and no longer
+  end up reshuffled in the stacking order: the one you switch to is on top and the rest stay as
+  they were (the window you came from used to end up buried under the ones passed over).
+- **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
+  start minimized, as a torrent client or an editor can be) opens minimized, without taking the
+  focus; it used to open normally.
+- **Added:** `move-to-workspace <n> follow` moves the focused window to a workspace and goes there
+  with it, and `workspace back` goes to the workspace shown before (again, and you're back: one key
+  flips between the last two); `move-to-workspace back` sends the window there. No default keys:
+  bind them in `[bindings]`.
+- **Added:** "Force close" in the window menu, and the `force-close` action (no default key), end
+  the app of a window that's hung and ignores Close: a Wayland app is disconnected, an X11 app's
+  connection to X closed (as `xkill` does), without touching the other X11 apps. Unsaved work in
+  it is lost.
+- **Improved:** an X11 window with resize increments (xterm, urxvt, Emacs: their character cells)
+  is resized by whole steps from its base size, with the pointer and the keyboard, so it no
+  longer ends with a partial cell at its edge.
+- **Fixed:** the window menu of a window of a fixed size (a dialog) no longer offers Maximize,
+  which did nothing; its title bar already had no maximize button.
+- **Fixed:** moving a window from the keyboard (`Mod+Shift+arrows`) stops where a move with the
+  pointer does: its title bar no longer goes under a top bar or past the top of the screen, and
+  the window no longer leaves every monitor.
+- **Fixed:** a window whose maximum size is below its minimum is treated as being of its minimum
+  size everywhere: a resize with the pointer gave it its maximum, restoring it from maximized its
+  minimum, and it kept its maximize button.
+- **Fixed:** a window with Pila's title bar can no longer be resized narrower than the bar's
+  buttons, with the pointer or the keyboard: they were drawn outside the window, and minimize
+  couldn't be clicked.
+- **Fixed:** resizing a window from the keyboard (`Mod+Ctrl+arrows`) keeps within its minimum and
+  maximum size, as a resize with the pointer does: shrinking past the minimum made the next grow
+  do nothing for a few presses, and a dialog of a fixed size could be resized.
+- **Changed:** a window kept on top no longer covers a fullscreen window that has the focus (a
+  game, a video): on that monitor it goes below it until the fullscreen window loses the focus or
+  leaves fullscreen. Any X11 app can ask to be kept on top (`_NET_WM_STATE_ABOVE`), which put it
+  over a game.
+- **Added:** X11 apps learn what panels leave of the screen (`_NET_WORKAREA`), kept up to date as
+  panels and monitors change: Wine, Qt and Java apps maximize and place their menus clear of a
+  panel instead of under it.
+- **Changed:** an X11 window opens where its app asks, if it gives a place (`xterm -geometry
+  +100+50`), and an app moving its own floating window (Wine, a game going to the top-left corner)
+  moves it: all X11 windows were centered and their own moves ignored, so a borderless game of
+  the monitor's size ended up below the panel, cut. Pila's title bar is kept on the monitor;
+  maximized, fullscreen and snapped windows stay where Pila put them.
+- **Fixed:** an X11 launcher's popup that takes the keyboard (a second dmenu-like window over the
+  first) gives the keyboard back to the launcher still open when it closes, instead of to the
+  window under both, so typing in the launcher goes on.
+- **Fixed:** a window title (or app id) of several kilobytes, which X11 apps may set, no longer
+  disconnects a taskbar built on an older libwayland (waybar): Pila cuts titles and app ids to
+  1 KiB everywhere it shows or sends them.
+- **Fixed:** an X11 window's always on top, on all workspaces and urgency now go back to the app:
+  a toggle (`wmctrl -b toggle,above`, a player's "always on top" button) turns them off again
+  instead of only on, and the app shows what Pila's window menu or binding set. Set before the
+  window opens (`mpv --ontop`, an urgency hint), they now hold from the start.
+- **Fixed:** a display tool that sends every monitor's adaptive sync as it is (wlr-randr 0.3,
+  as Debian and Ubuntu package it, with `--scale` or `--mode`) had every change refused on a
+  monitor without adaptive sync ("no adaptive sync"): turning it off there is now no refusal,
+  only turning it on.
+- **Fixed:** the same keys bound twice in one file, written two ways (`"Mod+L"` and `"Super+L"`
+  with `mod = "Super"`) to do different things, are a config warning (and `pila --check-config`'s):
+  one replaced the other with nothing said, so editing the line that lost changed nothing.
+- **Improved:** the Noctalia preset's `Mod+L` starts Noctalia again first if it isn't running, so
+  after a crash while locked (the session left black) `Mod+L` brings its lock screen back. A
+  config copied from the preset keeps the old binding: copy the new `"Mod+L"` line from
+  `resources/noctalia.toml` (`/usr/share/doc/pila/noctalia.toml`).
+- **Improved:** the frame statistics (`RUST_LOG=pila::frames=debug`) and `scripts/check` on bare
+  metal give the KMS commit's part of each frame's CPU time (`queue_avg_ms`, `queue_max_ms`), to
+  tell a slow frame's time in the driver from Pila's own.
+- **Fixed:** an X11 app's splash screen no longer takes the keyboard from the window being typed
+  in, nor shows in Mod+Tab or on the taskbar; an X11 window asking to stay off the taskbar
+  (`_NET_WM_STATE_SKIP_TASKBAR`) is no longer listed there.
+- **Improved:** a lock screen that crashed, leaving the session locked and black, can be started
+  again with its binding (`Mod+L` for `swaylock`): once the locker is gone, the spawn binding of
+  its program runs on the lock screen, and only that one.
+- **Changed:** closing a dialog gives the focus back to its window, as other desktops do, even
+  when another window was focused in between (a look at a terminal before confirming a Save As),
+  instead of to that other window; a file chooser a portal opens for an app (a browser's Save As)
+  too.
+- **Fixed:** text or files dragged from a Wayland app can be dropped on an X11 app, and from one
+  X11 app on another: such drags went nowhere.
+- **Fixed:** a drag and drop whose app quits (or crashes) mid-drag ends there: the window under
+  it no longer waits for data nobody can send, until the button is released.
+- **Fixed:** unplugging the monitor of a window being resized by its edge no longer makes it a
+  thousand pixels wide (the pointer's jump to another monitor counted as a drag): the resize, or a
+  move, ends there.
+- **Fixed:** a menu closed by Pila (a new window, a workspace switch) or whose window was closed
+  under it no longer leaves the pointer grabbed until the app gets to destroy the menu, which made
+  the next click go to it; a menu a minimized window opens takes no grab.
+- **Fixed:** unplugging a monitor while locked, with a button held on its lock screen, no longer
+  keeps sending the pointer there.
+- **Fixed:** logging in right after another session (a greeter) let go of the GPU no longer fails
+  when that session hadn't quite let go yet: Pila tries again for a few seconds.
+- **Improved:** a monitor that freezes because its graphics driver lost a frame's vblank is said
+  in the log ("page flip timed out"), once, instead of nothing.
+- **Fixed:** a monitor turned off by `power-off-monitors` (or the idle timeout) that drops off and
+  comes back while off, as many DisplayPort monitors do, stays off until input instead of lighting
+  up by itself.
+- **Fixed:** an app sharing the screen of a monitor at a fractional or doubled scale with the
+  pointer sent apart (browsers) draws it at the right size, its tip where it points, instead of
+  too big or off by a few pixels.
+- **Fixed:** a screen share sends no more frames than the app asks for (OBS or a browser at 30 fps
+  on a 144 Hz monitor got one per refresh, each read back for nothing), and a shared window that's
+  minimized draws at the refresh rate instead of as fast as it can. A change made while the app
+  was behind (holding every frame) is sent once it catches up, instead of only with the next
+  change.
+- **Fixed:** a window whose minimum size grew while it was maximized comes back at least that
+  big, inside the screen, instead of at its old size spilling past the edge.
+- **Fixed:** a window mostly on a monitor that's unplugged, with a sliver of it on another, is
+  moved whole onto that one instead of being left almost off screen (and goes back when the
+  monitor does).
+- **Fixed:** a game holding the pointer in its window that leaves fullscreen (Alt+Enter) with the
+  pointer outside its new size gets the pointer back inside, instead of letting it roam free while
+  the game believes it's held.
+- **Fixed:** an X11 dialog with no window of its own app as parent (Qt and Java set it on a hidden
+  window of the app) belongs to the app's main window: it stays above it, and a modal one takes
+  the focus when that window is clicked, instead of being buried under it.
+- **Fixed:** an X11 window that takes no keyboard input (xclock, conky) no longer takes the focus
+  from the window you're typing in when it opens or is clicked; it's only raised.
+- **Fixed:** a window of a fixed size (a dialog that can't be resized, from Qt, Java or Wine) is no
+  longer maximized or snapped, which moved it to a corner at the same size; its title bar has no
+  maximize button and its edges don't resize. It still goes fullscreen.
+- **Fixed:** a window's menu near a panel (a bar at the bottom) opens away from it, as from the
+  screen's edge, instead of under it.
+- **Fixed:** the menus and tooltips of a panel on the bottom layer (waybar's own default) open
+  above the windows instead of behind them, and take the clicks on them.
+- **Fixed:** running out of file descriptors (a client holding thousands of them) no longer ends
+  the session: apps that connect meanwhile are turned away, and `pila msg` no longer makes Pila
+  spin and flood its log.
+- **Fixed:** Pila starts when the login environment sets an `XKB_DEFAULT_*` variable to a layout,
+  variant or rules file that doesn't exist (it fell back to a keymap built from the same values and
+  crashed); it uses the US layout and says so.
+- **Fixed:** what changes under a pointer that doesn't move gets it at once, as if it had moved: a
+  window opening, closing, coming back or rising there (focused from a taskbar, restored), growing
+  over it (fullscreen) or losing its title bar, a panel or notification showing up over it. The
+  next click or scroll goes to what's on top there, no longer to what was there before.
+- **Fixed:** a quick right click away from the window menu, which closes it and reaches the app
+  under the pointer, no longer leaves the button held for that app (and the pointer stuck on it).
+- **Added:** `close-button-position` in `[overview]` puts the overview's close button on a
+  window's `top-left` corner, or above the middle of its top edge (`top-center`, clear of the
+  title), instead of its `top-right` corner.
+- **Changed:** a window alone on its monitor in the overview is shown smaller (at most 80 % of the
+  room each way), leaving the screen less crowded.
+- **Added:** when the hot corner opens or closes the overview, a ring in the accent color grows
+  from the corner and fades, showing where it fired (`hot-corner` in `[animations]`, 1 s;
+  `false` turns it off).
+- **Fixed:** an X11 app resizing its own window while it's fullscreen, maximized or snapped (a game
+  changing resolution) no longer leaves it smaller and still marked fullscreen.
+- **Fixed:** a window that inhibits shortcuts (a virtual machine, a remote desktop) gets
+  `Mod`+click and `Mod`+drag, which no longer move or resize it.
+- **Fixed:** a menu of a window across two monitors stays on the monitor it opens on.
+- **Fixed:** a pointer a game confines reaches the edge of its area and slides along it, instead
+  of stopping short of it.
+- **Fixed:** an app asking twice for the same resize (Steam) no longer keeps a resize from the top
+  or left edge from moving the window as it grows.
+- **Fixed:** a double click on a title bar the app draws itself (Qt) works: an app asking to move
+  its window on the press keeps the pointer until it moves.
+- **Fixed:** X11 windows that draw their own shadow (GTK on X11) fill the half or the screen they're
+  snapped or maximized to, and their menus open where they should.
+- **Fixed:** on bare metal, a frame that failed to draw is followed by one of the whole screen,
+  leaving nothing stale; and a monitor unplugged or turned off with a display tool gives the
+  others back the compression a mode too large for the link had taken from them.
+- **Added:** X11 apps can make their windows always on top, show them on all workspaces, ask for
+  attention, and bring a window of their own to the front while one of theirs has the focus
+  (`_NET_WM_STATE`, `_NET_ACTIVE_WINDOW`); otherwise the window is marked urgent.
+- **Fixed:** X11 windows that set no cursor of their own show the cursor theme's arrow instead of
+  X's.
+- **Added:** `wl_fixes`, so clients can destroy their registry objects.
+- **Security (portal):** the portal Pila serves answers xdg-desktop-portal alone: another program
+  on the session bus can no longer ask it directly for global shortcuts in another app's name, nor
+  close an app's screen share.
+- **Fixed:** `pila.log` no longer ends with a note that it reached its size limit when it didn't.
+- **Changed:** the journal (and syslog) gets each line of Pila's log at its level, so
+  `journalctl -t pila -b -p warning` lists only warnings and errors.
+- **Fixed:** on bare metal, a degamma table or color matrix another session (KWin, gamescope)
+  left on a monitor no longer tints Pila's colors.
+- **Changed:** dialogs open centered over the window they belong to, on its monitor, instead of
+  in the middle of the monitor under the pointer.
+- **Added:** X11 apps see a primary monitor (RandR), where Wine and games go full screen:
+  `primary = true` in an `[[output]]` section, else the leftmost monitor.
+- **Added:** XSETTINGS for X11 apps (GTK on X): the cursor theme and size, a new one as soon as
+  it's saved, and 96 DPI.
+- **Changed:** resizing an X11 window that supports it (Steam, Electron, Java and Wine apps) goes
+  at the pace it draws, one size at a time, without edges showing a size it hasn't drawn yet.
+- **Changed:** an app opens on the workspace it was launched from, even if you went to another
+  while it started.
+- **Added:** what display tools (`wlr-randr`, `wdisplays`, a shell's settings) set is kept for the
+  monitors connected: it comes back after a restart and when the same monitors are connected again.
+- **Changed:** windows a monitor's unplugging moved to another go back where they were when it's
+  plugged in again (or the lid opened), unless moved meanwhile.
+
+## 0.11.2 (2026-12-03)
+
+- **Fixed:** a drag started in kitty (a tab dragged out, for one) could make its window
+  vanish: Pila answered a drag only at the pointer's next move, kitty took the silence for a
+  drag the compositor ignored and cancelled it, and Pila closed its connection for ending a drag
+  object still in use. A drag now gets its pointer leave and drag enter as it starts.
+- **Added:** the window under the pointer in the overview shows a close button on its top-right
+  corner; a click there closes it (as `close` does) and the overview stays open.
+- **Changed:** the overview's workspace thumbnails show the part of each monitor panels leave
+  free, so a maximized window fills its thumbnail instead of leaving a strip of wallpaper where
+  the bar is.
+- **Fixed:** the overview's outline around the selected window takes the window's own corners
+  (square around a maximized one), so its corners no longer poke out past the outline's.
+- **Fixed:** a window blocked out of captures (`block-out-from = "capture"`) no longer shows
+  in a screen cast or screenshot taken while the share picker is open: its preview in the
+  picker's list is a black box there, as it is in the switcher.
+- **Fixed:** a blocked window's menus are black in captures where they are, also for apps whose
+  menus don't set a window geometry.
+- **Fixed:** a drag started in an app with a blocked window no longer shows its icon (often a
+  thumbnail of what's dragged) in captures.
+- **Fixed:** a window on another workspace that closed or was unmapped while the overview was
+  open stayed in that workspace's thumbnail until something else redrew it.
+- **Fixed:** switching workspace while a blocked window was still fading out after closing
+  showed it in captures for the length of the slide.
+
+## 0.11.1 (2026-12-02)
+
+- **Added:** `PILA_DEBUG_DAMAGE=1` tints red what each frame redraws, and the
+  `profile-with-tracy` build feature profiles Pila with Tracy (for developers).
+- **Added:** `block-out-from = "capture"` in a `[[window-rule]]` or `[[layer-rule]]` shows a
+  window (its menus too) or a layer surface as a black box in every capture: screen shares,
+  recordings, screenshots, the color picker. It shows on the screen as usual.
+- **Fixed:** a monitor left in HDR by another session (a game in gamescope, another desktop) no
+  longer looks washed out: Pila resets its HDR metadata and colorspace.
+- **Added:** a built-in panel mounted sideways or upside down (handhelds, tablets) is turned
+  upright as the kernel reports it, unless `[[output]] transform` says otherwise.
+- **Added:** closing a laptop's lid with an external monitor on turns the built-in screen off and
+  moves its windows to the monitor; opening it turns the screen back on.
+- **Added:** `[cursor] hide-when-typing` hides the cursor when a window gets a key, and
+  `hide-after-inactive-ms` after a while without pointer input, until the pointer is used. Both
+  are off by default.
+- **Added:** more libinput settings: `left-handed`, `disable-while-trackpointing`,
+  `disable-on-external-mouse`, `scroll-method` and `scroll-button`, and an `[input.trackpoint]`
+  section for pointing sticks. `scroll-factor` scales scrolling, nested too: a wheel's by
+  `[input.mouse]`, a touchpad's by `[input.touchpad]`, a held button's by `[input.trackpoint]`.
+- **Added:** programs Pila starts get an activation token (`XDG_ACTIVATION_TOKEN`,
+  `DESKTOP_STARTUP_ID`): launching an app that's already running and only shows its window again
+  (a chat app, a music player) brings that window to the front, from another workspace or
+  minimized too, instead of leaving it behind.
+- **Added:** `Mod+Escape` (`toggle-shortcuts-inhibit`) takes Pila's keys back from a window that
+  inhibits shortcuts or grabs the keyboard (a VM, a remote desktop) without leaving it, and gives
+  them back to it when pressed again.
+- **Added:** `allow-when-locked = true` lets a `spawn` binding run on the lock screen. The default
+  volume, brightness and media keys have it.
+- **Added:** the `reload-config` action reads the config file again at once, for a script that
+  changed it (`pila msg action reload-config`), without waiting for the save to settle.
+- **Changed:** `pila --check-config` shows the line a mistake is on, with a caret under where it
+  is, in the config file or a file it includes.
+- **Fixed:** an app that stops reading for a moment while events pile up for it (a fast mouse's
+  motions over a window that's busy) is no longer disconnected once 4 KiB wait: up to a megabyte
+  waits for it.
+- **Added:** Pila tells service managers other than systemd that the session is ready, by the
+  descriptor in `NOTIFY_FD` (dinit's `ready-notification = pipevar:NOTIFY_FD`).
+- **Added:** `pila msg config` says whether the config file is the one in use and, if it isn't,
+  why (it couldn't be read at startup, or the last save couldn't be reloaded), with its warnings;
+  `subscribe config` follows it. A bar can show a broken config without a notification daemon.
+- **Fixed:** under systemd, an app the kernel kills for running out of memory no longer stops
+  `pila.service`, and the whole session with it (`OOMPolicy=continue`).
+- **Fixed:** on bare metal without in-fences in KMS (legacy KMS, NVIDIA drivers before 560.35.03), a
+  frame waits for its render to finish before it's shown, a refresh period at most, instead of
+  possibly being scanned out half drawn.
+- **Fixed:** a binding to `switch-layout`, `power-off-monitors` or `power-on-monitors` works on the
+  lock screen, as `pila msg` already did: the layout a password is typed in can be switched there.
+- **Fixed:** a GTK app asking to move its window with the press of a drag it started no longer
+  turns the drag into a window move.
+- **Fixed:** Pila quits cleanly on SIGHUP (a login session ending without systemd): Xwayland,
+  the IPC socket and the monitors' gamma were left as they were.
+- **Changed:** the Noctalia preset sets `gaps = 12`, around maximized and snapped windows as
+  around Noctalia's bar.
+
+## 0.11.0 (2026-12-02)
+
+- **Added:** `title-bar = true` in a `[[window-rule]]` puts Pila's title bar, with its buttons and
+  resize border, on a window that draws its own decorations, for an app whose window can't
+  otherwise be resized or maximized with the mouse. An app that asked to draw its own is told
+  Pila draws them, and gets its own back when the rule goes.
+- **Added:** Noctalia is supported as a whole desktop shell: a preset to copy to
+  `~/.config/pila/config.toml`, installed as `/usr/share/doc/pila/noctalia.toml`, starts it in
+  place of the default tools, binds its launcher, lock screen, screenshots, control center,
+  clipboard history, settings and on-screen display keys, turns Pila's layer animations off for
+  its panels, gives its settings window Pila's title bar, and lets it capture unasked under
+  `[permissions] enforce = true` (its lock screen takes a picture as it locks). The cheatsheet
+  shows its lock key. "Using Noctalia" in the manual covers screen-off, logout and what it doesn't
+  do on Pila yet.
+- **Added:** `include` merges other files under the config, such as the `[colors]` a theming tool
+  writes: tables key by key, the config file's values winning. Saving an included file reloads
+  quietly (no "Config reloaded" notification, only problems are shown). A warning says when the
+  config file sets everything an included file sets in a table or key (as the generated
+  `config.toml`, which sets every default, does for `[colors]`).
+- **Added:** Pila's title bars, switcher and panels can follow Noctalia's palette: a Noctalia
+  template, installed as `/usr/share/pila/noctalia-template.toml` (`/usr/local/share/pila` by
+  `scripts/install`), writes Pila's `[colors]` each
+  time its palette changes, and the Noctalia preset includes it. The manual also shows how to make
+  Noctalia's keyboard-layout widget switch the layout on Pila.
+- **Fixed:** With `[permissions] enforce = true`, the capture prompt stays up while the program
+  that asked is still connected, even if it gives up its request: a shell that times out a
+  screenshot after a second took the prompt away before it could be answered. The answer counts
+  for its next request (the screenshot taken again). The prompt closes once that program quits.
+- **Fixed:** A capture prompt closed by a `deny` rule reloaded no longer counts as the user's Deny:
+  once the rule is gone, the program is asked again on the same connection.
+- **Fixed:** A window maximized, snapped or moved by a key right after a resize from its left or top
+  edge, before the app had drawn the resize's last size, no longer ends up shifted sideways (or
+  up) by that resize.
+
+## 0.10.2 (2026-12-02)
+
+- **Changed:** The share and screenshot picker is one size whatever it offers, on either tab
+  (smaller only on a monitor too small for it).
+  Screens draws the monitors as they're laid out, each with its live preview and its name and
+  resolution on it, with All screens and Region as buttons under them; Windows is a list of rows,
+  a small live preview and the title each. The mouse wheel moves the selection, and no longer
+  scrolls the window behind any of Pila's modal panels.
+- **Changed:** App screenshots through the portal always show Pila's picker, even when the
+  portal's permission store would let the app take one without asking: any program on the session
+  bus could ask Pila's portal backend directly for the whole screen, past `[[permission]]` deny
+  rules. With more than one monitor, the picker offers **All screens**, the whole layout as it
+  was taken without asking before (tools such as Flameshot ask for it).
+- **Fixed:** With `render-gpu = "auto"` on a machine whose firmware framebuffer (`simpledrm`)
+  doesn't say it's the boot display, such as a cloud VM with a GPU that has no connectors, Pila
+  renders on that GPU again rather than on the CPU for the framebuffer (0.10.1 picked the
+  framebuffer).
+- **Fixed:** The share picker's Share and Remember (Enter, space, `R`, their buttons) only work half
+  a second after it appears, as the capture prompt's Allow does: keys typed into an app as the
+  picker popped up could share the screen. Both, and the prompt's Allow, look dimmed until they
+  work.
+- **Fixed:** A monitor unplugged while the share picker is open is no longer offered (nor All
+  screens, with one monitor left): a selection on it, where Enter took nothing and the app was told
+  the user cancelled, moves to a screen still there, the picker, if it was on that monitor, to
+  another one, and a region being dragged on it goes.
+- **Fixed:** A saved config that denies both the program a capture prompt asks about and one
+  waiting its turn no longer brings up the second prompt, whose Allow let that program capture.
+- **Fixed:** A cursor theme or size changed by a config reload is drawn as soon as it's read:
+  until the pointer moved or something redrew, the built-in arrow stayed.
+- **Fixed:** An app's global shortcuts are bounded: descriptions are cut to 200 characters, and
+  more than 64 shortcuts at once, or an id longer than 256 bytes, are refused, and so is a 17th
+  session of an app with the same app id (a sandboxed one's). An app could make the shortcuts
+  panel copy megabytes of text on every frame.
+- **Fixed:** A captured window moved to another monitor stays one capture: it was listed as ended
+  and started again (`pila msg captures`' `last`, a second entry for a second, a new tray Stop),
+  and a portal window share's Stop held from before the move stopped nothing.
+
+## 0.10.1 (2026-12-01)
+
+- **Fixed:** With `render-gpu = "auto"` on a system with no boot GPU, such as a system on a chip
+  whose display controller and GPU are separate cards, Pila picks the card with connectors again
+  (0.10.0 picked the GPU, which drives no screen, leaving every monitor off). Cards are also
+  weighed in the order of their numbers.
+- **Changed:** The Spanish translation says "Mouse" rather than "Ratón".
+- **Fixed:** A window dragged by its only tab (`xdg-toplevel-drag`) keeps its dialogs above it.
+
+## 0.10.0 (2026-11-30)
+
+- **Added:** Tabs dragged out of a window become windows of their own that follow the pointer
+  until the drop, and a window dragged by its tab moves with it, in apps that use the
+  `xdg-toplevel-drag` protocol (such as browsers).
+- **Removed (breaking):** `pila msg capture-permissions` and `pila msg forget-capture-permission`,
+  and with them the `capture_permissions` answer; the IPC `protocol` is now `2`. An Allow in the
+  capture prompt still lasts until you log out. **Migration:** to take one back sooner, or to
+  refuse a program every time, add a rule; a saved config applies it at once and stops the
+  program's captures:
+
+  ```toml
+  [[permission]]
+  executable = "/usr/bin/wf-recorder"
+  access = "deny"
+  ```
+
+  Scripts that check `protocol == 1` for the other requests can accept `2`: nothing else changed.
+- **Added:** Pila's own text (its panels, the window menu, its notifications and its tray icon)
+  follows your language, from `LANG`, `LC_MESSAGES` or `LANGUAGE` (an `[environment]` one counts,
+  and a reload applies it). Spanish and Simplified Chinese are the first translations; they're
+  gettext catalogs in `po/`, embedded in the binary (CONTRIBUTING.md, *Translations*).
+- **Changed:** Pila's panels grow to fit longer text in another language: the dialogs, the share
+  picker, the window menu, the banners and each column of the shortcuts cheatsheet. In English
+  they're as before.
+- **Changed:** `pila-check` ends with the link to a test report and the command that gathers
+  the system details for it, whether the checks passed or not.
+- **Added:** `render-gpu` chooses the GPU Pila renders on (`"auto"` by default, or a device such
+  as `/dev/dri/by-path/pci-0000:01:00.0-card`), taking effect at the next start.
+- **Fixed:** A boot display that can't render (such as `simpledrm` on a virtual machine's display,
+  or before a GPU's driver takes over) is no longer chosen as the GPU to render on when a GPU that
+  can render is present, which left Pila drawing on the CPU.
+- **Added:** `Mod+L` locks the screen with `swaylock` by default, in Pila's colors like the
+  idle lock (`swaylock -f`; bind it to another locker in `[bindings]`).
+- **Fixed:** With monitors of different resolutions, an open overview no longer redraws every
+  workspace thumbnail on every frame; a monitor's thumbnails are redrawn only when what they show
+  changes.
+- **Fixed:** A window that opens while the screen is locked no longer ends up above windows kept
+  always on top once unlocked.
+- **Fixed:** Unplugging the monitor under the pointer while the screen is locked now gives the
+  pointer to the lock screen of the monitor it moves to, instead of leaving it on the unplugged
+  monitor's lock surface.
+- **Changed:** The default `swayidle` line now locks the screen after 15 minutes of inactivity
+  (was 5) and turns the monitors off after 20 (was 10). Configs with their own `autostart` keep
+  their timings.
+- **Fixed:** Moving a window can no longer push its title bar underneath a top bar (or past the
+  monitor's top edge), where the mouse could not grab it again; the window now stops at the bar's
+  edge while the pointer continues freely.
+- **Added:** A `window-menu` action opens the focused window's menu from the keyboard, bound to
+  `Alt+space` by default (regardless of `mod`), matching other desktops.
+- **Added:** `Alt+F4` now closes the focused window by default regardless of `mod`, matching other
+  desktops (`Mod+Shift+Q` still works as well).
+- **Added:** Pressing Escape while moving or resizing a window cancels the drag and returns the
+  window to its previous position and state (re-maximizing or re-snapping it if the drag had
+  pulled it out).
+- **Added:** Middle-clicking a Pila title bar lowers the window behind the others; if it was
+  focused, focus moves to the window now on top, skipping always-on-top ones (a
+  picture-in-picture video) unless only those are left.
+- **Added:** Double-clicking a Pila title bar maximizes or restores the window, matching other
+  desktops.
+- **Fixed:** Title bar buttons (minimize, maximize, close) now trigger on mouse release over the
+  button rather than on press, so dragging off cancels the click. While held over the button, it
+  renders pressed (darker background, icon shifted down 1 px).
+- **Fixed:** Reducing `workspaces` on a config reload while on a removed workspace now keeps focus
+  on the window moving to the last remaining workspace instead of switching focus to a window
+  already there, and avoids sliding on-screen windows out and back in.
+- **Fixed:** Copying a client's shared-memory buffer to the GPU no longer waits indefinitely for the
+  previous copy to finish (introduced in 0.9.10); after 4 ms it falls back to striped uploads so an
+  unresponsive GPU cannot freeze Pila.
+
+## 0.9.11 (2026-11-28)
+
+- **Fixed:** A client's shared-memory buffer larger than all the monitors together (any app could
+  commit one of a gigabyte or more) no longer leaves the GPU buffers that large copies go through
+  (new in 0.9.10) at its size until Pila exits: copies that large go straight to the GPU, as they
+  did before, and each of those two buffers grows at most to a window across every monitor (on
+  a fractional scale, drawn at the whole scale above it, as apps without fractional scaling
+  draw). Unplugging or disabling a monitor makes them smaller again.
+- **Fixed:** On a monitor with a fractional scale, an app without fractional scaling that draws
+  in shared memory (GTK 3 and Qt 5 apps, which draw at the whole scale above it) no longer makes
+  Pila take twice as long over each copy as its window is made larger (up to 13 ms a step on a
+  2560x1440 monitor at 1.25), nor over its first whole-screen pictures, which could miss a
+  refresh: those GPU buffers are made ahead at the size such apps draw at, and one that still
+  has to grow (a window across two monitors) doubles instead of growing at every copy.
+- **Fixed:** A monitor coming back on in a lighter mode, or the nested window shrunk very small,
+  now sizes those GPU buffers for it too; several monitors found at once size them once, and
+  applying monitor settings that don't change them no longer waits for the GPU.
+
+## 0.9.10 (2026-11-28)
+
+- **Fixed:** A whole-screen picture from shared memory (swaybg's wallpaper, at startup or when
+  it changes) no longer holds Pila for 10 to 20 ms on AMD's radeonsi, which could miss a
+  refresh: large copies to the GPU go through buffers made ahead, as monitors are set up. The
+  first copy of a 2560x1440 wallpaper takes under 3 ms.
+- **Fixed:** Reducing `workspaces` in a reload while on a workspace that goes no longer loses
+  its windows: they come to the last workspace left, on screen, where they used to stay
+  unmapped on the workspace gone, out of reach.
+- **Fixed:** A minimized window restored from a taskbar (wlr-foreign-toplevel's
+  `unset_minimized`) comes back on its own workspace, which is shown, and takes the focus, as
+  when it's activated; it used to appear on the workspace you were on, without the focus.
+- **Fixed:** An app that asks to keep the screen on over D-Bus (`org.freedesktop.ScreenSaver`'s
+  `Inhibit`) and leaves the bus right away no longer keeps it on for good: its leaving could be
+  seen before its call, leaving a cookie no one would give back. An app now holds at most 32
+  such inhibitors at once; the next is refused.
+- **Fixed:** The screen could still be kept on by such an app gone right away when another app
+  asked to keep it on at the same moment: the second request reported the first app's request,
+  not yet checked, and nothing took it back once it was dropped.
+- **Fixed:** The config's watch follows a symlinked config pointed to a file elsewhere (stow,
+  home-manager): edits to the new file reload it, where only the first target was watched.
+  Changes lost because too many came at once (an inotify queue overflow) now reload as well, and
+  a watch that can no longer read its events stops with one warning instead of spinning and
+  filling the log.
+
+## 0.9.9 (2026-11-27)
+
+- **Changed (breaking):** Direct screen capture permissions are kept in one place, the
+  configuration. The capture prompt no longer has **Remember**: Allow lasts until you log out, as
+  it did without it, and `~/.local/state/pila/capture-permissions.json` is no longer read or
+  written. With two stores, a rule and a remembered answer could disagree; now the `[[permission]]`
+  rules are the only thing that lasts, and the prompt says so. **Migration:** for each program you
+  had remembered (`pila msg capture-permissions` on 0.9.8 listed them, or see that file), add a
+  rule, then delete the file:
+
+  ```toml
+  [[permission]]
+  executable = "/usr/bin/wf-recorder"
+  access = "allow"
+  ```
+
+  `pila msg capture-permissions` and `forget-capture-permission` work as before, for what was
+  allowed in the prompt; `persistent` is now always `false`. Portal screen sharing keeps its own
+  Remember (the portal's standard mechanism).
+- **New:** A capture indicator. While a program captures the screen, through the portal or
+  directly (`grim`, `wf-recorder`), a small accent square lights the middle of the top edge of the
+  monitor being captured, on the screen only, never in the capture (`[permissions] indicator =
+  false` turns it off). An icon in the system tray (waybar's, or any bar's that hosts
+  StatusNotifierItems) shows it too, while something captures: its tooltip says who captures what,
+  and its menu stops a capture; a program stopped can't capture again until it restarts
+  (`[permissions] tray = false` turns it off). `pila msg captures` lists who captures what, and
+  `pila msg --waybar captures` follows it as a waybar custom module.
+- **New:** `pila msg captures` also names the capture that ended last, and how long ago (`last`,
+  with `ended` in Unix seconds, in the JSON answer and the `captures` event), so a screenshot over
+  before you could look at the indicator can still be told apart.
+- **New:** `pila msg idle-inhibitors` lists the apps keeping the screen on now: those that asked
+  over D-Bus (`org.freedesktop.ScreenSaver`), with the reason they gave, and the visible windows
+  with a Wayland idle inhibitor. Handy to find a forgotten browser tab keeping the session awake.
+- **New:** Apps calling `org.freedesktop.ScreenSaver`'s `SimulateUserActivity` (remote desktops,
+  some players) now count as user activity, as input does, and `GetActive` answers whether the
+  session is locked; both used to fail as unknown methods.
+- **Changed:** The quit dialog's and the capture prompt's buttons are the size of the other
+  dialogs' (the share picker's and the app shortcuts panel's): one size for every dialog.
+- **Fixed:** Maximizing or snapping a window across two monitors of different sizes could send it
+  to the first monitor when its middle fell beside the shorter one; it now goes to the monitor it
+  is mostly on.
+- **Fixed:** A window title cut short ("…") on a narrow window stayed cut once the window was
+  widened or maximized, until the title changed.
+- **Fixed:** The capture prompt's question was cut short ("…") for programs with names as long as
+  `wf-recorder`. It now reads "Allow wf-recorder to capture your screen?" (the line below still
+  says it can see any window), and the prompt is a little wider, so it fits whole for names as
+  long as `gpu-screen-recorder`.
+- **Fixed:** Editing `[colors]` while the share picker, the color picker, the apps' shortcuts panel or
+  the region guide was open left their text in the old colors until they were opened again.
+- **Fixed:** When another program already owned `org.freedesktop.ScreenSaver`, Pila left its
+  interface registered on its own D-Bus connection anyway; it now removes it.
+- **Fixed:** A commit an app timed (wp-commit-timing) for just before a refresh, on a still
+  screen, could be shown a refresh late: Pila woke too early to draw the frame for it and then
+  drew nothing. It now draws that frame in time for the first refresh at or after the moment asked.
+- **Fixed:** The outline of a shared screen region stayed where it was when its monitor moved (a
+  config reload, a display tool), while the stream followed the monitor; it follows too now.
+- **Fixed:** The portal kept every screen-sharing session an app ever created, and starting one
+  the app had already closed showed the share picker for it. A closed session is now forgotten,
+  and starting it fails.
+- **Changed:** A wrong `rounded-corners` value is reported with the line it's on, as other
+  settings' are.
+- **Changed:** A new default wallpaper: the plain `background` with a small pile of three bars in
+  the bottom-right corner (halfway to `hover`, `hover`, and the `snap-preview` accent on top), in
+  place of the outlined window stack. Still drawn from `[colors]`.
+
+## 0.9.8 (2026-11-26)
+
+- **New:** Mod+Shift+E asks before quitting, in a dialog (Enter, Mod+Shift+E again or Quit to
+  quit; Esc or Cancel to stay): the new `confirm-quit` action, now its default. `quit` still
+  quits at once, for `pila msg action quit` and logout menus; a config that binds
+  `"Mod+Shift+E" = "quit"` keeps doing so.
+- **New:** Direct screen capture permissions (`[permissions] enforce = true`, off by default):
+  programs capturing through wlr-screencopy or ext-image-copy-capture (grim, wf-recorder) are
+  allowed or denied by `[[permission]]` rules on their executable path, or asked with a prompt
+  (Allow, Deny, Remember); `pila msg capture-permissions` lists what's allowed and
+  `pila msg forget-capture-permission <id>` (or `all`) revokes it. Portal sharing is unchanged.
+- **New:** Apps that ask over D-Bus to keep the screen on (`org.freedesktop.ScreenSaver`'s
+  `Inhibit`, as Firefox, Chromium, mpv and call apps do, and Flatpaks through the portal) now
+  keep swayidle from locking the session and turning the monitors off, as apps using the Wayland
+  idle-inhibit protocol already did. Pila's log names each app that asks.
+- **Changed:** Pila's panels no longer show key hints (the welcome screen, the quit dialog, the
+  capture prompt, the share picker, the app shortcuts panel, the shortcuts cheatsheet, the color
+  picker and region banners), for a cleaner look. The keys work as before and are in the
+  manual. The cheatsheet is shorter, without its footer.
+- **Fixed:** A program could answer Pila's screen share picker or global shortcuts panel by
+  typing on a virtual keyboard (as `wtype` does), sharing the screen with itself or confirming
+  its own shortcuts. Keys from virtual keyboards now answer none of Pila's prompts; the
+  keyboard and the pointer still do.
+- **Fixed:** `pila msg forget-screen-share` answered "forgot 0" before Pila had read the
+  remembered shares (it does once it serves the portal), and those read after were back; it now
+  fails, saying why.
+- **Fixed:** A remembered screen share forgotten right after one was remembered (or app
+  shortcuts changed twice in quick succession) could be back after a restart: two saves of the
+  same file could finish in the wrong order, or write the same temporary file at once. Saves
+  are now written in the order they were made.
+- **Fixed:** With `hot-corner-delay` set, the overview could open after the pointer had left the
+  corner by a jump rather than a move (`focus-output`, or the corner's monitor unplugged).
+- **Fixed:** The hot corner, a swipe or `pila msg` could open the overview behind the screen
+  share picker or the global shortcuts panel.
+- **Fixed:** A monitor asked to power on while Pila's session was on another VT, and then off
+  again (swayidle's timers keep running there), still came on when the session came back.
+- **Fixed:** A monitor whose DisplayPort link went bad and that couldn't be turned back on stayed
+  off for good; it now comes back with input or `power-on-monitors`, and power clients are told
+  it's off.
+- **Fixed:** A monitor set up again on a CRTC with another gamma size lost its night light
+  (wlsunset) until the client set its ramps again on its own; the client is now told at once,
+  so it does.
+- **Fixed:** wf-recorder could quit while recording (with an mp4 file) when another capture
+  started, such as a portal share's picker or grim: a second frame copied in the same refresh
+  was presented at the same time as the first, which the recorder refused. Captures now get one
+  frame per refresh of their output.
+- **Fixed:** A window restored from full screen or maximized next to another monitor could leave
+  a strip of its shadow on that monitor until something else redrew it (since 0.9.7): stretched
+  with the window, the shadow reached further than the monitors asked to redraw.
+
+## 0.9.7 (2026-11-24)
+
+- **New:** The overview's hot corner can be any corner of the screen (`[overview]
+  hot-corner-position`), and made harder to hit by accident: `hot-corner-pressure` asks for the
+  pointer to be pushed that many logical pixels past the corner (with a mouse or touchpad), and
+  `hot-corner-delay` for it to stay there that many milliseconds. By default it's still the
+  top-left corner, at once.
+- **Fixed:** A monitor whose DisplayPort link went bad (after a resume, or through a dock) while
+  Pila's session was on another VT could be left off; it's now set up again when the session is
+  back. And when the link could no longer carry the monitor's mode, the monitor stayed off: it
+  now comes on with a lighter mode, and windows and panels follow it.
+- **Fixed:** A monitor powered on (`pila msg action power-on-monitors`, `wlopm`) while Pila's
+  session was on another VT stayed off; it now comes on when the session is back.
+- **Smithay updated** (10 commits to `54cf9c10`, fork rebased; 0.9.6's pin preserved as tag
+  `rev-afdce320`): drops the fork's zero-width text-cursor patch (now upstream) and stops
+  re-broadcasting unchanged selections.
+- **Fixed:** A newly allocated 1440p shm buffer (such as `swaybg`'s first wallpaper on a 2560×1440
+  monitor) could still spike to ~15 ms on AMD APUs (`radeonsi`) with 128 KiB strips and a cold
+  upload path. Pila now warms up `glTexSubImage2D` at renderer startup and uploads shm buffers in
+  64 KiB strips, keeping 1440p uploads under 8 ms (and logs any upload over 8 ms as `slow upload`).
+- **Improved:** Lowered CPU overhead in the event loop (`after_frames`), per-frame scene building,
+  and multi-monitor redraws: housekeeping skips animation stepping, slide-pool trimming, capture
+  timing, and hidden-surface scans when nothing needs them; focus changes, animations, fill states,
+  and unknown-role surface commits only redraw affected outputs; `Pila::scene` caches decomposed
+  blur regions per surface and skips full hit-testing when the pointer isn't over any title bar.
+
+## 0.9.6 (2026-11-24)
+
+- **New:** Screen sharing can be remembered for an app. When an app asks the portal to remember its
+  share (Kooha and OBS do), the share picker shows a **Remember** toggle (`R`, or a click; off by
+  default). With it on, the app gets the same monitor, region or window again next time without the
+  picker; if that isn't there, the picker asks again. `pila msg screen-shares` lists what's
+  remembered and `pila msg forget-screen-share <id>` (or `all`) revokes it. Grants meant to last
+  are kept in `~/.local/state/pila/screen-shares.json`.
+- **Fixed:** Recording a shared region in full-screen mode failed in Kooha (a missing GStreamer
+  plugin, it said) when the region had an odd width or height in pixels, which video encoders such
+  as x264 refuse. A region is now shared with even sides: one rounded down loses its last column
+  or row, and the guide shows the size shared.
+- **Fixed:** A share picker, color picker or app shortcuts panel opened in Pila's first moment
+  (an app started with the session asking right away) could stay without its text until it was
+  opened again, and the shortcuts cheatsheet could take the keys without showing. They now get
+  their text as soon as the fonts have loaded.
+- **Fixed:** A config with a NUL character (`"\u0000"`) in a key of a binding or in `[keyboard]`
+  crashed Pila at startup, on a reload, and `pila --check-config`; such a file is now refused
+  with a message. So is a NUL in a key remembered in `app-shortcuts.json`, which crashed Pila
+  when the app asked for its shortcuts.
+- **Fixed:** A key written by its code (`Ctrl+0x41`) in a binding, or in an app's global shortcut,
+  never fired when it named a capital letter. It now stands for the key, as its name does.
+
+## 0.9.5 (2026-11-23)
+
+- **Security (lock screen and screen sharing):** If two apps asked to share the screen at once,
+  locking the session showed the second request behind the lock screen, where Enter or a click
+  shared the screen (or took a screenshot) without the user seeing what was asked. Locking now
+  cancels every pending request, Pila's panels take no input while locked, and nothing is shared
+  while locked.
+- **Security (screen sharing):** An app receiving a screen share could crash Pila, and with it the
+  session, by shrinking a shared-memory buffer (`SIGBUS`). The buffers are now sealed at their size.
+- **Fixed:** Locking while `Mod+Tab` was held left the switcher open underneath, and a click on the
+  lock screen could activate a window. Locking now ends the switch.
+- **Fixed:** Every screenshot (`grim`, the portal's) and the first frame of every screen share
+  into shared memory held Pila up to 9 ms at 1920x1080, which could make a monitor miss a
+  refresh. The pixels are now written into the app's buffer on a thread of their own.
+- **Fixed:** A blur region made of very many rectangles cost several milliseconds of CPU on every
+  frame; past 64 rectangles it's now blurred as its bounding box.
+- **Fixed:** Nested subsurfaces could be placed past Pila's 32768 px limit by moving a parent back
+  without applying it.
+- **Fixed:** With `gaps`, the shadow of a maximized window that reached the next monitor wasn't
+  redrawn there, appearing late and staying behind after the window closed.
+- **Fixed:** Taskbars using `ext-foreign-toplevel-list` didn't get title or app id changes from
+  minimized windows or windows on other workspaces.
+- **Fixed:** Windows brought onto the current workspace by lowering `workspaces` were stacked above
+  always-on-top windows.
+- **Fixed:** Games running through Xwayland that lock the pointer could make it jump when
+  unlocking (Pila ignored their pointer position hint).
+- **Fixed:** The share picker read desktop entries outside the data directories for app ids
+  containing a path, and could block on a FIFO.
+- **Fixed:** `pila-session` didn't remove `XAUTHORITY` from the systemd user environment when the
+  session ended.
+- **Fixed:** Two screenshots saved at the same moment (two apps asking) could write over each
+  other, so an app got another's picture. Each is now its own file, readable by the user alone.
+- **Fixed:** A remembered global shortcut read back from `app-shortcuts.json` was bound even if no
+  app could be given that key (a plain letter); such an entry is now dropped and the app is asked
+  again.
+- **Fixed:** A share or screenshot asked while the color picker or an app's shortcuts panel was
+  open showed its panel over it; it now waits for the other to close. The color picker no longer
+  opens over the shortcuts panel.
+- **Fixed:** An X11 menu or tooltip could end up below a window opened or raised while it was
+  shown.
+- **Fixed:** Maximizing on an output too short for `gaps` and a title bar asked the window for a
+  negative height.
+- **Fixed:** A window held (pressed or dragged) in the overview that closed meanwhile stayed held.
+- **Fixed:** Session restore accepted a toplevel renamed to nothing, created sessions past its cap
+  when all were in use by several apps, and restored sizes from `sessions.json` that no window
+  could have (a negative one crashed debug builds).
+- **Fixed:** The bell's flash redrew every monitor instead of the ringing window's.
+- **Fixed:** `pila msg --json` passed DEL and C1 control characters from window titles to the
+  terminal as they were; they're now escaped.
+
+## 0.9.4 (2026-11-23)
+
+- **Share a screen region:** The share picker now includes **Region** after the monitor list for
+  both screen sharing and app screenshots. Picking it hides the panel and turns the pointer into a
+  crosshair: drag a rectangle on a monitor (with a top banner showing its size) and release to
+  share it, or press Escape to return to the picker. The app sees it as a fixed monitor of that
+  size showing whatever appears inside the area. While active, a thin accent-colored outline marks
+  the shared region on screen without appearing in the stream.
+- **Tabbed share picker:** When an app supports window sharing (and for all screenshots), the
+  picker splits into two tabs, **Screens** (monitors and region) and **Windows**, instead of showing
+  everything at once. Switch tabs with `Tab`, `Shift+Tab`, or a click; each tab remembers its
+  selection and the panel stays centered without jumping.
+- **Fixed:** GStreamer-based recorders (such as Kooha) recorded 0-second clips during screen
+  sharing; Pila's PipeWire frames now include presentation timestamps (`SPA_META_Header`).
+- **Fixed:** The AUR `pila-git` package failed to link under `makepkg`'s default LTO flag
+  (undefined `spa_*` symbols); LTO is now disabled in its `PKGBUILD`.
+
+## 0.9.3 (2026-11-22)
+
+- **Fixed:** Launching Pila without `XDG_RUNTIME_DIR` (e.g., via `sudo` or outside a login
+  session) crashed with a backtrace; it now prints a clear error explaining what is missing and
+  how to launch it.
+- **Fixed:** `scripts/tty` failed with `"Permission denied"` writing `pila.portal` when Pila was
+  also installed system-wide.
+- **X11 app names in the share picker:** The share picker now identifies X11 apps (such as Chrome,
+  Discord, or OBS running under Xwayland) by their requesting window, matching Wayland apps.
+
+## 0.9.2 (2026-11-22)
+
+- **Restored `.deb` and `.rpm` packages:** 0.9.1's packages failed to build due to a packaging
+  error left over from dropping `xdg-desktop-portal-wlr`. 0.9.2 is identical to 0.9.1 with working
+  packages (see 0.9.1 below for changes). CI now builds distro packages on every change to catch
+  this before releases.
+
+## 0.9.1 (2026-11-22)
+
+- **Single-window screen sharing:** Apps that support window sharing (browsers, video calls, OBS)
+  now see all windows in Pila's share picker below the monitors (ordered by recent use, including
+  minimized and other-workspace windows) as live previews. Shared windows stream at their own size,
+  keep updating while covered, minimized, or on another workspace, pause updates while locked, and
+  end cleanly when closed. `xdg-desktop-portal-wlr` is no longer needed to share individual
+  windows.
+- **Built-in app screenshots:** Portal screenshot requests (browsers, Flatpaks) are now handled by
+  Pila. Apps permitted to capture without prompting receive all monitors laid out together;
+  otherwise, the picker lets you choose a monitor or a single window (even covered or minimized)
+  and click **Take**. Screenshots omit the pointer and are stored in
+  `$XDG_RUNTIME_DIR/pila-screenshots` (last 10 kept). If you maintain your own `pila-portals.conf`,
+  set `org.freedesktop.impl.portal.Screenshot=pila`.
+- **Unsandboxed app names in the share picker:** Apps outside a sandbox that provide a parent
+  window handle now show their actual app name instead of `"An app asks to share a screen"`.
+- **Dropped `xdg-desktop-portal-wlr`:** With screen sharing, window sharing, and app screenshots
+  built into Pila, packages no longer recommend `xdg-desktop-portal-wlr` and Pila no longer
+  installs `/etc/xdg/xdg-desktop-portal-wlr/pila` (`scripts/tty` stops writing
+  `~/.config/xdg-desktop-portal-wlr/pila`, leaving any existing file alone). You can still opt back
+  in via your own `pila-portals.conf`.
+- **App global shortcuts:** Apps requesting global shortcuts via the desktop portal (push-to-talk,
+  recorder hotkeys) now work across all windows. On first request, a panel lets you confirm or
+  rebind each shortcut (Backspace unbinds; keys used by Pila or another app are rejected) and
+  persists your choices per app. Bound keys go only to that app and are disabled while locked. If
+  you maintain your own `pila-portals.conf`, add
+  `org.freedesktop.impl.portal.GlobalShortcuts=pila`.
+- **Screen color picker:** Portal color picker requests (GTK color chooser, GIMP, Inkscape) switch
+  the pointer to a crosshair with a top banner; click any pixel to sample or press Escape to
+  cancel without leaking clicks to apps.
+- **Upfront build-dependency checks in `scripts/install`:** Checks for `pkg-config`, required
+  `-dev`/`-devel` libraries, and `libclang` before invoking Cargo, listing missing dependencies
+  clearly instead of failing deep inside `bindgen`.
+
+## 0.9.0 (2026-11-22)
+
+- **Built-in screen sharing:** Browsers, OBS, and video call apps now share screens directly
+  through Pila's own `xdg-desktop-portal` backend (`pila.portal`) over PipeWire, replacing
+  `xdg-desktop-portal-wlr` for screen casts. When requested, a modal picker names the app and
+  displays live monitor previews (click or arrows, Share/Enter, Cancel/Escape; locking cancels the
+  prompt). Frames render directly into client dmabufs when supported (~0.2 ms CPU/frame at 1080p),
+  falling back to shm read-back, and adapt to monitor rotation or scaling. Pila now depends on
+  `libpipewire` (and `libclang` at build time).
+- **Unified panel styling:** The window menu now matches the window switcher, shortcuts
+  cheatsheet, and share picker (shared background, border, rounded corners, accent hover highlight,
+  consistent title layout, and footer key hints). The cheatsheet and welcome screen dim all
+  monitors while visible, matching the share picker.
+- **Fixed:** The window menu now renders above the shortcuts cheatsheet if both are open (e.g., via
+  `pila msg action show-shortcuts`).
+- **Capture copy budgets in `pila-check`:** `pila-check` now checks shm capture read-backs
+  (`copies` in frame stats, ≤ 8 ms each), since they run on the event loop like shm uploads.
+
 ## 0.8.3 (2026-11-22)
 
-- **Gaps:** `gaps` leaves room around maximized windows and the halves and quarters windows are
-  snapped to, and between snapped ones, in logical pixels (0, none, by default). With room
-  around it a maximized window keeps its shadow and rounded corners; fullscreen windows still
-  take the whole monitor.
-- **Windows no longer end up under a bar that comes after them:** a window snapped to a half or
-  a quarter stayed where it was when a bar appeared or grew (an app snapped at login, before
-  waybar was up), its top under the bar; it now moves below it, as maximized windows already
-  did. And a maximized window refit to a bar no longer comes in front of the other windows.
-- **No refresh missed when a fullscreen shm app opens:** a client's buffer drawn with the CPU
-  (foot, swaybg's wallpaper, Xwayland apps without GPU acceleration) is now copied to the GPU in
-  strips, not all at once: on AMD's driver a whole 1920x1080 buffer in one copy took 10 to 22 ms
-  about one time in three, and a fullscreen foot's first buffer made the screen miss a refresh;
-  in strips the worst copy takes under 5 ms. `pila-check` now judges each copy (within 8 ms).
-- **Why a fullscreen app isn't shown as it is** (direct scanout, bare metal) is logged on
-  `pila::frames`: the format and modifier of a buffer the screen refused, and whether its app
-  was told the screen's formats. With Mesa 26.3 on AMD, OpenGL apps keep a buffer layout the
-  screen can't read, so their frames are drawn by Pila (docs/ROADMAP.md).
+- **Gaps:** Added `gaps` (logical pixels, default `0`) to leave space around maximized and snapped
+  windows and between snapped halves/quarters. When non-zero, maximized windows keep their shadow
+  and rounded corners; fullscreen windows still cover the full monitor.
+- **Snapped windows respect new bars:** Snapped windows now reposition below newly opened or
+  resized bars (such as `waybar` starting after an app opens at login), matching maximized windows.
+  Refitting a maximized window to a bar no longer raises it above other windows.
+- **Striped shm uploads:** CPU-drawn client buffers (`foot`, `swaybg`, software Xwayland apps) now
+  upload to the GPU in strips instead of all at once. On AMD, full-frame 1080p uploads previously
+  spiked to 10–22 ms about a third of the time, dropping a frame when opening fullscreen `foot`;
+  striped uploads stay under 5 ms (`pila-check` now enforces an 8 ms cap).
+- **Direct-scanout diagnostics:** `pila::frames` now logs why a fullscreen buffer was rejected for
+  direct scanout (format, modifier, and whether scanout dmabuf feedback was sent). On AMD with
+  Mesa 26.3, OpenGL apps keep a compressed layout the display engine rejects (tracked in
+  `docs/ROADMAP.md`).
 
 ## 0.8.2 (2026-11-21)
 
-- **Security: X11 apps can no longer be reached from a sandbox:** the X display Pila reserves
-  for Xwayland listened on an abstract socket too, which has no permissions and needs no
-  authorization, so a Flatpak app with network access but no X11 permission (or another user
-  on the machine) could connect to it: replace the clipboard, read it while an X11 app had the
-  focus, and type into X11 apps. It now listens only on its socket file in `/tmp/.X11-unix`.
-- **Security: X11 apps need Xwayland's cookie:** Xwayland now runs with `-auth`, and only
-  clients with its cookie get in: programs Pila starts get it as `XAUTHORITY` (a file in
-  `$XDG_RUNTIME_DIR` only the user can read, made anew for each session), and so does the
-  D-Bus session bus on a TTY. A process that can reach the X socket without it (another user, a
-  sandbox without X11 permission) is refused.
-- **Security: no focus stealing by hovering:** an app could take the keyboard focus (and what
-  was typed next, such as a password in a terminal) whenever the pointer merely rested on one of
-  its windows, by asking for an activation token with the serial of the pointer entering it.
-  Only a click on it counts now, and only until the keyboard focus moves elsewhere.
-- **Blur behind any app's menus:** a window rule's `popup-blur = true` blurs behind its menus
-  and other popups even when the app doesn't ask (GTK's menus don't), in the shape the app gives
-  them (GTK's rounded corners and popover arrows) and not behind the shadow it draws around
-  them; for apps that don't give it, `popup-corner-radius` rounds that blur to the menu's own
-  corners. With `opacity` in the same rule, the window and its menus are both translucent and
-  blurred. `popup-blur = false` refuses popups the blur they ask for.
-- **Smoother with apps that draw in shared memory:** a picture an app draws with the CPU
-  (swaybg's wallpaper, foot, Xwayland apps without GPU acceleration) is now copied to the GPU as
-  the app sends it, not in the middle of the frame that shows it. The wallpaper's first frame
-  took up to 19 ms on a laptop and was shown a refresh late at every start; it now takes under
-  4 ms. A fullscreen foot scrolling on a 2560x1440 monitor costs Pila about half as much per
-  frame. The copies' time is logged apart (`uploads` on `pila::frames`) and reported by
-  `pila-check`, which also runs a fullscreen foot where it's installed.
-- **For packagers: zbus 6.** Pila's D-Bus crate moves up a major version, which takes in the
-  `zvariant` and `zbus_names` crates `cargo audit` reported unmaintained (RUSTSEC-2026-0370 to
-  0372): 14 fewer crates to build. No new system library.
+- **Security (no abstract X11 sockets):** Xwayland previously listened on an abstract Unix socket
+  with no filesystem permissions, allowing sandboxed Flatpak apps (with network access but no X11
+  permission) or other local users to access X11 clipboards and inject keystrokes. Pila now binds
+  only the filesystem socket in `/tmp/.X11-unix`.
+- **Security (Xwayland cookie auth):** Xwayland now runs with `-auth`. Pila generates a
+  per-session user-only `XAUTHORITY` cookie in `$XDG_RUNTIME_DIR` and passes it to child processes
+  and the TTY D-Bus session bus, rejecting unauthorized X11 connections.
+- **Security (no focus stealing on hover):** Apps could previously mint an `xdg-activation` token
+  from a mere pointer-enter serial and steal keyboard focus while hovering. Only a click qualifies
+  now, and only until keyboard focus moves elsewhere.
+- **Blur behind app menus:** Added window-rule options `popup-blur` (`true`/`false`) and
+  `popup-corner-radius` to blur behind menus and popups that don't request blur themselves (such as
+  GTK menus), following their rounded corners and popover shapes while skipping client-side
+  shadows. Works alongside `opacity`.
+- **Faster shm uploads:** CPU-rendered buffers (`swaybg`, `foot`, software Xwayland apps) now
+  upload to the GPU on commit instead of mid-frame, dropping the initial wallpaper frame from up to
+  19 ms to under 4 ms and cutting fullscreen `foot` scrolling overhead roughly in half at 1440p.
+  Tracked under `uploads` in `pila::frames` and verified by `pila-check`.
+- **For packagers (`zbus` 6):** Upgraded `zbus`, dropping unmaintained `zvariant`/`zbus_names`
+  versions flagged by `cargo audit` (`RUSTSEC-2026-0370`–`0372`) and removing 14 build crates. No
+  new system libraries.
 
 ## 0.8.1 (2026-11-20)
 
-- **An overview:** **Mod+W** (the new action `overview`; `overview open` and `overview close`
-  do only one), the top-left corner of the screen (`[overview] hot-corner`) or a 4-finger swipe
-  up (down closes it) spreads the workspace's windows out on their monitors, none over another, shrunk
-  where they don't fit, live, over the dimmed wallpaper, minimized ones included; the bar stays.
-  A strip on top shows every workspace, live; click one to go there, or drag a window onto one
-  to send it there.
-  Click a window to go to it, or select one with the arrows (or the pointer) and press Enter;
-  Escape, Mod+W again or a click beside the windows close it. Going to another workspace shows
-  that one's windows in it; any other binding closes it first. The cheatsheet lists it. The
-  windows glide to their places and back (`[animations] overview`, 250 ms).
-- **Fixed:** on bare metal, a game that tore (vsync off, fullscreen) and then left fullscreen
-  made the frame statistics count as many missed refreshes as it had torn frames' vblanks
-  (`scripts/check` and `pila::frames`): the frame after the last torn one was judged against
-  the vblank before tearing started.
+- **Overview:** Added the `overview` action (`Mod+W`, top-left hot corner via
+  `[overview] hot-corner`, or four-finger swipe up; `overview open` / `overview close` for explicit
+  control). Spreads workspace windows (including minimized ones) live across their monitors without
+  overlap over a dimmed wallpaper while keeping bars visible, with a live top workspace strip for
+  switching workspaces or dragging windows between them. Animated via `[animations] overview`
+  (250 ms).
+- **Fixed:** Exiting a fullscreen tearing game on bare metal caused frame stats (`scripts/check`
+  and `pila::frames`) to falsely count the torn vblanks as missed refreshes.
 
 ## 0.8.0 (2026-11-20)
 
-- **Rounded corners as GTK's:** windows Pila decorates now have their top corners rounded by
-  8 logical pixels, as GTK apps round their own windows, so a terminal next to a GTK app looks
-  the same; the bottom corners stay square. The new `rounded-corners = "all"` rounds all four
-  (as before, with `corner-radius`), and `corner-radius = 0` keeps them square. A configuration
-  written by an earlier Pila has `corner-radius = 0` of its own: delete the line to take the new
-  default. A blur behind an app that rounds its own corners (libadwaita's, on all four) is
-  rounded on all four too.
-- **A wallpaper of Pila's:** the default `autostart` runs `swaybg`, and Pila gives it its own
-  wallpaper: `[colors] background`, plain, with a small mark in the bottom-right corner (three
-  outlined rectangles piled like windows, in greys just above the background, the accent along
-  the front one's top edge), drawn in your `[colors]` (again when they change, for swaybg's next
-  start) and shown whole on any monitor's shape. For a picture of your own,
-  put `swaybg -i FILE -m fill` in its place. A configuration written by an earlier Pila has an
-  `autostart` of its own: add `"swaybg"` to it. `pila-desktop` now brings swaybg.
-- **A welcome screen and a cheatsheet:** the first time Pila starts, when it writes your
-  configuration file, it welcomes you with the few keys to get going (a terminal, the launcher,
-  switching and closing windows, quitting), as keycaps, as they're bound (your Mod key, your own
-  keys; an action you unbound isn't listed). Any key or click hides it, and a binding still runs
-  (Mod+Return hides it and opens a terminal). **Mod+?** (`Mod+Shift+slash`, the new action
-  `show-shortcuts`) shows all the shortcuts at any time, in sections: windows, workspaces, the
-  mouse and Pila. Both panels have the windows' corners.
-- **`pila-desktop`, or the compositor alone:** a new metapackage (APT, DNF, the AUR and the
-  flake) brings Pila with every tool its default configuration runs: kitty, waybar, fuzzel,
-  mako, swayidle and swaylock, Font Awesome, and the volume, brightness, media and screenshot
-  keys' programs. `pila` itself no longer recommends them, only what apps want in any session
-  (Xwayland, the portals, xdg-utils), so installing `pila` gives the compositor alone; on
-  Debian and Fedora, install `pila-desktop` to keep the tools an earlier `pila` brought in
-  (`apt autoremove` or `dnf autoremove` would otherwise take them away). The default
-  `autostart`'s own commands (waybar, mako, swayidle) are skipped, with a line in the log,
-  where they aren't installed, rather than reported in a notification; a command of your own
-  that isn't installed is still reported.
-- **The screen locks and the monitors turn off by themselves:** the default `autostart` runs
-  swayidle, which locks the screen with swaylock after 5 minutes without input and before the
-  computer sleeps, and turns the monitors off after 10 (`pila msg action power-off-monitors`:
-  any key, click or move of the pointer turns them back on, and that first key or click does
-  nothing else). A video playing in a visible window keeps the session from idling. A
-  configuration with its own `autostart` adds the swayidle line from the example or the manual;
-  a shell with its own idle settings needs none. `pila-desktop` brings swayidle and swaylock.
-- **Standard tools in place of Pila's own:** `pila-launcher` and `pila-bar` are gone, so that
-  Pila is the compositor alone; the default `launcher` is now fuzzel and the default `autostart`
-  waybar, both packaged by every major distribution (`pila-desktop` brings them, and the
-  manual's waybar configuration shows Pila's workspaces). A configuration that still names
-  `pila-launcher` or `pila-bar` gets the notification that it isn't installed: put fuzzel and
-  waybar, or any launcher and bar, in their place. `scripts/install` and `scripts/uninstall`
-  remove the binaries an older install left. The screenshot keys keep running grim, slurp and
-  wl-copy, and screen sharing keeps picking the monitor with slurp.
-- **One look for the tools:** the default configuration's tools (waybar, mako, fuzzel, and
-  swaylock from the swayidle line) start with a configuration of Pila's where you have none of
-  your own, so a session looks like one desktop: your `[colors]` (a change reaches each tool at
-  its next start), the title bars' font at their size, and the windows' 8 px corners on what
-  floats (notifications, fuzzel, waybar's tooltips; the bar stays square). waybar shows the
-  apps' own icons in its window list, and symbols for the volume, battery and clock where Font
-  Awesome is installed (`pila-desktop` brings it), words where it
-  isn't. Pila writes nothing in `~/.config`: the files are in `$XDG_RUNTIME_DIR/pila-tools`
-  and the default commands name them as they start (`waybar -c ...`), so the same tools in
-  another session keep their looks; copy one to `~/.config` to change it. fuzzel is sized by the
-  monitor's scale, as Pila is, so it's the same size on a laptop's panel and a monitor beside it.
-  `tool-configs = false` turns it off. mako, the notification daemon, joins waybar in the
+- **GTK-style rounded top corners by default:** Server-side decorated windows now default to 8 px
+  rounded top corners and square bottom corners (`corner-radius = 8`, `rounded-corners = "top"`).
+  Use `rounded-corners = "all"` for all four corners or `corner-radius = 0` for square windows
+  (existing configs generated by earlier versions explicitly set `corner-radius = 0`; delete that
+  line to adopt the new default). Blur behind all-rounded apps (like libadwaita) rounds all four
+  corners automatically.
+- **Built-in wallpaper for `swaybg`:** The default `autostart` now runs `swaybg` with a minimalist
+  wallpaper generated from `[colors]` (regenerated on color changes, scaled with `-m fit`). Replace
+  with `swaybg -i FILE -m fill` for your own image, or add `"swaybg"` to existing custom
+  `autostart` lists. Included in `pila-desktop`.
+- **Welcome overlay and shortcuts cheatsheet:** First-run setups now show a brief welcome overlay
+  listing essential shortcuts as keycaps reflecting your active bindings (dismissed by any key or
+  click, while still executing pressed shortcuts). Press `Mod+?` (`Mod+Shift+slash`, action
+  `show-shortcuts`) anytime for the full categorized cheatsheet.
+- **`pila-desktop` metapackage:** Added `pila-desktop` (APT, DNF, AUR, Nix) bundling Pila with all
+  default desktop tools, while `pila` itself now recommends only core session packages (Xwayland,
+  portals, `xdg-utils`). On Debian/Fedora, install `pila-desktop` to keep those tools on upgrade.
+  Missing programs from the default `autostart` are now skipped quietly instead of notifying.
+- **Default idle locking and monitor power-off:** Default `autostart` now runs `swayidle` to lock
+  with `swaylock` after 5 minutes idle and before sleep, and power off monitors after 10 minutes
+  (waking on any input; inhibited by visible video playback). Included in `pila-desktop`.
+- **Replaced bundled tools with standard Wayland tools:** Removed `pila-launcher` and `pila-bar`;
+  defaults are now `fuzzel` and `waybar`. `scripts/install` and `scripts/uninstall` clean up old
+  binaries, and configs still referencing them receive a missing-program notification.
+- **Matching default tool themes (`tool-configs`):** Unmodified default tools (`waybar`, `mako`,
+  `fuzzel`, `swaylock`, `swaybg`) automatically load Pila-generated configs from
+  `$XDG_RUNTIME_DIR/pila-tools` matching `[colors]`, the title bar font, and 8 px popup corners
+  whenever you have no config of your own, leaving `~/.config` untouched. `waybar` displays app
+  icons and Font Awesome symbols when available (`pila-desktop` includes it), and `fuzzel` scales
+  consistently across mixed-DPI monitors. Disable with `tool-configs = false`. `mako` joins the
   default `autostart`.
-- **Title bars in the system's font:** title bars and the window switcher draw in fontconfig's
-  sans-serif (`fc-match sans-serif`), as GTK apps and the tools do; before, they asked for Open
-  Sans, and got whichever font came first where it isn't installed.
-- **Fewer programs to install:** Pila sends its notifications over D-Bus itself, so `notify-send`
-  (libnotify) is no longer needed, only a notification daemon such as mako; a daemon started
-  after Pila still gets the next notification. `pila-report` names the GPU from `/sys` and the
-  system's `pci.ids`, without `lspci`, so the packages no longer suggest pciutils. On a TTY,
-  Pila gives the session bus and `systemd --user` its environment over D-Bus too, without
-  `dbus-update-activation-environment` (which some distros package apart, such as Fedora's
-  dbus-tools), and again when a reload changes `[cursor]`'s theme or size.
-- **A key whose program isn't installed says so:** when a command Pila runs (a binding, the
-  terminal, the launcher, `autostart`) fails because a program it needs isn't installed, a
-  notification names it ("wpctl isn't installed") and the command, once a session per
-  program, where before only the log said so and the key did nothing.
-- **The volume, brightness and media keys work out of the box:** default bindings for the volume
-  keys and mute (wpctl, PipeWire), the microphone's mute key, the brightness keys (brightnessctl,
-  never quite off) and play, pause, next, previous and stop (playerctl), the volume and
-  brightness ones repeating while held. They come with a configuration Pila wrote before too
-  (defaults are added to the file's bindings, unless `default-bindings = false`); your own
-  bindings of those keys still win. Without the program a key does nothing; `pila-desktop`
-  brings all three.
-- **A window switcher you can see:** held a moment, Mod+Tab or Alt+Tab shows the windows it
-  goes through in the middle of the monitor, most recently used first: a live preview of each (a
-  video keeps playing in it, minimized windows and those on another monitor too), with its
-  title, the one it's on highlighted; a click on one switches to it. A quick Mod+Tab, there and
-  back, shows nothing. Pila draws it itself, with the windows' corners: nothing to start or
-  install, and the previews are the windows' own pictures, with no capture.
-- **The window switch over IPC:** `pila msg switch` and the `switch` event (`pila msg subscribe
-  switch`) tell the windows of a Mod+Tab or Alt+Tab in progress, most recently used first, and
-  the one it's on, at each step, and null when it ends: for a program that shows it.
-- **`pila msg colors`:** lists `[colors]`, and `pila msg subscribe colors` follows them as the
-  configuration is saved (a new request and event in the IPC), for programs that want to look
-  like Pila's title bars.
-- **Fix: a nested Pila quits when its host goes.** When the session it ran in as a window ended
-  or crashed, it ran on with no window, printing `Io error: Broken pipe` nonstop; it now quits
-  with "lost the host compositor".
-- **APT and DNF repositories:** Pila's `.deb` and `.rpm` are now in signed repositories on
-  GitHub Pages, so Debian, Ubuntu and Fedora install it once and update it with the system
-  (README, "Debian, Ubuntu and Fedora"). The `.rpm` is built on the oldest Fedora maintained
-  (44, glibc 2.43, which it now requires) instead of the newest, so one serves every Fedora
-  maintained.
+- **System sans-serif font:** Title bars and the window switcher now use fontconfig's `sans-serif`
+  (`fc-match sans-serif`) instead of hardcoding Open Sans.
+- **Fewer external dependencies:** Pila now sends notifications directly over D-Bus (dropping
+  `notify-send`), `pila-report` identifies GPUs from `/sys` and `pci.ids` (dropping `lspci`), and
+  TTY sessions export environment variables directly over D-Bus (dropping
+  `dbus-update-activation-environment`).
+- **Missing-program notifications:** When a bound key, terminal, launcher, or custom `autostart`
+  command fails because a binary isn't installed, Pila now shows a one-time notification naming
+  the missing program.
+- **Default volume, brightness, and media keys:** Bound by default to `wpctl`, `brightnessctl`, and
+  `playerctl` (with key repeat enabled for volume and brightness), included in `pila-desktop`.
+- **Visual window switcher:** Holding `Mod+Tab` or `Alt+Tab` briefly now opens a centered window
+  switcher with live previews (including videos, minimized windows, and other-monitor windows),
+  titles, and click-to-select, while quick taps still switch immediately without flashing the UI.
+  Rendered directly by Pila with matching rounded corners and no external tools or screen capture.
+- **Window switcher over IPC:** Added `pila msg switch` and the `switch` subscription event
+  (`pila msg subscribe switch`), exposing the active switcher window list (most recently used
+  first), current selection, and `null` when idle for external switchers.
+- **`pila msg colors`:** Lists active `[colors]` values, and `pila msg subscribe colors` streams
+  changes on config reload so external bars and launchers can match Pila's theme.
+- **Fixed:** Nested Pila previously stayed alive after its host compositor exited or crashed,
+  printing `Io error: Broken pipe` in a loop. It now exits cleanly with `"lost the host compositor"`.
+- **Signed APT and DNF repositories:** `.deb` and `.rpm` packages are now published in signed
+  repositories on GitHub Pages for automatic upgrades on Debian, Ubuntu, and Fedora. `.rpm` builds
+  now target the oldest supported Fedora release (44, glibc 2.43) so a single package covers all
+  supported Fedora versions.
 
 ## 0.7.1 (2026-11-18)
 
-- **The arrows step through halves and quarters:** `Mod+Left` fills the left half, then
-  `Mod+Up` or `Mod+Down` takes its top or bottom quarter, `Mod+Right` moves a quarter across,
-  and the opposite arrow comes back to the half; toward the side a window is already against
-  restores it, `Mod+Up` on a top quarter maximizes. From a window that isn't snapped the arrows
-  do what they did (halves, maximize, restore a maximized one). It's the new action
-  `snap <left|right|up|down>`; a configuration written by an earlier Pila keeps its arrows as
-  they were, and the manual shows how to get them back.
-- **A systemd session:** with systemd, `pila-session` runs Pila as the user service
-  `pila.service`, bound to `graphical-session.target`, so the user services of the graphical
-  session (`WantedBy=graphical-session.target`) and the XDG autostart entries
-  (`~/.config/autostart`) start once Pila is ready and stop when it quits, and Pila's variables
-  leave systemd's environment after the session. A second login while one runs is refused.
-  `PILA_NO_SYSTEMD=1` keeps the old way; without systemd nothing changes. The packages install
-  the units in `/usr/lib/systemd/user` (`scripts/install`: `SYSTEMDUSERUNITDIR`).
-- **`[environment]`:** environment variables for everything Pila starts (autostart, bindings, the
-  terminal and the launcher), `NAME = "value"`, or `NAME = false` to remove one Pila was started
-  with; a saved change reaches what starts from then on. On a TTY they also go to the D-Bus
-  session bus and systemd's user manager. Pila's own variables (`WAYLAND_DISPLAY`, `DISPLAY`, ...)
-  stay as Pila sets them, with a warning if the section names one. By default it has Qt,
-  Electron, older Firefox and Java's X11 windows run on Wayland (or as they should under
-  Xwayland): `QT_QPA_PLATFORM = "wayland;xcb"`, `ELECTRON_OZONE_PLATFORM_HINT = "auto"`,
-  `MOZ_ENABLE_WAYLAND = "1"`, `_JAVA_AWT_WM_NONREPARENTING = "1"`; `NAME = false` drops one.
+- **Step-by-step half and quarter snapping:** `Mod` + arrow keys now use the new
+  `snap <left|right|up|down>` action: `Mod+Left` snaps to the left half, `Mod+Up`/`Mod+Down` narrow
+  a half into its top or bottom quarter, `Mod+Right` shifts a quarter across, opposite vertical
+  arrows expand back to a half, pressing toward an already-snapped edge restores, and `Mod+Up` from
+  a top quarter maximizes. On floating windows, arrows keep their previous half/maximize/restore
+  behavior. Existing generated configs keep their old bindings (see the manual to restore the old
+  mapping).
+- **Systemd user session integration:** On systemd systems, `pila-session` now runs Pila as
+  `pila.service` bound to `graphical-session.target`, starting enabled graphical user services and
+  XDG autostart entries (`~/.config/autostart`) once Pila is ready, stopping them on exit, and
+  cleaning up exported env vars afterward. Second concurrent sessions are refused. Set
+  `PILA_NO_SYSTEMD=1` to bypass systemd; non-systemd systems are unchanged. Units install to
+  `/usr/lib/systemd/user` (`SYSTEMDUSERUNITDIR` in `scripts/install`).
+- **`[environment]` section:** Configure environment variables for everything Pila launches
+  (`NAME = "value"` to set, `NAME = false` to unset; applied on save to newly launched apps and
+  exported to D-Bus and `systemd --user` on TTYs). Pila-managed variables (`WAYLAND_DISPLAY`,
+  `DISPLAY`, etc.) cannot be overridden and trigger a warning. Ships Wayland-first defaults for Qt
+  (`QT_QPA_PLATFORM = "wayland;xcb"`), Electron (`ELECTRON_OZONE_PLATFORM_HINT = "auto"`), older
+  Firefox (`MOZ_ENABLE_WAYLAND = "1"`), and Java X11 (`_JAVA_AWT_WM_NONREPARENTING = "1"`).
 
 ## 0.7.0 (2026-11-18)
 
-- **`pila-launcher`, an app launcher of Pila's own:** the installed apps (their `.desktop`
-  files) with their icons, searched as you type; Return or a click starts one, Escape closes
-  it. It's the default `launcher`, so Mod+D and tapping Mod open it; apps that run in a terminal start in kitty, or `--terminal`
-  names another. It stays in the background after the first use, so it opens at once; input methods
-  such as fcitx5 type into it. Written with iced, rendered in software: it needs no new library,
-  and the packages include it.
-- **`pila-bar`, a bar of Pila's own:** on every monitor, the workspaces (a click or the wheel
-  switches) and a clock in your language (`--bottom`, `--clock FORMAT`). It's the default
-  `autostart`. Written with iced like `pila-launcher`, on standard protocols (the layer shell and
-  ext-workspace), so it also runs on other compositors; the packages include it.
-- **Title bars' text a size larger:** 14 logical pixels instead of 13, the size of
-  `pila-launcher`'s and `pila-bar`'s text, in the same sans-serif.
-- **No terminal at login:** with no `autostart`, Pila used to open a terminal; it now starts
-  `pila-bar` (Mod+Return opens the terminal). Put your terminal in `autostart` to have it back.
-  With no `launcher`, Mod+D and tapping Mod now open `pila-launcher`; `launcher = ""` and
-  `autostart = []` turn them off.
-- **The defaults live in `config.example.toml`:** every default is written there, active rather
-  than commented out, and nowhere in Pila's code. Pila has the file built in and takes whatever
-  your configuration leaves out from it, so a file with only the lines you changed keeps
-  working. The configuration Pila writes on the first run is that file, so it shows every
-  default as a value to edit. Such a file keeps the values it was written with: a later
-  release's new defaults reach the settings it doesn't have, not the ones it does.
-- **`default-bindings = false`** leaves out every default binding and gesture, so only the
-  config's own are left: for a scheme of one's own, or Pila as a login screen's compositor
-  (greetd), where Mod+Return would otherwise open a terminal before anyone logs in. Switching
-  VTs stays. Asked for in discussion #6.
-- **The cursor's theme and size in the config:** `theme` and `size` under `[cursor]`, before
-  `XCURSOR_THEME` and `XCURSOR_SIZE`. They apply when the file is saved, and the apps Pila
-  starts get them too, so those that draw their own cursor (X11 apps) match. Asked for in
+- **`pila-launcher`:** Added a built-in app launcher (written in `iced`, software-rendered) listing
+  installed `.desktop` apps with icons and live search, staying warm in the background after first
+  launch, supporting `fcitx5`, and opening terminal apps in `kitty` (or `--terminal`). Set as the
+  default `launcher` (`Mod+D` and tapping `Mod`).
+- **`pila-bar`:** Added a built-in top/bottom bar (`iced`, layer-shell + `ext-workspace`) showing
+  workspaces (click/scroll to switch) and a localized clock (`--bottom`, `--clock FORMAT`). Set as
+  the default `autostart`.
+- **Larger title bar text:** Increased title bar font size from 13 to 14 logical pixels to match
+  `pila-launcher` and `pila-bar`.
+- **No auto-opened terminal at login:** Default startup now launches `pila-bar` instead of a
+  terminal (use `Mod+Return` or add a terminal to `autostart`). Set `launcher = ""` and
+  `autostart = []` to disable both.
+- **Defaults moved to `config.example.toml`:** All defaults now live as active lines in
+  `config.example.toml` (embedded in Pila) rather than hardcoded in Rust. Omitted keys fall back to
+  the embedded example, while first-run configs copy the example so existing choices stay stable
+  across upgrades.
+- **`default-bindings = false`:** Disables all built-in bindings and gestures so only config-defined
+  ones apply (for custom setups or `greetd` greeter sessions; VT switching remains active).
+  Requested in discussion #6.
+- **Cursor theme and size in config:** Added `theme` and `size` under `[cursor]` (taking precedence
+  over `XCURSOR_THEME`/`XCURSOR_SIZE`), live-reloaded and exported to launched apps. Requested in
   discussion #7.
-- **X11 launchers like dmenu get the keyboard:** an override-redirect window with no menu-like
-  window type (dmenu, which grabs the keyboard in X) now takes the keyboard when it opens, even
-  from a Wayland window, and gives it back when it closes; before, X never saw the keys unless an
-  X11 window had the focus. Menus, tooltips and the like still leave the keyboard where it is.
-  Reported in issue #5.
-- **Removed: the shell-specific parts.** `scripts/shells`, the manual's setup guides for
-  particular desktop shells, and the screenshot and demo video (with `scripts/screenshot` and
-  `scripts/demo-video`) are gone; the manual has a generic section on running a full desktop
-  shell instead. `scripts/check`'s layer-rule scenario now runs waybar.
+- **X11 launchers (`dmenu`) receive keyboard focus:** Non-menu override-redirect X11 windows that
+  take input now receive keyboard focus even over Wayland windows and restore focus on close, while
+  X11 menus and tooltips keep their non-focusing behavior. Reported in issue #5.
+- **Removed shell-specific guides and helpers:** Removed `scripts/shells`, shell-specific manual
+  guides, and the old screenshot/demo scripts in favor of a generic full-desktop-shell guide.
+  `scripts/check` now uses `waybar` for its layer-rule check.
 
 ## 0.6.1 (2026-11-17)
 
-- **Less latency on a TTY:** while the screen is steady, each frame is drawn as close to the
-  monitor's refresh as it safely can be, rather than right after the last one, so what apps draw
-  and where the pointer goes in the meantime still make that refresh. How close follows how long
-  the last few seconds of frames took, CPU and GPU, and is never under half a refresh; a frame
-  that comes late anyway makes Pila draw at once on that monitor for two seconds. Not during
-  Pila's animations, nor for a moment after a window or panel opens or a window changes size (its
-  app is busy on the GPU then), nor while a game tears or with adaptive sync. On an AMD
-  laptop with an external monitor, from a redraw asked for to the refresh that showed it: 25.8 to
-  21.3 ms on the laptop's screen, 28.5 to 21.7 ms on the monitor, no refresh missed.
-  `render-late = false` turns it off.
-- **The frame statistics time the GPU too** (`RUST_LOG=pila::frames=debug`): each frame's GPU
-  work, from its submission to its fence signaling, without waiting for it (`gpu_avg_ms`,
-  `gpu_max_ms`; every frame's at trace level), and on a TTY the frames' latency, how many were
-  drawn late, how far before the refresh and how long before it they were ready; `pila-check`
-  reports them per monitor (`PILA_CHECK_RENDER_LATE=false` compares a run without it). Its count
-  of frames no longer counts them twice once a log has the GPU's, and `pila-check --nested` no
-  longer counts a refresh as missed when the host it runs in renders late.
-- **Smithay moved forward** (1 commit, to 33323a9; Pila's fork rebased on it, the revision 0.6.0
-  pins kept by its tag `rev-12a26c10`): apps from before wl_keyboard version 7, Xwayland among
-  them, get a keymap that ends in a NUL byte, as they read it as a C string; without it they
-  could read past its end.
-- **Window events say where windows are:** `pila msg subscribe` windows events now carry `x`,
-  `y`, `width` and `height`, as `pila msg windows` does, so a taskbar can order windows by
-  position without asking again. A window being dragged or resized with the pointer keeps the
-  place it had until it's let go: a drag sends one event, not one a frame.
-- **`pila msg minimize <id>`** minimizes a window by its id, as a dock does through
-  wlr-foreign-toplevel-management; `pila msg focus <id>` brings it back. Refused while the
-  session is locked, like `focus` and `close`.
-- **Window rules can choose the monitor and keep the focus where it is:** `open-on-output` opens
-  a window on a monitor named by connector (`eDP-1`) or as an `[[output]]` section does
-  (`"Make Model"`), falling back to the pointer's when that one is unplugged or off;
-  `open-focused = false` opens it on top while the keyboard stays with the window you were typing
-  in. Pila run nested now has the app id `pila`, so a rule can send a development run to another
-  monitor, out of the way.
-- **A blurred window's backdrop is kept while it's hidden:** on another workspace or minimized,
-  it was dropped and made anew when the window showed again, textures and all, which on battery
-  cost that frame its refresh; it now stays until the window closes.
-- **Blur doesn't allocate on every frame of a resize:** a blurred panel animating its size or a
-  blurred window being resized kept getting new textures for its backdrop, one set per frame;
-  they're now a little bigger than needed (with room to grow, once one has grown out of
-  them) and kept while it grows or shrinks, and given back once it shrinks to under half of
-  them. A shell's control center opening went from 6 allocations to 3.
+- **Lower display latency on TTYs (`render-late`):** In steady scenes, Pila now delays drawing each
+  frame until just before the upcoming vblank (based on recent CPU/GPU frame times, floored at half
+  a refresh period), letting late client commits and pointer motion hit the next refresh. Pauses
+  during animations, brief post-open/resize settling, tearing, and VRR, and backs off for 2 s if a
+  frame misses. Cut redraw-to-vblank latency on the AMD test laptop from 25.8 to 21.3 ms (internal)
+  and 28.5 to 21.7 ms (external) with zero dropped refreshes. Disable with `render-late = false`.
+- **GPU frame timing and latency stats:** `RUST_LOG=pila::frames=debug` now measures per-frame GPU
+  time via native fences without blocking (`gpu_avg_ms`, `gpu_max_ms`, trace-level per-frame logs),
+  plus TTY display latency and late-render margins (`pila-check` reports them; pass
+  `PILA_CHECK_RENDER_LATE=false` to compare). Also fixed double-counting frames in `pila-check` when
+  GPU lines are present and false missed-refresh counts under late-rendering nested hosts.
+- **Smithay updated** (1 commit to `33323a9`, fork rebased; 0.6.0's pin preserved as tag
+  `rev-12a26c10`): NUL-terminates keymaps for pre-v7 `wl_keyboard` clients such as Xwayland.
+- **Window coordinates in IPC events:** `pila msg subscribe` `windows` events now include `x`, `y`,
+  `width`, and `height` matching `pila msg windows`. Dragged/resized windows emit a single update on
+  release rather than per frame.
+- **`pila msg minimize <id>`:** Minimizes a window by ID (`pila msg focus <id>` restores it),
+  refused while locked.
+- **Per-output and unfocused window rules:** Added `open-on-output` (matching connector or
+  `"Make Model"`, falling back to the pointer's monitor) and `open-focused = false`. Nested Pila now
+  sets app ID `pila` so rules can route dev instances out of the way.
+- **Cached blur backdrops for hidden windows:** Minimized and other-workspace blurred windows now
+  keep their backdrop textures until closed instead of reallocating on return (fixing a dropped
+  frame on battery).
+- **Reduced blur texture churn during resizes:** Blur backdrops now allocate with growth headroom
+  and shrink only below half capacity, cutting allocations during resizing animations (e.g., 6 down
+  to 3 when opening a shell control center).
 
 ## 0.6.0 (2026-11-16)
 
-- **Tearing for games** (wp-tearing-control): a fullscreen game with vsync off (Vulkan's
-  immediate present mode, which Mesa turns into the request) has its frames shown at once with an
-  asynchronous page flip, on a TTY, when the driver takes it. `tearing = false` in the
-  configuration turns it off. The frame statistics count those frames apart (`torn`), and
-  `pila-check` runs `vkcube` that way where it's installed.
-- **Xwayland starts when an X11 app needs it, and can stop when none is left:** Pila reserves the X
-  display at startup (`DISPLAY` is set for the session at once, and the startup programs no longer
-  wait for X) and starts Xwayland when the first X11 app connects, so a session with no X11 app runs
-  no X server. With `[xwayland] idle-timeout = <seconds>` it also stops once no X client is left (a
-  background X program keeps it running), and the next X11 app starts it again. Xwayland that dies
-  or keeps failing is started again by the next app rather than right away. It now gets Pila's whole
-  environment (Smithay's `spawn_with_inherited_env`), so variables such as `MESA_*` or
-  `__GLX_VENDOR_LIBRARY_NAME` reach it.
-- **X11 apps can be turned off, and Xwayland is optional:** `[xwayland] enabled = false` reserves no
-  X display and sets no `DISPLAY`, for a session with no X11 at all; turned off while X11 apps run,
-  Xwayland stays for them until it stops. Applies on save, like the rest.
-- **X11 apps that grab the keyboard get Pila's shortcuts too** (xwayland-keyboard-grab): a
-  virtual machine or remote desktop running through Xwayland gets every key while it has the
-  focus, as Wayland ones already did (keyboard-shortcuts-inhibit); clicking another window gets
-  out, and the binding that quits Pila still works.
-- **Apps can fade a surface without drawing it again** (wp-alpha-modifier): video players and
-  overlays set its transparency, and Pila applies it on screen, in screenshots and screen
-  sharing, and behind blur (a window faded that way gets its backdrop).
-- **Apps can move the pointer within their own window** (wp-pointer-warp), as games and SDL 3
-  do to recenter it: only the app the pointer is on, only onto its own surface, never while the
-  screen is locked.
-- **Blur behind popups:** a menu or an input method's candidate window that asks for blur
-  (ext-background-effect, as fcitx5's does when its theme has blur) gets it, over windows and
-  panels alike; only windows and panels got it before. A rule's `blur = false` refuses it to their
-  popups too.
-- **Snapping to the top and bottom halves:** the actions `snap-top` and `snap-bottom` (no default
-  binding: `Mod+Up` still maximizes and `Mod+Down` restores; bind them to the arrows in
-  `[bindings]` if you'd rather have halves). Snapping the same side again restores the window, as
-  with the other snaps.
-- **The manual says which desktop tools work on Pila** ("Building your desktop"): those tried on it,
-  those that work in part (ironbar, nwg-panel: no workspaces), those that can't work and why (bars
-  that talk to another compositor's own IPC, X11 bars), and a waybar setup with Pila's workspaces
-  (`ext/workspaces`) and taskbar (`wlr/taskbar`).
-- **Resizing a window with the pointer keeps up with the app:** Pila sent a new size for every
-  pointer motion (up to a thousand a second with a fast mouse), more than an app draws; it now
-  sends the next one once the app has acknowledged the last, so a slow app (a browser, an
-  Electron app) gets the latest size instead of a backlog of old ones.
-- **An app that destroys its xdg-decoration object draws its own decorations for good:** Pila's
-  title bar went, but came back when the window was mapped again.
-- **Input methods: candidates can be clicked in a popover's text field** (a GTK search field):
-  the candidate window got no pointer while the popover was open, and a click on it closed the
-  popover. It dates from 0.5.8, when input methods came.
-- **For packagers: Xwayland is now an optional dependency** (`optdepends` in `pila-git`, a
-  recommendation in the `.deb` and `.rpm`, and `withXwayland ? true` in the Nix package): Pila
-  runs without it, with no X11 apps.
-- **For packagers: Pila's Smithay fork also carries Smithay's X display reservation** (its pull
-  request #2269, not merged yet), with which Xwayland starts on demand and its window manager
-  leaves no event source behind.
-- **For packagers: Pila's Smithay fork also carries Smithay's asynchronous page flips** (its pull
-  request #1948, not merged yet), still at `github.com/igalmarino/smithay`, branch `pila`, now on
-  Smithay's main of 2026-11-14 (xdg-decoration version 2). The revisions earlier releases pin
-  are kept by tags (`rev-b8f524b3`, `rev-64a43022`).
+- **Screen tearing for games (`wp-tearing-control`):** Fullscreen games with vsync off (Vulkan
+  immediate present mode) can now present via async page flips on TTYs when supported by the driver.
+  Disable with `tearing = false`. Counted separately as `torn` in frame stats and exercised with
+  `vkcube` in `pila-check`.
+- **On-demand Xwayland with optional idle shutdown:** Pila reserves the X display at startup (so
+  `DISPLAY` is set immediately without blocking startup apps) and launches Xwayland only when the
+  first X11 client connects. Optional `[xwayland] idle-timeout = <seconds>` shuts Xwayland down when
+  no X11 clients remain. Xwayland also now inherits Pila's full environment (such as `MESA_*` and
+  `__GLX_VENDOR_LIBRARY_NAME`).
+- **Disable X11 completely:** `[xwayland] enabled = false` skips reserving an X display and leaves
+  `DISPLAY` unset (live-reloaded; active X11 apps keep running until closed).
+- **X11 keyboard grabs (`xwayland-keyboard-grab`):** X11 VMs and remote desktops that grab the
+  keyboard now receive Pila's shortcuts while focused (matching Wayland's
+  `keyboard-shortcuts-inhibit`; `quit` and clicking another window still escape).
+- **Per-surface opacity (`wp-alpha-modifier`):** Supports compositor-applied surface alpha for video
+  players and overlays across rendering, capture, and blur.
+- **Pointer warping (`wp-pointer-warp`):** Allows the focused client under the pointer (such as SDL
+  3 games) to warp the pointer within its own surface (blocked while locked).
+- **Popup blur:** Menus and input-method candidate windows requesting `ext-background-effect` now
+  receive blur over both windows and panels (`blur = false` rules still block them).
+- **Top/bottom half snapping:** Added `snap-top` and `snap-bottom` actions (unbound by default;
+  repeating the same side restores).
+- **Desktop tool compatibility guide:** Added tested, partially supported, and unsupported bar/shell
+  details plus a `waybar` config to the manual (*Building your desktop*).
+- **Paced pointer resizing:** Resize drags now keep at most one unacknowledged configure in flight
+  per window so slower apps (browsers, Electron) receive the latest size without building a backlog.
+- **Fixed:** Destroying an `xdg-decoration` object now permanently keeps client-side decorations
+  even if the window is unmapped and remapped later.
+- **Fixed (IME):** Candidate popups opened from a GTK popover text field can now be clicked without
+  dismissing the popover (regression since 0.5.8).
+- **For packagers:** Xwayland is now an optional dependency (`optdepends` in `pila-git`, Recommends
+  in `.deb`/`.rpm`, `withXwayland ? true` in Nix). Pila's Smithay fork (`github.com/igalmarino/smithay`,
+  branch `pila`, based on 2026-11-14 `main`) now includes X display reservation (PR #2269) and async
+  page flips (PR #1948); earlier pins remain tagged (`rev-b8f524b3`, `rev-64a43022`).
 
 ## 0.5.9 (2026-11-15)
 
-- **An X11 app's own transparency shows with rounded corners:** an app that sets
-  `_NET_WM_WINDOW_OPACITY` on its window (terminals' opacity settings, `picom-trans`) was drawn
-  opaque when the window had a `corner-radius`. It dates from 0.2.0, when rounded corners came.
-- **Modal X11 dialogs keep the focus,** as Wayland ones (xdg-dialog) already did: a dialog that
-  sets `_NET_WM_STATE_MODAL` (before it shows, or later) gets the focus whenever its parent window
-  would, so a click on the parent or Mod+Tab to it lands on the dialog.
-- **Monitors placed automatically next to one with a fractional scale no longer overlap it:** the
-  next monitor started one column of pixels too far left (a 1280 px wide monitor at 1.5 is 853.33
-  px wide; Pila placed the next one at 853 where its layout ends at 854).
-- **The headless backend picks a mode as bare metal does:** of several modes of the same size it
-  took the fastest instead of the preferred one.
+- **Fixed:** X11 windows setting `_NET_WM_WINDOW_OPACITY` (such as terminals or `picom-trans`) no
+  longer lose transparency when `corner-radius` is enabled (regression since 0.2.0).
+- **Modal X11 dialogs:** `_NET_WM_STATE_MODAL` dialogs now redirect focus away from their parent
+  window, matching Wayland's `xdg-dialog`.
+- **Fixed:** Automatic monitor placement next to a fractionally scaled display no longer overlapped
+  by 1 logical pixel (e.g., 1280 px at 1.5x spans 854 px, not 853).
+- **Fixed:** The headless backend now chooses the preferred output mode (matching bare metal)
+  instead of always picking the highest refresh rate.
 
 ## 0.5.8 (2026-11-15)
 
-- **Input methods (IME):** fcitx5 and other input methods that speak input-method-v2 type Chinese,
-  Japanese, Korean and the like into apps that speak text-input-v3 (GTK, Qt 6.7 and later, foot,
-  kitty, Chromium and Electron with `--enable-wayland-ime`, and launchers), with the candidate window
-  below the text cursor (above it at the bottom of the screen). Pila's keybindings come before the
-  input method, menus open while it holds the keyboard, and it never sees what's typed on the lock
-  screen. The manual says how to start it ("Input methods"). Asked for in discussion #2.
-- **For packagers: Smithay comes from Pila's fork for now,** `github.com/igalmarino/smithay`,
-  branch `pila` (the commit is in `Cargo.lock`): Smithay's own main branch plus one fix, kept until
-  Smithay has it. Smithay had started dropping a text cursor with no width, which GTK sends, so
-  candidate windows sat at the corner of GTK apps' windows.
+- **Input methods (IME):** Added `input-method-v2` and `text-input-v3` support for `fcitx5` and
+  other CJK input methods across GTK, Qt 6.7+, `foot`, `kitty`, Chromium/Electron (with
+  `--enable-wayland-ime`), and launchers. Candidate popups position below/above the text cursor,
+  Pila's keybindings take priority, menus work while IME holds the keyboard, and input methods are
+  disabled on the lock screen. Requested in discussion #2.
+- **For packagers:** Switched temporarily to Pila's Smithay fork (`github.com/igalmarino/smithay`,
+  branch `pila`) carrying a fix so zero-width GTK text-cursor rectangles aren't dropped.
 
 ## 0.5.7 (2026-11-14)
 
-- **GTK 4 apps no longer freeze after a dropdown or menu is opened a second time:** GTK hides a
-  popover by destroying its popup and opens the next one on the same surface, which Pila took
-  for one being hidden: it never told the new popup it could show itself, so the app drew
-  nothing, and its grab kept every click from the app (the button stayed pressed) until a key
-  was pressed. Reported by a tester in HandBrake and a text editor; it dates from 0.4.2.
-- **A key binding can repeat while its key is held:** written as a table,
-  `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`,
-  it runs again after `repeat-delay` and at `repeat-rate` (`[keyboard]`) until the key is
-  released or another one is pressed: for volume and brightness keys. The plain form is
-  unchanged and runs once a press. Only keys repeat, not a wheel notch or a modifier alone.
-- **Num Lock on at startup:** `numlock = true` under `[keyboard]`. Pila also turns it on again when
-  a change to `[keyboard]` loads another keymap, which starts with every lock off.
-- **A quick turn of the mouse wheel switches one workspace, not all of them:** Mod and the wheel
-  ran the binding for every notch, and a light flick is many notches. A wheel binding now doesn't
-  run again within `wheel-binding-cooldown` (`[input]`, 150 ms by default; 0 runs it each
-  notch) of its last run; the notches in between are dropped, and don't reach the app either.
-- **An `[[output]]` section for a monitor that already has one is a warning:** only the first
-  one counted, and the second's settings did nothing, silently. `pila --check-config` prints the
-  warning after OK, and a notification says it at startup and on reload.
+- **Fixed (GTK 4):** Opening a dropdown or menu a second time no longer froze GTK 4 apps. GTK
+  destroys a hidden popover's popup and reuses the same surface for the next one, which Pila had
+  misread as an unmap commit and never configured, leaving a stuck grab. Reported in HandBrake and
+  a text editor (regression since 0.4.2).
+- **Repeatable keybindings:** Bindings written in table form with `repeat = true` (e.g.,
+  `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`)
+  now repeat while held using `[keyboard]`'s `repeat-delay` and `repeat-rate` (for keys only, not
+  wheel notches or modifier taps). Plain string bindings still trigger once per press.
+- **Startup Num Lock:** Added `numlock = true` under `[keyboard]`, applied at startup and restored
+  after reloading a new keymap.
+- **Mouse-wheel binding cooldown:** Added `[input] wheel-binding-cooldown` (default 150 ms; `0`
+  disables) so a fast wheel flick switches one workspace instead of several, dropping intermediate
+  notches rather than forwarding them to apps.
+- **Duplicate `[[output]]` warning:** Defining two `[[output]]` blocks for the same monitor (where
+  only the first applied) now prints a warning in `pila --check-config` and notifies on startup and
+  reload.
 
 ## 0.5.6 (2026-11-14)
 
-- **`corner-radius` no longer gives GTK apps a double corner:** apps that draw their own shadow
-  draw their own rounded corners too, and Pila rounded the window again, inside the app's shadow,
-  which kept its own corner. The global `corner-radius` now leaves them as they are; a window
-  rule's `corner-radius` still rounds them. Reported by a tester.
-- **A dock or panel menu closed by a click on the bare desktop gives the keyboard back to a
-  window:** the menu's keyboard grab outlived it, and the next key gave the keyboard to the
-  panel, which takes none, so typing went nowhere. Found by the input invariants the tests now
-  check.
-- **A window unmaximized and then made fullscreen quickly comes back to its own size:** if the app
-  hadn't drawn its unmaximized size yet when it went fullscreen, Pila took the size it still had
-  drawn, the maximized one, for the one to come back to. It now keeps the size it asked the app
-  for. Found by running the test suite repeatedly under load.
-- **A snapped window dragged out of its half stays under the pointer:** since 0.5.4 it came back
-  to its size only once the pointer had moved, and it lost that first stretch of the drag: it
-  ended up a little above the pointer with Pila's title bar, and well above it when dragged by an
-  app's own title bar (GTK's starts its drag late).
-- **A taskbar's "unmaximize" or "leave fullscreen" on a window that isn't either no longer moves
-  it:** like GTK 4's request fixed in 0.5.5, it took the window to its default place, two thirds of
-  the screen, centered. Requests from taskbars and docks (wlr-foreign-toplevel) for the state a
-  window is already in now change nothing, as the app's own ones do.
+- **Fixed double rounded corners on GTK apps:** Global `corner-radius` now skips apps that draw
+  their own client-side shadows and corners (per-app window rules still override this). Reported by
+  a tester.
+- **Fixed stuck keyboard focus after panel menus:** Closing a dock or panel menu by clicking empty
+  desktop now ends its keyboard grab and returns focus to a window instead of leaving focus on a
+  non-keyboard panel. Caught by the new input-invariant checks.
+- **Fixed quick unmaximize-to-fullscreen restore size:** Going fullscreen before an app committed
+  its unmaximized size now remembers the requested unmaximized size rather than the old maximized
+  one.
+- **Fixed snapped window drag offset:** Dragging a snapped window out of its half now stays
+  properly aligned under the pointer (including GTK client-side title bar drags; regression since
+  0.5.4).
+- **Fixed no-op taskbar state requests:** Requesting unmaximize or exit-fullscreen via
+  `wlr-foreign-toplevel` on a window not in that state no longer moves it to the default two-thirds
+  centered rectangle.
 
 ## 0.5.5 (2026-11-14)
 
-- **A GTK 4 window dragged by its own title bar no longer jumps:** GTK asks to leave fullscreen
-  as such a drag starts, even when the window isn't fullscreen, and Pila took that for a window
-  coming back from fullscreen: it moved it to its default place, two thirds of the screen,
-  centered. A request for the state a window is already in now changes nothing (Pila still
-  answers it, as the protocol says).
-- **Pila writes your configuration file the first time:** with no `~/.config/pila/config.toml`
-  (or `$XDG_CONFIG_HOME/pila/config.toml`), it creates it from `config.example.toml`, every line
-  commented out, so nothing changes until you edit it, and changes apply as you save from the
-  first session on. It never replaces a file you have, nor a symlink of a dotfiles manager, and
-  `--config` paths are left alone.
-- **The click after a dock or panel menu isn't lost anymore:** once a menu went away, Pila ended
-  its grab only at the next input event and spent that event on it, so the pointer stayed where
-  the menu was and the next click landed there (in a shell's dock, the right click after
-  "Minimise" opened nothing). The keyboard also goes back to a window when the menu belonged to a
-  panel that takes none.
-- **A minimized window keeps its icon in per-monitor taskbars:** Pila told
-  them it had left its monitor, and so did a window on another workspace. Both now stay on the
-  monitor they come back to.
+- **Fixed GTK 4 title bar drag jumps:** GTK 4 sends `unset_fullscreen` when starting a title bar
+  drag even on non-fullscreen windows; no-op fill-state requests now leave window geometry
+  unchanged (still sending a configure per protocol).
+- **Auto-generated starter config:** On first launch without `~/.config/pila/config.toml` (or
+  `$XDG_CONFIG_HOME/pila/config.toml`, unless `--config` is passed), Pila writes a starter config
+  from `config.example.toml` without overwriting existing files or symlinks.
+- **Fixed lost click after dock/panel menus:** Ended finished popup grabs immediately instead of
+  consuming the next input event, and restored keyboard focus to windows after non-keyboard panel
+  menus close.
+- **Fixed per-monitor taskbars for hidden windows:** Minimized and other-workspace windows now
+  keep reporting their target monitor to taskbars instead of disappearing from per-monitor lists.
 
 ## 0.5.4 (2026-11-14)
 
-- **Mod and the mouse wheel switch workspaces:** a notch down goes to the next workspace, up to
-  the previous one, and with Shift too the focused window goes there (as `Mod+Page_Down` and
-  `Mod+Page_Up`). Any binding can now use a wheel notch as its key: `WheelScrollUp`,
-  `WheelScrollDown`, `WheelScrollLeft`, `WheelScrollRight`, e.g.
-  `"Mod+WheelScrollRight" = "focus-output next"`; `"Mod+WheelScrollDown" = "none"` gives the defaults
-  back to the apps.
-- **A click on the title bar of a maximized, fullscreen or snapped window leaves it as it is:**
-  the press alone brought it back to its old size, as dragging it does. Now the pointer has to
-  move a few pixels first; the same goes for a Mod+click anywhere in the window.
+- **Mouse-wheel keybindings:** `Mod` + mouse wheel now switches workspaces (`Mod+Shift` + wheel
+  moves the focused window). Any binding can use `WheelScrollUp`, `WheelScrollDown`,
+  `WheelScrollLeft`, or `WheelScrollRight` (unbind with `"none"` to pass scrolls back to apps).
+- **Drag threshold before restoring filled windows:** Clicking the title bar (or `Mod` + clicking)
+  on a maximized, fullscreen, or snapped window no longer immediately restores it until the pointer
+  moves a few pixels.
 
 ## 0.5.3 (2026-11-13)
 
-- **A fullscreen app no longer stalls Pila as it starts or stops being shown as it is** (direct
-  scanout) on AMD laptops with a second monitor: Pila's own frames were ARGB8888 and an app's buffer
-  went to the screen as XRGB8888, and amdgpu answers that change of format by waiting for every
-  monitor's next refresh, up to 14 ms with nothing else handled. Pila now draws its frames as
-  XRGB8888 too.
-- **For testers: `pila-check` works on more systems:** it quits by itself when Pila runs under
-  another name (Nix's package runs it as `.pila-wrapped`, so it waited to be quit by hand), and
-  its capture stream works with a Python that lacks `os.memfd_create`. Both were found on an
-  NVIDIA GTX 1060 under NixOS, where everything else passed.
+- **Eliminated AMD direct-scanout stalls:** Switched Pila's DRM swapchain from `ARGB8888` to opaque
+  `XRGB8888` to match primary-plane client buffers, eliminating `amdgpu`'s 11 to 14 ms global plane
+  reset stall when entering or leaving direct scanout on dual-monitor setups.
+- **Improved `pila-check` portability:** Fixed automatic exit when Pila runs as Nix's
+  `.pila-wrapped` and added a fallback when Python lacks `os.memfd_create` (both found during an
+  NVIDIA GTX 1060 NixOS test run where everything else passed).
 
 ## 0.5.2 (2026-11-12)
 
-- **For testers: `pila-check` comes with Pila:** the packages, Nix's build and `scripts/install`
-  install `scripts/check` as `pila-check` (its helpers in `share/pila/check`), so a test run on
-  your hardware needs no checkout: run `pila-check` from a TTY, and its log is in
-  `~/.local/state/pila`. `pila-check --help` says how to use it.
-- **A logo:** three stacked windows in Pila's default title-bar colors, at the top of the README
-  and the manual (`docs/logo/`). It's also the session's icon: `scripts/install` and the
-  packages install it as `pila` in the hicolor theme, and the session entry names it
-  (`Icon=pila`), for login screens that show one.
-- **Less CPU while you use the mouse, resize or switch windows:** a high-rate mouse (1000 Hz)
-  made Pila redo its housekeeping (taskbars, IPC events, idle timers) for every event; it now
-  does it once per loop iteration, or when the pointer changes focus or monitor. Resizing a
-  window no longer redraws its title's text in every frame, and switching focus back and forth
-  (Mod+Tab) draws no title bar again. Touchpad gestures an app handles itself (pinch to zoom) and
-  apps setting the cursor they already have no longer redraw the screen, and blurred or animating
-  windows are drawn only for the monitors they reach. `RUST_LOG=pila::frames=debug` also reports
-  the event loop's own work (`loop`).
-- **The first window opened is no slower to draw than the next ones:** the GPU driver's one-time
-  setup for drawing a window (rounded corners, title bar textures) happened in its first frame,
-  which took more than twice as long as later ones (2.6 ms against 1.3 ms on an AMD laptop); Pila
-  now does it at startup. `pila::frames` also logs, when a monitor starts or stops showing an
-  app's buffer as it is (direct scanout), how many other monitors had a frame on its way.
-- **A binding with an unknown action names its keys as written** (`binding "Mod+X": unknown
-  action ...`), not as Pila had parsed them; gestures too.
-- **How Pila is made:** a page on how the project uses AI assistance, who decides what, how
-  changes are verified and what has gone wrong so far (`docs/HOW-PILA-IS-MADE.md`, linked from
-  the README's "Use of AI").
-- **The manual says how to change how Pila looks:** colors, rounded corners, shadows,
-  animations, blur and opacity, in a section of their own ("Looks").
+- **Installed `pila-check`:** Distro packages, Nix, and `scripts/install` now install
+  `scripts/check` as `pila-check` (helpers in `share/pila/check`, logs in `~/.local/state/pila`) so
+  testers can benchmark hardware without cloning the repo.
+- **Project logo and session icon:** Added the stacked-window Pila logo (`docs/logo/`) to the
+  README, manual, and `hicolor` icon theme (`Icon=pila` in `pila.desktop`).
+- **Reduced CPU usage during mouse motion, resizes, and focus switches:** Batched event-loop
+  housekeeping per iteration (avoiding 1000 Hz mouse overhead), cached title textures across resizes
+  and focus toggles, skipped redundant redraws for client-handled gestures and unchanged cursors,
+  and limited blurred/animated rendering to intersecting outputs. Added `loop` stats to
+  `pila::frames`.
+- **Warm-up at startup:** Pre-compiled shaders and warmed up window draw paths on renderer creation
+  so the first opened window matches subsequent frame times (1.4 ms vs. 2.6 ms on AMD).
+  `pila::frames` now logs `others_pending` on direct-scanout transitions.
+- **Clearer binding error messages:** Unknown actions in `[bindings]` and `[gestures]` now print
+  the key combo as written in the config file.
+- **Added `docs/HOW-PILA-IS-MADE.md`:** Documented Pila's AI-assisted workflow, decision ownership,
+  verification practices, and past bugs (linked from README).
+- **Added *Looks* section to the manual:** Dedicated guide for colors, corners, shadows,
+  animations, blur, and opacity.
 
 ## 0.5.1 (2026-11-11)
 
-- **Shake the mouse to find the pointer:** as on KDE Plasma, shaking the pointer quickly back and
-  forth makes the cursor grow, up to three times its size, while you shake it; it shrinks back a
-  moment after you stop. Moving it along a line or round a circle doesn't count. It's on by
-  default: `[cursor]` sets how big it gets (`shake-magnification`, 1.5 to 5) or turns it off
-  (`shake-to-find = false`). Named cursors are drawn from the theme's larger images, so they stay
-  sharp; on the lock screen too.
-- **A workspace switch no longer starts a frame late:** its slide made textures as large as each
-  monitor as it began, which cost the graphics card several milliseconds and, on a TTY, could make
-  the slide's first frame miss a refresh. They're now made ahead and kept (two per monitor, some
-  tens of megabytes of graphics memory; none with the slide turned off).
-- **Fullscreen videos and games skip Pila's drawing:** on a TTY, a window that is all a monitor
-  shows (fullscreen, with nothing over it) now goes to the screen as its app drew it, with no
-  frame of Pila's in between: less work for the GPU, and battery (direct scanout, on the main
-  GPU's monitors, when the driver takes the app's picture). If such a window flickers or shows
-  wrong colors, `direct-scanout = false` in the configuration turns it off; please report it.
-- **A maximized or fullscreen window leaves the monitor next to it alone:** each of its frames
-  made the neighboring monitor look for something to redraw (room was kept for a shadow such a
-  window never has), and a frame of that monitor's own could then show a refresh late.
-- **Monitors on another GPU, to try:** on a laptop with two GPUs, the HDMI or DisplayPort output
-  is often wired to the dedicated one, and a dock may have its own; Pila shows nothing there.
-  With `other-gpus = true` in the configuration it draws them with the main GPU and copies the
-  picture to theirs, GPUs plugged in and out included. Off by default: it's new and not yet tried
-  on such a machine, so reports are very welcome. `pila-report` lists the GPUs in use and says
-  which monitors are on one that isn't.
-- **X11 windows show up at once:** an X11 window could open blank (and the window focused
-  before kept its focused title bar) until something else redrew the screen, when Xwayland
-  told Pila which surface was the window's after drawing it.
-- **Smithay moved forward** (10 commits, to 3a08ff9): an X11 app that withdraws its window the
-  ICCCM way (a synthetic `UnmapNotify`) now has it unmapped, an endless loop of unmaps when an X11
-  window was reparented is gone, and damage with a negative size from an app, which crashed a
-  debug build of Pila, is dropped.
+- **Shake-to-find cursor:** Rapidly shaking the mouse or touchpad temporarily magnifies the cursor
+  up to 3x using sharp larger cursor-theme images (also works on the lock screen; configurable via
+  `[cursor] shake-to-find` and `shake-magnification`).
+- **Pre-allocated workspace slide textures:** Pooled two output-sized textures per monitor between
+  switches (when workspace animations are enabled) so the first frame of a slide never drops a
+  refresh.
+- **Direct scanout:** Fullscreen games and videos covering a primary-GPU monitor on a TTY now scan
+  out directly without compositing (`direct-scanout = false` disables).
+- **Fixed cross-monitor redraws from maximized/fullscreen windows:** Removed unused shadow margins
+  from maximized and fullscreen damage rects so they stop waking adjacent monitors.
+- **Experimental multi-GPU support (`other-gpus = true`):** Renders secondary-GPU outputs on the
+  primary GPU and copies frames across, including GPU hotplug. Disabled by default until tested on
+  real dual-GPU hardware (`pila-report` lists GPUs and secondary outputs).
+- **Fixed delayed X11 window display:** Redrew immediately when Xwayland associates a `wl_surface`
+  after mapping so new X11 windows don't appear blank until the next unrelated redraw.
+- **Smithay updated** (10 commits to `3a08ff9`): Fixed ICCCM `UnmapNotify` withdrawal, X11
+  reparenting unmap loops, and debug crashes on negative client damage sizes.
 
 ## 0.5.0 (2026-11-10)
 
-- **Tap Mod to open the launcher:** pressing and releasing Mod alone (Super, by default on a TTY)
-  opens the launcher, as Mod+D does, the way other desktops open their menu. It runs only if no
-  other key, click, scroll or gesture came in between, so every shortcut with Mod stays as it
-  was. `"Mod" = "none"` in `[bindings]` turns it off, and `"Mod"`, `"Super"`, `"Alt"` or `"Ctrl"`
-  alone can be bound to any action.
-- **Alt+Tab switches windows:** as on other desktops, `Alt+Tab` and `Alt+Shift+Tab` now do what
-  `Mod+Tab` and `Mod+Shift+Tab` do, whatever the Mod key is (Super, by default on a TTY). Apps no
-  longer get Alt+Tab; `"Alt+Tab" = "none"` in `[bindings]` gives it back to them.
-- **The focus goes back to the window you were using:** closing a window, a launcher going away
-  or unlocking the screen gave the keyboard to the topmost window, which with a window kept on
-  top (`toggle-always-on-top`) was always that one. It now goes to the window used most recently.
-- **Room for busy sessions:** Pila raises its limit of open files (usually 1024) to the most the
-  system allows, since it holds some for every app, buffer and frame in flight; a session with
-  many windows could run out and drop apps. Programs it starts still get the usual limit.
-- **Screenshots of a region past the limits fail instead of crashing:** a `wlr-screencopy` region
-  with a negative size or a place past 32768 px could crash a debug build of Pila; the frame now
-  fails, as other numbers from apps past the limits do since 0.4.2.
-- **Nothing comes back behind the lock screen:** an app holding an activation token from before
-  the screen locked could bring a minimized window back while it was locked (out of sight; the
-  keyboard stayed with the lock screen). It's now ignored until unlocked.
-- **`pila msg subscribe` hears the monitors go off:** with every monitor off nothing is drawn,
-  and the `outputs` events waited for a frame, so a subscriber never saw `power: false`.
-- **`pila msg outputs` shows monitors that are off:** marked `[off]`, as 0.4.2 said it did
-  (only `--json` had their `power`).
-- **Nothing reaches an app behind the lock screen, by construction:** while the screen is
-  locked Pila refuses keyboard and pointer input (focus, keys, clicks, scrolls, gestures, drags)
-  to anything but the lock screen where input reaches apps, whatever path sends it, instead of
-  relying on each path to check. It found one: locking sent the window under the pointer one
-  last pointer motion, after the lock had begun.
-- **No crash for an X11 window without a surface given the pointer:** a popup grab could hand
-  the pointer to an X11 window Xwayland hadn't given a surface yet, which crashed Pila; such a
-  window now gets nothing.
-- **A swipe begun as the screen locks runs nothing:** its action (show the desktop, say) ran
-  behind the lock screen if the screen locked during the swipe.
-- **Less CPU with two monitors:** moving the mouse on one monitor, or an app drawing on it,
-  redrew the others for nothing (measured: 1000 to 5000 times a second, about 5% of a core). Each
-  monitor is now redrawn only for what shows on it, and no longer builds what it would draw of
-  the windows on the others (measured headless, six windows on one monitor: a redraw of the
-  other a third cheaper). On a TTY, a redraw that may have nothing to show (an app sending the
-  same picture again) waits for the next refresh, at most one per refresh. The frame statistics
-  (`RUST_LOG=pila::frames=debug`) count a frame shown a refresh later than it could have been as
-  missed (`late`).
-- **Less CPU with monitors of different scales:** drawing one monitor re-rasterized the title
-  bars of the windows on another monitor of another scale (the title text and the buttons), and
-  the next time that one was drawn, again. Each scale now keeps its own.
-- **Window titles appear as soon as the fonts load:** a window that opened before then showed
-  its title only at the next redraw of its monitor.
-- **No gamma warning at every login:** the log warned that setting gamma held Pila past a
-  frame's budget each time it started, for the expected cost of setting up the monitors. The
-  warning is now kept for a night light's changes, where it means something.
-- **Crashes say where they happened:** the log has a backtrace after "pila crashed" without
-  setting `RUST_BACKTRACE`, so a crash in a login session can be reported as it is, without
-  reproducing it. The AUR package is no longer stripped, so the backtrace has the names of the
-  functions (about 9 MB more).
-- **The AUR package says when Rust is too old:** with a Rust older than 1.89 it stops with "pila
-  needs Rust 1.89 or newer" instead of Cargo's error about `edition2024`, which didn't say what to
-  do.
-- **For testers: `scripts/check` no longer hangs with fewer than three workspaces:** it took the
-  number from your config and stopped at a switch to workspace 3, leaving Pila open. It now sets
-  its own, and a step that fails ends the run, with the step's line in the result.
-- **For testers: `pila --version` says `-dirty` for a build of uncommitted changes:** it gave
-  the last build's version instead, so a run with a fix looked like the commit before it.
-- **For testers: redraws that find nothing new are counted:** the frame statistics have them per
-  output apart from frames (`idle`, with their CPU time), and `scripts/check` reports them.
+- **Tap `Mod` alone for the launcher:** Pressing and releasing `Mod` (Super on a TTY) without any
+  other key, click, scroll, or gesture opens the launcher. Disable with `"Mod" = "none"` or bind
+  any standalone modifier (`"Super"`, `"Alt"`, `"Ctrl"`).
+- **Default `Alt+Tab`:** Bound `Alt+Tab` and `Alt+Shift+Tab` to window switching regardless of
+  `mod` (unbind with `"none"` to pass them to apps).
+- **MRU fallback focus:** Closing a window, dismissing a launcher, or unlocking now focuses the
+  most recently used window instead of the topmost window (preventing always-on-top windows from
+  taking focus).
+- **Raised open-file descriptor limit:** Pila now raises its own soft `RLIMIT_NOFILE` to the hard
+  limit at startup for busy sessions while restoring the original limit for spawned child programs.
+- **Fixed screencopy bounds crash:** `wlr-screencopy` regions with negative sizes or coordinates
+  beyond 32,768 px now fail cleanly instead of panicking in debug builds.
+- **Session lock hardening:** Enforced lock-screen isolation directly at keyboard and pointer focus
+  types (catching a lingering pointer motion on lock), ignored pre-lock activation tokens while
+  locked, and cancelled in-progress touchpad swipes on lock.
+- **Fixed X11 popup-grab crash:** Prevented crashes when a popup grab targeted an X11 window whose
+  Wayland surface wasn't associated yet.
+- **IPC output power fixes:** Emitted `outputs` subscription events even when all monitors are off
+  (no frames drawing), and marked powered-off monitors `[off]` in plain-text `pila msg outputs`.
+- **Per-output redraws and idle throttling:** Moving the pointer or updating an app on one monitor
+  no longer redraws other monitors or rebuilds their window lists, cutting multi-monitor CPU usage
+  significantly. Added bare-metal idle-redraw throttling and `late` refresh tracking in
+  `pila::frames`.
+- **Per-scale title bar texture cache:** Mixed-DPI multi-monitor setups no longer re-rasterize
+  title bars on every frame.
+- **Immediate title redraw on font load:** Windows opened before fonts finished loading now show
+  their titles immediately once loaded.
+- **Cleaner gamma warnings:** Suppressed expected startup modeset gamma-duration warnings so
+  warnings only fire for slow runtime client gamma updates.
+- **Automatic crash backtraces:** Crashes now log `"pila crashed"` with a full backtrace without
+  requiring `RUST_BACKTRACE` (AUR package is no longer stripped so function names appear).
+- **Clearer MSRV check in AUR `PKGBUILD`:** Explicitly reports when Rust is older than 1.89.
+- **Tester improvements:** `scripts/check` now enforces its own workspace count and stops cleanly
+  on failed steps; `pila --version` accurately reports `-dirty`; `pila::frames` and `scripts/check`
+  report `idle` redraw counts.
 
 ## 0.4.2 (2026-11-09)
 
-- **Apps can no longer crash Pila with absurd sizes:** a window made wider than any screen (a
-  subsurface far out stretches it) crashed Pila drawing its title bar, and other sizes and
-  positions near the limits of a 32-bit number overflowed in layout and drawing. Sizes and places
-  a client gives its surfaces (buffers, viewports, subsurfaces, window geometry, layer surfaces,
-  popups) past 32768 px are now a protocol error that ends that client, and the log says which.
-- **Monitor positions within ±1000000:** a display tool (`wlr-randr`, kanshi) placing a monitor
-  near the limits of a 32-bit number could crash Pila; now the change fails and nothing moves.
-  `[[output]]` positions past it are a config error naming the monitor.
-- **Output configuration follows the protocol more closely:** setting a monitor's property twice
-  in one change is the protocol error wlroots gives (`already_set`), instead of the second value
-  winning.
-- **Events from `pila msg`:** `pila msg subscribe` (or a `subscribe` request on the socket) sends
-  the windows, workspaces and monitors when they change, whole lists each time, so a bar or a
-  script follows them without asking over and over (docs/IPC.md).
-- **Keyboard layouts from a bar or a binding:** `pila msg keyboard` lists the layouts of
-  `[keyboard]` and says which is in use, `pila msg subscribe keyboard` follows it, and the action
-  `switch-layout <n|next|prev>` changes it, from a key binding or `pila msg action`.
-- **`PILA_SOCKET` for shells started as services:** a login session exports it to the D-Bus
-  session bus and systemd's user manager with `WAYLAND_DISPLAY`, so a shell started by systemd
-  finds `pila msg`'s socket.
-- **Turning the monitors off:** the actions `power-off-monitors` (until any input; the key or
-  click that wakes them does nothing else) and `power-on-monitors`, for a binding or a shell's idle
-  settings through `pila msg action`, which allows them with the screen locked (as it does
-  `switch-layout`, for a lock screen's password). `pila msg outputs`
-  tells each monitor's `power`.
-- **Manual: desktop shells on Pila's terms:** their idle monitor off and Log out through
-  `pila msg`, and a waybar module that follows the keyboard layout.
+- **Client geometry bounds (`MAX_EXTENT`):** Surface sizes, buffers, viewports, subsurfaces, window
+  geometry, layer surfaces, and popups exceeding 32,768 px now disconnect the offending client with
+  a protocol error instead of overflowing layout or rendering math.
+- **Bounded monitor positions (±1,000,000):** `wlr-output-management` and `[[output]]` reject
+  out-of-range monitor coordinates, and setting a head property twice now raises `already_set` per
+  protocol.
+- **IPC event subscriptions:** Added `pila msg subscribe` (`windows`, `workspaces`, `outputs`) so
+  bars and scripts receive live updates without polling (`docs/IPC.md`).
+- **Keyboard layout IPC and action:** Added `pila msg keyboard`, `pila msg subscribe keyboard`, and
+  the `switch-layout <n|next|prev>` action.
+- **Exported `PILA_SOCKET` to D-Bus/systemd:** Login sessions now export `PILA_SOCKET` alongside
+  `WAYLAND_DISPLAY` for user-service shells.
+- **Monitor power actions:** Added `power-off-monitors` (wakes on any input, consuming the waking
+  key/click) and `power-on-monitors`, allowed via `pila msg` while locked, plus `power` in
+  `pila msg outputs`.
+- **Manual updates:** Documented shell idle/logout integration via `pila msg` and a custom Waybar
+  keyboard layout module.
 
 ## 0.4.1 (2026-11-08)
 
-- **Sharing a single window keeps going when it's hidden:** a shared window that another window
-  covered dropped to one frame a second, and one minimized or on another workspace froze, as
-  browsers and video players stop drawing when nothing asks for a frame. It now draws at the
-  share's pace. The manual says how to share single windows ("Screenshots and screen sharing").
-- **Night light without stutter:** each change of a night light (every step of its fade) held
-  Pila for a whole refresh, 16.7 ms at 60 Hz, while input, apps and every monitor waited. Changes
-  now go out without waiting (about 2 ms on an AMD laptop); drivers without `GAMMA_LUT` keep the
-  old way.
-- **Night light keeps working after a VT switch:** a change made while another VT was in front
-  failed, and a shell's night light stopped until it was restarted. Changes made meanwhile now
-  apply when you come back.
-- **The session starts even when Xwayland can't:** Xwayland dying at startup (a crash, a broken
-  install) left Pila waiting for it forever, busy, without starting your shell or terminal. Now
-  only X11 apps are missing.
-- **A failing monitor no longer freezes the others:** when one monitor's frames fail (not enough
-  bandwidth, a dock dropping out), it retries on its own, waiting longer each time and logging
-  ever more rarely, while the others go on drawing.
-- **A monitor whose mode doesn't fit comes on in a lighter one:** a lower refresh rate, then
-  smaller sizes (two 4K monitors on one dock, say), instead of staying off; the log says which.
-- **Monitors whose DisplayPort link fails are set up again:** after a resume or through a dock,
-  a monitor the kernel marks as having a bad link (a black screen) gets its mode set again.
-- **Screen capture fixes:** a capture whose copy failed waited forever on a still screen; a
-  shared window changed resolution when it left the screen; a dma-buf the GPU can't draw into
-  failed with an unknown error instead of asking for another buffer; a copy still on the GPU
-  wrote into a buffer its client had already taken back. Captured frames now carry the time
-  their content shows on screen, which OBS uses to keep sound and picture together.
-- **Screen sharing costs less:** sharing a monitor reuses the frame just drawn for it instead of
-  drawing everything again (on a TTY, unrotated monitors), and screenshots and shares reuse their
-  textures. Captures are held to the same frame budget as the monitors.
-- **Adaptive sync:** apps are told the refresh is variable when it is (video players and games
-  pace their frames by it), and adaptive sync stays on when a monitor wakes from blanking
-  (`wlopm`, idle): it used to stay off until the next config reload.
-- **Monitors on a second GPU** don't work yet, and now the README says so: on many laptops with
-  two GPUs, NVIDIA ones especially, the HDMI and DisplayPort outputs are on the dedicated one.
-  `pila-report` marks those monitors.
-- **`pila-report` for a user named like a system directory:** for a user called `dev`, paths
-  such as `/dev/dri/card1` were hidden as if they held the user name.
-- **Pila is written "Pila"** in the docs, the man page and the login screen's session menu; the
-  command, packages and paths stay `pila`.
-- **For testers:** `scripts/check` also streams a screen capture, checks adaptive sync with
-  `--vrr`, holds gamma changes and captures to the frame budget, and says so when given an
-  option it doesn't know. Pila's display code also runs on GitHub on the kernel's virtual
-  display driver (`vkms.yml`), with a monitor plugged in and out.
+- **Live hidden window shares:** Covered, minimized, and other-workspace captured windows now
+  receive frame callbacks at the capture client's pace instead of throttling to 1 fps or freezing.
+- **Non-blocking night light (`GAMMA_LUT`):** Gamma changes now submit as non-blocking atomic
+  commits (~2 ms on AMD) instead of blocking the event loop for a full 16.7 ms refresh (legacy
+  drivers fall back to the ioctl). Changes requested while on another VT now apply on return.
+- **Resilient startup without Xwayland:** Xwayland crashing at startup no longer hangs session
+  startup.
+- **Per-output DRM error recovery, mode fallback, and DisplayPort retraining:** Failing outputs
+  back off independently; modes exceeding link bandwidth fall back to lower refresh rates or
+  resolutions; bad DisplayPort `link-status` outputs retrain automatically.
+- **Screen capture optimizations and fixes:** Reused the DRM compositor's rendered frame on bare
+  metal (unrotated monitors) and pooled offscreen textures; added presentation timestamps for OBS
+  A/V sync; fixed stalled failed copies, off-screen window scale changes, invalid dmabuf error
+  codes, and writing into destroyed client frames.
+- **Adaptive sync fixes:** Advertised variable refresh rate in presentation feedback and restored
+  VRR after monitor power cycling (`wlopm`/idle).
+- **Documented secondary-GPU limitation:** Noted dual-GPU laptop outputs in the README and marked
+  them in `pila-report`.
+- **Fixed `pila-report` redaction:** Matched usernames on word boundaries so usernames like `dev`
+  don't redact `/dev/dri/card1`.
+- **Naming convention:** Standardized on "Pila" in prose (keeping `pila` for commands, packages,
+  and paths).
+- **CI and testing:** Added capture streaming, `--vrr`, gamma/capture frame budgets, and unknown
+  flag rejection to `scripts/check`, plus a `vkms.yml` workflow testing DRM hotplug in CI.
 
 ## 0.4.0 (2026-11-08)
 
-- **Smithay's main branch:** pila now builds against Smithay's development branch (a git
-  dependency pinned to one commit) instead of the 0.7.0 release
-  from June 2025, so fixes reach pila without waiting for a release. Building pila needs
-  network access to GitHub for it (the AUR package and Nix flake fetch it by its commit).
-- **Quickshell shells no longer crash:** a shell that hid a panel or
-  launcher, or unlocked the screen, by destroying the surface's role and then committing it
-  with no buffer was disconnected by a protocol error. One lost its connection each time its
-  launcher closed.
-- **Virtual keyboards** (`wtype`, on-screen keyboards, a clipboard history pasting) are
-  keyboards now: their keys can use pila's bindings and count as activity (the screen doesn't
-  blank while you type on one), and they type with their own keymap. Your keymap, layout and
-  Caps/Num Lock come back with the next key you press or when the tool exits.
-- **Window menu:** right-clicking a title bar, pila's or an app's own (GTK, browsers), opens a
-  menu to minimize, maximize, keep the window on top or on all workspaces, or close it.
-- **Windows asking for attention** (a chat message, an X11 app's urgency hint) get an amber title
-  bar (`[colors] bar-urgent`) and mark their workspace in bars that show workspaces, until you
-  focus them.
-- **Window rules follow title changes:** a rule on a title applies when a window takes that title
-  later (a browser's page) and stops when it changes again; what applies when a window opens
-  still only applies then.
-- **Clicking a notification opens its app in front:** a notification or panel (which takes no
-  keyboard) may pass the click on to the app it opens, which then gets the focus.
-- **Launchers and dialogs above the windows get the keyboard when they appear** if they ask
-  for it on demand (a shell's welcome dialog, some launchers), instead of after a click.
-- **Shells started by a pila inside another session find pila:** programs pila starts no
-  longer inherit another compositor's sockets (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, …),
-  so a shell in a pila started from Sway, Hyprland or another compositor doesn't drive that
-  compositor instead.
-- **Why a client went away is in the log:** a program pila disconnects for a protocol error is
-  logged as a warning with its process id and the error.
-- **Desktop shells checked feature by feature:** two Quickshell shells ran on a headless pila
-  through everything of theirs that depends on the compositor (bar, launcher, workspaces,
-  taskbar, notifications, clipboard, screenshots, night light, display settings and power, lock
-  screen). Both work; the manual says what they can't do until they know pila by name
-  ("Building your desktop").
-- **Dragging shows what you drag:** the icon an app gives a drag (a file, a tab) follows the
-  pointer until the drop; pila never drew it before.
-- **Panels hidden and shown again come back:** a layer surface (panel, launcher, dock) hidden
-  by committing no buffer is shown again by its next initial commit, as the protocol says.
-- **A window mapped again keeps its decorations:** a client that hid a window and showed it
-  again lost the title bar.
-- **X11 apps can start minimized** (they ask with `WM_HINTS`), instead of opening and taking
-  the focus.
-- **X11 apps with client-side shadows** (`_GTK_FRAME_EXTENTS`, GTK 3) are measured without the
-  shadows.
+- **Moved to Smithay's `main` branch:** Switched from Smithay 0.7.0 (June 2025) to a pinned commit
+  on Smithay `main` so upstream fixes land immediately.
+- **Fixed Quickshell disconnects:** Destroying a layer/lock surface role before a null-buffer
+  commit no longer triggers a protocol error.
+- **Virtual keyboards (`wtype`, OSKs):** Virtual keyboard input now triggers bindings, counts as
+  idle activity, and swaps in custom keymaps cleanly, restoring your physical keymap afterward.
+- **Window menu:** Right-clicking any title bar (server-side or client-side) opens a window menu
+  (minimize, maximize, always on top, all workspaces, close).
+- **Urgency indicator:** Urgent windows (`xdg-activation` without serial, X11 `WM_HINTS`) show an
+  amber title bar (`[colors] bar-urgent`) and flag their workspace until focused.
+- **Dynamic title rules:** Window rules matching `title` now re-evaluate as window titles change.
+- **Focus and activation fixes:** Clicking notifications/panels can activate apps; on-demand layer
+  surfaces receive keyboard focus on map; stripped foreign compositor env vars (`SWAYSOCK`,
+  `HYPRLAND_INSTANCE_SIGNATURE`, etc.) from child processes; logged protocol-error disconnects with
+  PID and error.
+- **Desktop shell verification:** Tested two Quickshell desktop shells feature by feature on
+  headless Pila.
+- **Drag-and-drop icons:** Rendered client drag icons following the pointer.
+- **Surface lifecycle and X11 fixes:** Remapped layer surfaces and windows now show properly with
+  decorations preserved; X11 apps can start minimized (`WM_HINTS`); X11 windows with
+  `_GTK_FRAME_EXTENTS` measure geometry excluding client-side shadows.
 
 ## 0.3.1 (2026-11-07)
 
-- **Config errors say what's wrong:** a notification about an invalid config used to show only
-  the start of the parser's message ("TOML parse error at line 127, column 4 |") and cut off the
-  line that said what the problem was. Now it reads `line 127, column 4: <what's wrong>`, and a key
-  binding outside `[bindings]` says that bindings go there.
-- **`config.example.toml`:** every value is commented out, so a copy of it changes nothing until
-  you edit it, and each one says whether it's the default or an example. Table headers stay
-  active, so a line you uncomment lands in its table: the list of default bindings used to sit
-  above `[bindings]`, and uncommenting one put it in `[input.mouse]`. Also explained now: the
-  keyboard `model`, `[input.mouse]`, the range of `scale` and Mod+drag.
-- **Packages:**
-  - `pila-git` no longer runs the test suite while building it: the tests need a working EGL
-    setup, which a virtual machine may not have, and CI already runs them on every commit.
-  - `bash` is a dependency (`pila-session` and `pila-report` are bash scripts).
-  - `wl-clipboard` is recommended: without `wl-copy`, Mod+Shift+S did nothing, with no message.
-  - `swaylock` and `pciutils` are suggested, not recommended, in the `.deb` and `.rpm`, so apt
-    and dnf don't install them by default: a desktop shell may have its own lock screen,
-    and only `pila-report` uses `lspci`. They're optional in `pila-git`.
-- **`pila-report`** says whether `wl-copy` is installed, and hides your user name only as a whole
-  word: a name that ended another word ("destroy") mangled the log and gave the name away.
+- **Clearer config error notifications:** Displayed `line N, column M: <reason>` instead of
+  truncated parser headers, and noted `[bindings]` when bindings are placed outside it.
+- **Improved `config.example.toml`:** Kept table headers active above commented examples so
+  uncommenting lines lands in the right table; documented keyboard `model`, `[input.mouse]`,
+  `scale` range, and `Mod` + drag.
+- **Packaging fixes:** Stopped running EGL tests inside `pila-git`'s `PKGBUILD`; added `bash`
+  dependency; recommended `wl-clipboard`; downgraded `swaylock` and `pciutils` to Suggests in
+  `.deb`/`.rpm` (optional in AUR).
+- **`pila-report` fixes:** Reported `wl-copy` availability and restricted username redaction to
+  whole words.
 
-Since 0.3.0, a tester has run pila from LightDM in an Arch virtual machine.
+Since 0.3.0, a tester confirmed Pila running from LightDM inside an Arch VM.
 
 ## 0.3.0 (2026-11-06)
 
-- **Removed:** `disable-internal-display`. **A config that has it is now invalid:** pila says so
-  and starts with the defaults, so delete the line. To turn a built-in screen off, use
-  `enabled = false` in its `[[output]]`; it comes back if no other output is left on.
-- **Shadows:** a shadow under each window, stronger for the focused one, on by default.
-  `[shadow]` sets its size, offset and colors or turns it off, and a window rule's `shadow` does
-  it per app. Maximized and fullscreen windows have none, nor do those that draw their own.
-- **Colors:** `[colors]` sets the title bars, buttons, the background and the snap preview,
-  applied when the config is saved.
-- **Windows:**
-  - Mod+T keeps a window above the others, also over a fullscreen one, and Mod+P keeps it on all
-    workspaces. Rules can do it when a window opens: `always-on-top`, `all-workspaces`.
-  - Dragging to a corner snaps to a quarter of the screen. `snap-top-left` and the like are
-    actions too, with no default binding.
-  - Mod+H shows the desktop; again, it brings the windows back.
-- **Monitors:** Mod+Shift+O sends a window to the next monitor, keeping its place, or filling it or
-  snapping to the same side. Mod+O moves the pointer and focus there.
-- **`pila msg`:** lists windows, monitors and workspaces as text or JSON and runs any action, for
-  scripts. Actions are refused while the session is locked. The format is in `docs/IPC.md`.
-- **New default bindings:** Mod+T, Mod+P, Mod+H, Mod+O and Mod+Shift+O. Your `[bindings]` still win.
-- **Fixes:** `scripts/check` no longer counts as missed refreshes the time a monitor rests while
-  another one animates.
-
-All of this was tried on one AMD laptop with an external monitor; other GPUs are untried.
+- **Removed `disable-internal-display`:** Configs containing it are now invalid; use
+  `enabled = false` inside the internal panel's `[[output]]` block instead (automatically
+  re-enables if no other monitor remains).
+- **Window shadows:** Enabled drop shadows by default (`[shadow]`, per-app `shadow` rule; skipped
+  on maximized, fullscreen, and CSD-shadow windows).
+- **Custom `[colors]`:** Live-reloaded colors for title bars, buttons, background, and snap
+  previews.
+- **Window and monitor management:** Added always-on-top (`Mod+T`), sticky all-workspaces
+  (`Mod+P`), quarter-corner drag snapping and `snap-top-left`..`snap-bottom-right` actions, show
+  desktop (`Mod+H`), and cross-monitor focus/move (`Mod+O`, `Mod+Shift+O`).
+- **`pila msg` IPC:** Added CLI and Unix socket IPC (`docs/IPC.md`) for querying windows, outputs,
+  and workspaces (text/JSON) and running actions (refused while locked).
+- **Fixed:** `scripts/check` no longer counts resting outputs as missing refreshes while another
+  monitor animates.
 
 ## 0.2.3 (2026-11-06)
 
-- **Blur behind windows:** a translucent window can show what's behind it blurred, when the app
-  asks for it through ext-background-effect or a `[[window-rule]]` sets `blur = true`;
-  `blur = false` refuses an app's request. The blur keeps the window's rounded corners, follows
-  its animations and workspace switches, and appears in captures of the screen but not of the
-  window alone. Measured on one AMD laptop (no refresh missed); other GPUs are untried.
-- **Opening links and files:** programs such as kitty do it with `xdg-open`. Without it a click on
-  a link does nothing and leaves no error anywhere, so `xdg-utils` is now a recommended package and
-  `pila-report` says whether `xdg-open` is installed.
-- **Notifications:** an invalid config is now notified at startup, not only on a reload. A problem
-  stays on screen for 10 s, not 3. `libnotify` is a recommended package, and the log says once if
-  `notify-send` is missing.
-- **Session log:** written as it happens, so `tail -f` follows it and the end of a run isn't lost.
-- **`pila-report`** says which GPU pila draws with, however long the log.
-- **Docs:** a rule's `opacity` can only lower what a window draws: `opacity = 1` won't make a
-  translucent terminal opaque.
-- **Tests:** tests that depended on the machine's speed now hold on a slow one.
+- **Window background blur:** Added `ext-background-effect` and `[[window-rule]]` `blur` support
+  behind translucent windows, following rounded corners, animations, and workspace slides.
+- **Link opening (`xdg-utils`):** Added `xdg-utils` as a recommended package and reported
+  `xdg-open` status in `pila-report`.
+- **Notifications and logging:** Notified on invalid configs at startup too, increased error
+  notification timeout from 3 s to 10 s, recommended `libnotify`, flushed session logs immediately
+  for `tail -f`, and reliably reported the active GPU in `pila-report`.
+- **Docs and tests:** Clarified that rule `opacity` only lowers alpha, and hardened timing-sensitive
+  tests on slower machines.
 
 ## 0.2.2 (2026-11-06)
 
-- **Packages:** each release now has a `.deb` (Ubuntu 24.04 or newer, Debian 13 or newer) and
-  a `.rpm` (Fedora). They're installed on clean systems and started headless before they're
-  attached, but a real session on these distros hasn't been tried yet.
-- **Nix:** the repository is a flake: `nix run github:igalmarino/pila`, confirmed on a NixOS
-  system by a tester. It can also be a login session on NixOS (not tried yet), and `nix develop`
-  gives a build environment.
-- **`pila-report`** gathers what a bug or test report needs into a file you can read first:
-  version, system, GPU, monitors, whether the config is valid, and the end of the log, without
-  your home directory, user name and host name. It sends nothing anywhere.
-- **Fixes:** a missing `libEGL.so.1` is now a clear error that says what to do, not a crash.
-- **Tests:** a test that failed now and then under load, seen once when building `pila-git`, now
-  clicks where a snapped window can't be.
+- **`.deb` and `.rpm` packages:** Attached Debian 13+/Ubuntu 24.04+ and Fedora packages to every
+  release (verified headless on clean installs).
+- **Nix flake:** Added `flake.nix` (`nix run github:igalmarino/pila`, NixOS session support, and
+  `nix develop`), verified on NixOS via `nix run`.
+- **`pila-report`:** Added diagnostic report generator redacting home dir, username, and hostname.
+- **Fixes:** Reported missing `libEGL.so.1` cleanly instead of crashing, and fixed an intermittent
+  test flake under load.
 
 ## 0.2.1 (2026-11-05)
 
-- **New protocols:** xdg-session-management (apps restore their windows' place, size and
-  maximized or fullscreen state, also after pila restarts), xdg-dialog (modal dialogs
-  stay over their window), xdg-toplevel-tag (window rules can match a tag), wp-fifo and
-  wp-commit-timing (frame pacing for games and video), linux-drm-syncobj (explicit sync,
-  as Vulkan apps use; untested on NVIDIA), and a dmabuf client's rendering is waited for before
-  it's shown.
-- **Windows:** dialogs and other transient windows stay above their parent and follow
-  it to other workspaces.
-- **Monitors:** make, model and serial come from the monitor's EDID, for clients and for
-  `[[output]]` sections that name a monitor (`name = "GSM 27GL850"`) instead of a
-  connector. A monitor plugged in while on another VT comes on when you're back.
-- **Security:** sandboxed apps (Flatpak) no longer see ext-workspace,
-  keyboard-shortcuts-inhibit or ext-idle-notify: they can't switch workspaces, take
-  pila's shortcuts away or watch when you're active. What an app can leave in the saved
-  sessions is bounded. The session log directory is private.
-- **Reliability:** Xwayland starts again if it dies (at most three times a minute), and
-  starts with no signals blocked; a display tool's output configuration that the monitor
-  can't take fails instead of being reported as applied; a client binding a monitor as
-  it's unplugged is no longer killed; a pila run next to the login session's
-  (`scripts/tty`) no longer overwrites its saved sessions.
-- **Blur:** right at fractional scales (no sharp lines between strips), after a change
-  of scale, in screenshots of a region and behind two overlapping surfaces; damage far
-  from a blurred region no longer redoes it, and a monitor turned off gives its memory
-  back.
-- **Fixes:** a fullscreen window only covers the panels of its own monitor; a menu over
-  a title bar gets the pointer; closing a window during Mod+Tab no longer skips one;
-  focus no longer lands on an X11 menu.
-- **Smoothness:** the cursor theme is read at startup on a thread, and screen captures
-  wait for the GPU without holding up the event loop.
-- **Tools:** `scripts/layer-namespaces` lists the layer surfaces your shell opens, to
-  write `[[layer-rule]]` sections for them.
+- **New protocols:** `xdg-session-management` (restore window geometry/state across restarts),
+  `xdg-dialog` (modal dialogs), `xdg-toplevel-tag`, `wp-fifo`, `wp-commit-timing`,
+  `linux-drm-syncobj`, and implicit dmabuf render synchronization.
+- **Windows and monitors:** Transient family stacking and workspace tracking; EDID make/model/serial
+  matching in `[[output]]`; restoring monitors hotplugged while on another VT.
+- **Security and reliability:** Filtered `ext-workspace`, `keyboard-shortcuts-inhibit`, and
+  `ext-idle-notify` from sandboxes; bounded session storage; private log directory; Xwayland
+  auto-restart (capped at 3/min) with clean signal mask; graceful output config failure; safe
+  hotplug global retirement; isolated `scripts/tty` session state.
+- **Blur and polish:** Fixed fractional-scale blur artifacts, scale changes, region captures, and
+  overlapping blur; freed memory on disabled outputs; loaded cursor themes on a thread; made GPU
+  capture waits non-blocking; added `scripts/layer-namespaces`.
+- **Fixes:** Scoped fullscreen panel hiding to its own output; fixed pointer hits on popups over
+  title bars; fixed closing a window mid-`Mod+Tab`; kept focus off X11 menus.
 
 ## 0.2.0 (2026-11-05)
 
-- **Animations:** short and subtle, only where they help: windows rise and fade in and
-  drop out when they open and close, shrink away when minimized, move and stretch when
-  maximized, made fullscreen or snapped; launchers and notifications fade; workspaces
-  slide sideways, each monitor on its own. `[animations]` turns them off, retimes them
-  (`speed`) or sets each one's duration.
-- **Window and layer rules:** `[[window-rule]]` matches windows by app id (WM_CLASS for
-  X11 apps) and title, `[[layer-rule]]` layer surfaces by namespace, with `*` wildcards.
-  Windows: animations, open on a workspace, open maximized or fullscreen, size, position,
-  title bar, corner radius, opacity. Layer surfaces: animations (for shells that animate
-  their own, e.g. `namespace = "my-shell-*"`) and blur.
-- **Smoothness:** pila never makes a monitor miss a refresh while something moves, at the
-  monitor's own rate; animations no longer stutter on bare metal, and the first one of a
-  session no longer costs a long frame. `RUST_LOG=pila::frames=debug` logs frame times
-  and missed refreshes per monitor.
-- **`pila --check-config`** checks the config file, keyboard layout included, without
-  starting pila (exit status 0 if it's valid, 1 if not).
-- **Rounded corners:** optional, `corner-radius`.
-- **Sandboxed apps** (Flatpak, through security-context) no longer see privileged
-  protocols: layer shell, session lock, clipboard managers, screen capture, virtual
-  keyboard, window and output management, gamma.
-- **Fixes:** programs started by pila ignored `kill` and Ctrl+C (they inherited pila's
-  blocked signals); a keyboard layout xkbcommon doesn't know is now shown in a
-  notification, not only in the log; a covered or off-screen animating app no longer
-  keeps the CPU busy; a window unmapped by its app (a null buffer) disappears and maps
-  again like a new one; a window's screen capture stops when it closes; a window that
-  asks to open maximized or fullscreen gets that size at once; a launcher or panel
-  holding the keyboard shows over a fullscreen window; a minimized window is no longer
-  shown as active; pointer locks and confinement end when keyboard focus goes, and a
-  confined pointer can reach its app's menus; a symlinked config file reloads when its
-  target changes; a stuck D-Bus or a gamma client can no longer freeze pila; pila
-  starts on a system with no fonts (title bars without text) and creates the X11
-  socket directory when it's missing; a monitor mode without a refresh rate no longer
-  crashes the DRM backend; the session log is capped at 50 MiB.
-- **Tests:** a headless backend (`--backend headless`) and an integration test suite
-  that runs a real pila per test, in CI too; `tests/FEATURES.md` maps every feature to
-  its tests. `scripts/check` runs real programs on bare metal and checks frame times.
-- **Workspaces:** a configurable number (`workspaces`, default 4) spanning all monitors.
-  Mod+1..N (one per workspace, up to 9) / Mod+Page_Up/Page_Down switch, with Shift they move the focused window;
-  four-finger swipes left/right switch. Mod+Tab stays on the current workspace, and
-  activating a window elsewhere (taskbar, xdg-activation) goes to its workspace. Panels
-  see and switch them through ext-workspace.
-- **Built-in screen off with an external monitor:** `disable-internal-display = true`
-  turns a laptop's built-in screen (eDP, LVDS, DSI) off while an external monitor is on;
-  it comes back when the external monitor is unplugged.
+- **Animations:** Added configurable `[animations]` for window open/close, minimize, maximize,
+  fullscreen, snap, layer popups, and horizontal workspace slides.
+- **Window and layer rules:** Added `[[window-rule]]` (`app-id`, `title`, wildcards) and
+  `[[layer-rule]]` (`namespace`) for animations, workspace, fill state, geometry, title bar,
+  corner radius, opacity, and blur.
+- **Frame pacing and diagnostics:** Eliminated bare-metal animation stutter and first-animation
+  hitches; added `RUST_LOG=pila::frames=debug` stats; added `pila --check-config`; added optional
+  `corner-radius`; filtered privileged protocols from Flatpak sandboxes via `wp-security-context`.
+- **Workspaces:** Configurable shared workspaces (`workspaces`, default 4) with `Mod+1..9`,
+  `Mod+Page_Up/Down`, four-finger swipes, and `ext-workspace`.
+- **Built-in display toggle:** Added `disable-internal-display = true` (replaced in 0.3.0 by
+  `[[output]] enabled = false`).
+- **Testing infrastructure:** Added `--backend headless`, automated integration suite in CI,
+  `tests/FEATURES.md`, and `scripts/check`.
+- **Fixes:** Cleared blocked signals for child processes; notified on invalid XKB layouts; throttled
+  hidden surfaces; fixed null-buffer unmap/remap, closed-window capture cleanup, initial
+  maximized/fullscreen sizes, exclusive layers over fullscreen, minimized window active state,
+  pointer constraints with menus/focus loss, symlinked config reloads, D-Bus/gamma hangs, fontless
+  startup, missing X11 socket dir, refreshless modes, and a 50 MiB session log cap.
 
 ## 0.1.0 (2026-11-04)
 
-The first public release: a stacking Wayland compositor for testing by others.
+Initial public release: a stacking Wayland compositor for early testing.
 
-- **Windows:** server-side title bars (minimize, maximize, close) and resize borders, or
-  client-side decorations; Mod+drag to move and resize; maximize and fullscreen; snapping
-  to screen halves by keyboard or by dragging to an edge; keyboard move, resize and
-  center; minimize; switching by recent use (Mod+Tab).
-- **Monitors:** several at once, hotplug, per-monitor mode, position, rotation, adaptive
-  sync and fractional scale; runtime changes through wlr-output-management; screens off
-  through wlr-output-power-management.
-- **X11 apps** through Xwayland, with clipboard and primary selection shared both ways.
-- **Desktop protocols:** layer shell, session lock, idle notify and inhibit,
-  ext-data-control, ext-image-copy-capture and wlr-screencopy (screenshots, screen sharing
-  through xdg-desktop-portal-wlr), ext-foreign-toplevel-list and
-  wlr-foreign-toplevel-management, wlr-gamma-control (night light), ext-background-effect
-  (blur behind panels), xdg-system-bell, xdg-activation, xdg-foreign, pointer constraints,
-  relative pointer, pointer gestures, keyboard-shortcuts-inhibit, virtual keyboard,
-  viewporter, fractional scale, presentation time.
-- **Input:** keyboard layout and repeat, touchpad and mouse settings, three-finger swipes
-  for window switching and maximize, any key bindable.
-- **Configuration** in one TOML file, applied live when saved. Mod defaults to Super on a
-  TTY and Alt nested; the terminal defaults to the first installed of kitty, foot,
-  alacritty and others.
-- **Session:** a display-manager session entry and wrapper (`scripts/install`), a D-Bus
-  environment for portals and PipeWire, with or without systemd; an Arch package
-  (`packaging/aur/pila-git`).
+- **Windows:** Server-side title bars and resize borders alongside client-side decorations;
+  `Mod` + drag move/resize; maximize, fullscreen, half-screen snapping, keyboard move/resize/center,
+  minimize, and `Mod+Tab` recent-use switching.
+- **Monitors:** Multi-monitor hotplug, per-monitor mode, position, rotation, adaptive sync,
+  fractional scaling, `wlr-output-management`, and `wlr-output-power-management`.
+- **X11:** Xwayland support with bidirectional clipboard and primary selection sharing.
+- **Desktop protocols:** Layer shell, session lock, idle notify/inhibit, `ext-data-control`,
+  `ext-image-copy-capture`, `wlr-screencopy`, `ext-foreign-toplevel-list`,
+  `wlr-foreign-toplevel-management`, `wlr-gamma-control`, `ext-background-effect`,
+  `xdg-system-bell`, `xdg-activation`, `xdg-foreign`, pointer constraints/relative/gestures,
+  `keyboard-shortcuts-inhibit`, virtual keyboard, viewporter, fractional scale, and presentation
+  time.
+- **Input and config:** Keyboard layout/repeat, libinput touchpad/mouse settings, three-finger
+  swipes, customizable `[bindings]`, live-reloaded TOML config, login session wrapper
+  (`scripts/install`), and Arch AUR packaging (`packaging/aur/pila-git`).

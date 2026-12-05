@@ -4,14 +4,11 @@
 mod common;
 
 use common::client::states;
+use common::client::Decorations;
 use common::*;
 use std::time::Duration;
 
 const BAR: i64 = 28;
-
-fn geometry(pila: &mut TestPila, app_id: &str) -> (i64, i64, i64, i64) {
-    rect(&pila.window(app_id)["geometry"])
-}
 
 #[test]
 fn a_client_can_maximize_and_unmaximize_itself() {
@@ -19,7 +16,7 @@ fn a_client_can_maximize_and_unmaximize_itself() {
     let client = pila.client();
     let a = client.window("a").size(400, 300).create();
     pila.wait_focus("a");
-    let before = geometry(&mut pila, "a");
+    let before = pila.geometry("a");
     client.request(a, |t| t.set_maximized());
     client.wait_configure(a, "maximized", |c| {
         c.has(states::MAXIMIZED) && c.size == (1280, 772)
@@ -42,7 +39,7 @@ fn a_client_can_go_fullscreen_and_back() {
     let client = pila.client();
     let a = client.window("a").size(400, 300).create();
     pila.wait_focus("a");
-    let before = geometry(&mut pila, "a");
+    let before = pila.geometry("a");
     client.request(a, |t| t.set_fullscreen(None));
     client.wait_configure(a, "fullscreen", |c| {
         c.has(states::FULLSCREEN) && c.size == (1280, 800)
@@ -62,7 +59,7 @@ fn fullscreen_over_maximized_comes_back_maximized() {
     let client = pila.client();
     let a = client.window("a").size(400, 300).create();
     pila.wait_focus("a");
-    let before = geometry(&mut pila, "a");
+    let before = pila.geometry("a");
     pila.combo("Super+m");
     pila.wait("maximized", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 1280
@@ -114,6 +111,38 @@ fn a_window_that_opens_fullscreen_fills_the_output() {
     });
 }
 
+/// Maximized, a window fills the output it is mostly on, the one it is
+/// listed on, even when its middle falls where no output is (beside a
+/// shorter one), which used to send it to the first output.
+#[test]
+fn maximizing_fills_the_output_the_window_is_mostly_on() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x720,B:1920x1080".into()),
+        config: "[[window-rule]]\napp-id = \"a\"\ntitle-bar = false\n\
+                 size = [1400, 300]\nposition = [400, 700]\n"
+            .into(),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let a = client.window("a").create();
+    pila.wait_focus("a");
+    // 880 x 20 on A, 520 x 300 on B; its middle (1100, 850) on neither.
+    let state = pila.wait("placed across both", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (400, 700, 1400, 300)
+    });
+    assert_eq!(window_in(&state, "a").unwrap()["output"], "B");
+    client.request(a, |t| t.set_maximized());
+    let state = pila.wait("maximized and drawn so", |s| {
+        let window = window_in(s, "a").unwrap();
+        window["maximized"] == true && rect(&window["geometry"]).2 != 1400
+    });
+    assert_eq!(
+        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        (1280, 0, 1920, 1080),
+        "maximized on B"
+    );
+}
+
 #[test]
 fn fullscreen_on_a_named_output() {
     let mut pila = TestPila::start_with(Options {
@@ -160,7 +189,7 @@ fn a_maximized_window_keeps_its_restore_geometry_across_workspaces() {
     let client = pila.client();
     client.window("a").size(400, 300).create();
     pila.wait_focus("a");
-    let before = geometry(&mut pila, "a");
+    let before = pila.geometry("a");
     pila.combo("Super+m");
     pila.wait("maximized", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 1280
@@ -181,7 +210,7 @@ fn maximizing_a_snapped_window_restores_to_before_the_snap() {
     let client = pila.client();
     client.window("a").size(400, 300).create();
     pila.wait_focus("a");
-    let before = geometry(&mut pila, "a");
+    let before = pila.geometry("a");
     pila.combo("Super+Left");
     pila.wait("snapped", |s| {
         window_in(s, "a").unwrap()["geometry"]["w"] == 640
@@ -206,6 +235,31 @@ fn toplevel_bounds_are_the_usable_area() {
     client.wait("bounds", |s| s.windows[a.0].bounds.is_some());
     let bounds = client.with_window(a, |w| w.bounds).unwrap();
     assert!(bounds.0 <= 1280 && bounds.1 <= 800, "{bounds:?}");
+}
+
+/// A window Pila draws a title bar on is told the room under the bar: one
+/// that fills its bounds (Qt, kitty) keeps its bottom edge on the screen.
+/// One that draws its own decorations gets the whole area.
+#[test]
+fn toplevel_bounds_leave_room_for_pilas_title_bar() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let ssd = client
+        .window("ssd")
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_window("ssd");
+    let csd = client
+        .window("csd")
+        .decorations(Decorations::Client)
+        .create();
+    pila.wait_window("csd");
+    client.roundtrip();
+    assert_eq!(
+        client.with_window(ssd, |w| w.bounds),
+        Some((1280, 800 - 28))
+    );
+    assert_eq!(client.with_window(csd, |w| w.bounds), Some((1280, 800)));
 }
 
 /// A click on a snapped or maximized window's title bar, without moving,
@@ -367,4 +421,212 @@ fn a_fill_before_the_app_redraws_comes_back_to_the_size_asked_for() {
         let g = rect(&window_in(s, "a").unwrap()["geometry"]);
         (g.2, g.3) == (before.2, before.3)
     });
+}
+
+/// A window of a fixed size (its minimum is its maximum: a dialog that can't
+/// be resized) isn't maximized or snapped, by a binding, a double click on
+/// its title bar, a drag to the top edge or its own request (answered with
+/// a configure all the same); fullscreen still works. Its title bar has no
+/// maximize button: the minimize one is in its place.
+#[test]
+fn a_window_of_a_fixed_size_isnt_maximized_or_snapped() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    let before = pila.geometry("a");
+    let (x, y, _, _) = before;
+    let unchanged = |s: &Value| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && w["snapped"].is_null() && rect(&w["geometry"]) == before
+    };
+    pila.combo("Super+m");
+    pila.combo("Super+Left");
+    pila.combo("Super+Up");
+    let (bar_x, bar_y) = ((x + 20) as f64, (y - BAR / 2) as f64);
+    pila.click_at(bar_x, bar_y);
+    pila.click_at(bar_x, bar_y);
+    pila.settle();
+    let state = pila.state();
+    assert!(unchanged(&state), "{}", window_in(&state, "a").unwrap());
+    let configures = client.lock().windows[a.0].configures.len();
+    client.request(a, |t| t.set_maximized());
+    client.wait("a configure all the same", |s| {
+        s.windows[a.0].configures.len() > configures
+    });
+    // Dragged by its title bar to the top edge.
+    pila.move_to(bar_x, bar_y);
+    pila.press("left");
+    pila.move_to(640.0, 0.0);
+    pila.release("left");
+    pila.settle();
+    pila.wait("back where it was dropped", |s| {
+        let w = window_in(s, "a").unwrap();
+        w["maximized"] == false && w["snapped"].is_null()
+    });
+    assert!(!client.lock().windows[a.0]
+        .configures
+        .iter()
+        .any(|c| c.has(states::MAXIMIZED)));
+    // Its title bar: close, then minimize where maximize would be.
+    let (x, y, w, _) = pila.geometry("a");
+    pila.click_at((x + w - 36 - 18) as f64, (y - BAR / 2) as f64);
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+}
+
+/// Fullscreen still fills the output for a window of a fixed size.
+#[test]
+fn a_window_of_a_fixed_size_still_goes_fullscreen() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    client.request(a, |t| t.set_fullscreen(None));
+    client.wait_configure(a, "fullscreen", |c| {
+        c.has(states::FULLSCREEN) && c.size == (1280, 800)
+    });
+}
+
+/// A fullscreen window that stays smaller than the output (a game of a
+/// fixed size) is centered on it, with black around it, as xdg-shell asks;
+/// a click on the black reaches no window below.
+#[test]
+fn a_fullscreen_window_smaller_than_the_output_is_centered_on_black() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client
+        .window("below")
+        .size(1000, 700)
+        .color([0xff, 0x20, 0x80, 0x20])
+        .create();
+    pila.wait_focus("below");
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    // It keeps drawing at its own size, whatever the configure says.
+    client.set_auto_draw(a, false);
+    client.request(a, |t| t.set_fullscreen(None));
+    client.wait_configure(a, "fullscreen", |c| c.has(states::FULLSCREEN));
+    client.draw(a, Some((400, 300)));
+    pila.wait("a centered", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (440, 250, 400, 300)
+    });
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    pila.wait_pixel(1270.0, 790.0, [0, 0, 0, 255]);
+    pila.settle();
+    client.roundtrip();
+    pila.click_at(10.0, 10.0);
+    pila.stays(
+        "a keeps the focus",
+        std::time::Duration::from_millis(300),
+        |s| s["focused"] == "a",
+    );
+    // A game that changes its resolution is centered again, and once it
+    // fills the output, there's no black left.
+    client.draw(a, Some((640, 480)));
+    pila.wait("a centered again", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (320, 160, 640, 480)
+    });
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    client.draw(a, Some((1280, 800)));
+    pila.wait("a fills the output", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 0, 1280, 800)
+    });
+    pila.wait_pixel_is(10.0, 10.0, "a's own", |px| px != [0, 0, 0, 255]);
+    client.draw(a, Some((400, 300)));
+    pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
+    // Back out of fullscreen: no black left behind.
+    client.set_auto_draw(a, true);
+    client.request(a, |t| t.unset_fullscreen());
+    pila.wait_pixel_is(10.0, 10.0, "not black", |px| px != [0, 0, 0, 255]);
+}
+
+/// A window whose minimum size grew while it was maximized (an app showing
+/// a panel it needs room for) is restored at least that big, and inside the
+/// output, not at its old size spilling past the edge.
+#[test]
+fn a_window_restored_after_its_minimum_grew_gets_that_minimum() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    // Near the bottom-right corner.
+    pila.combo("Super+m");
+    client.wait_configure(a, "maximized", |c| c.has(states::MAXIMIZED));
+    pila.settle();
+    client.request(a, |t| t.set_min_size(900, 700));
+    client.surface(a).commit();
+    client.roundtrip();
+    pila.settle();
+    pila.combo("Super+m");
+    client.wait_configure(a, "restored at the new minimum", |c| {
+        !c.has(states::MAXIMIZED) && c.size.0 >= 900 && c.size.1 >= 700
+    });
+    let state = pila.wait("restored", |s| {
+        window_in(s, "a").unwrap()["maximized"] == false
+            && window_in(s, "a").unwrap()["geometry"]["w"] == 900
+    });
+    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    assert!(
+        x >= 0 && y >= BAR && x + w <= 1280 && y + h <= 800,
+        "{x},{y} {w}x{h}"
+    );
+}
+
+/// A maximized window that answers every configure with a buffer a little
+/// larger than asked (Chromium does, by a pixel or two): each configure,
+/// one per focus change, still asks for the maximized size, not for what it
+/// last drew, so it never grows a step at a time.
+#[test]
+fn a_maximized_window_drawing_a_little_larger_each_time_doesnt_grow() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("other").create();
+    pila.wait_focus("other");
+    let a = client.window("a").maximized().create();
+    pila.wait_focus("a");
+    let full = client
+        .wait_configure(a, "maximized", |c| c.has(states::MAXIMIZED))
+        .size;
+    client.set_auto_draw(a, false);
+    client.draw(a, Some((full.0 + 2, full.1 + 2)));
+    for _ in 0..10 {
+        let before = client.configures(a).len();
+        pila.combo("Super+Tab");
+        client.wait("a configure for the focus change", |s| {
+            s.windows[a.0].configures.len() > before
+        });
+        let (w, h) = client.last_configure(a).size;
+        client.draw(a, Some((w + 2, h + 2)));
+    }
+    client.roundtrip();
+    pila.settle();
+    for configure in client.configures(a) {
+        assert!(
+            !configure.has(states::MAXIMIZED) || configure.size == full,
+            "{:?} instead of {full:?}",
+            configure.size
+        );
+    }
+    let (_, _, w, h) = pila.geometry("a");
+    assert!(
+        w <= i64::from(full.0) + 2 && h <= i64::from(full.1) + 2,
+        "grew to {w}x{h} from {full:?}"
+    );
 }

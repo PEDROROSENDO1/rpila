@@ -7,6 +7,9 @@
 //!
 //! Requests (`cmd` and its fields):
 //! - `state`: `Pila::state_json` (`introspect.rs`).
+//! - `invariants`: what `PILA_HEADLESS_CHECK_INVARIANTS` would find wrong right
+//!   now (`headless::broken_invariant`), as `broken` (a string, or null), so a
+//!   test can check after each step instead of waiting out the grace.
 //! - `key` `key` (a keysym name such as `Super_L`, `Return`, `q`, or
 //!   `code:<xkb keycode>`), `state` (`press`, `release`, `tap`).
 //! - `combo` `keys` (`Super+Shift+q`): press in order, release in reverse.
@@ -23,6 +26,9 @@
 //! - `output_add` `spec` (`NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]]`),
 //!   `output_remove` `name`.
 //! - `output_fail_next`: the next time outputs are applied, the backend fails.
+//! - `lid` `closed`: a laptop's lid switch, as libinput reports it.
+//! - `fonts_release`: put fonts held by `PILA_HEADLESS_HOLD_FONTS=1` in place
+//!   (`text::release_held`).
 //! - `spawn` `command`: run a command as a binding would.
 //! - `release_keys`: release every held key, as the nested backend does when
 //!   its window loses the keyboard (`Pila::release_all_keys`).
@@ -44,7 +50,7 @@ use std::{
 
 use serde_json::{json, Value};
 use smithay::{
-    backend::input::{AxisSource, ButtonState, InputEvent, KeyState, Keycode},
+    backend::input::{AxisSource, ButtonState, InputEvent, KeyState, Keycode, SwitchState},
     input::keyboard::{xkb, Layout},
     reexports::calloop::{generic::Generic, Interest, Mode, PostAction},
     utils::{Physical, Rectangle},
@@ -173,6 +179,7 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
     let cmd = str_field(request, "cmd")?;
     let result = match cmd {
         "state" => return Ok(state.state_json()),
+        "invariants" => return Ok(json!({ "broken": headless::broken_invariant(state) })),
         "key" => {
             let keycode = keycode(state, str_field(request, "key")?)?;
             match request
@@ -276,10 +283,31 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
             }
             json!({})
         }
+        // A laptop's lid closed or opened, as libinput's lid switch says.
+        "lid" => {
+            let closed = request
+                .get("closed")
+                .and_then(Value::as_bool)
+                .ok_or("lid needs closed: true or false")?;
+            let event = headless::SwitchEvent {
+                time: event_time(),
+                state: if closed {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
+            };
+            state.process_input_event(InputEvent::<TestInput>::SwitchToggle { event });
+            json!({})
+        }
         "output_remove" => {
             if !headless::remove_output(state, str_field(request, "name")?) {
                 return Err("no such output".into());
             }
+            json!({})
+        }
+        "fonts_release" => {
+            crate::text::release_held();
             json!({})
         }
         "output_fail_next" => {
@@ -352,6 +380,11 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
                 pointer.frame(state);
             });
             state.wake.ping();
+            json!({})
+        }
+        "dmabuf_feedback" => {
+            let scanout = request["scanout"].as_bool().unwrap_or(false);
+            headless::set_surface_feedback(state, scanout)?;
             json!({})
         }
         "quit" => {

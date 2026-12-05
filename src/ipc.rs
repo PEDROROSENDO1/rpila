@@ -9,13 +9,15 @@
 //! when asked for.
 //!
 //! A client may `subscribe` to events: whole snapshots of the windows,
-//! workspaces, outputs, keyboard layouts, colors or the window switch, sent
-//! first as they are and then whenever one changes (`Pila::send_ipc_events`,
-//! from `after_frames`, where the taskbars hear about windows too; the layouts
-//! every loop iteration, `send_keyboard_events`; the switch in the iteration it
-//! changed, `send_switch_events`; the colors when the config is applied,
-//! `send_colors_event`). A change that may come with no frame at all (the
-//! monitors turned off) sends them anyway (`ipc_events_due`). Each subscriber
+//! workspaces, outputs, keyboard layouts, colors, the window switch, captures
+//! or whether the config file is in use, sent first as they are and then
+//! whenever one changes (`Pila::send_ipc_events`, from `after_frames`, where
+//! the taskbars hear about windows too; the layouts every loop iteration,
+//! `send_keyboard_events`; the switch in the iteration it changed,
+//! `send_switch_events`; the colors when the config is applied,
+//! `send_colors_event`; the config when it's read again, `send_config_event`).
+//! A change that may come with no frame at all (the monitors turned off) sends
+//! them anyway (`ipc_events_due`). Each subscriber
 //! keeps the last snapshot it got of each kind; with none, nothing is built.
 
 use std::{
@@ -42,16 +44,16 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::Action,
+    fill::fill_state,
     foreign_toplevel::{identifier, title_and_app_id},
     snap,
     stacking::{is_always_on_top, is_on_all_workspaces},
-    state::{close_window, fill_state},
     workspaces::is_override_redirect,
     Pila,
 };
 
 /// Raised when a field is removed or changes meaning; adding one doesn't.
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 /// The longest request. Longer means a client that's wrong.
 const MAX_REQUEST: usize = 64 * 1024;
 /// How much a client may leave unread before it's disconnected.
@@ -109,20 +111,27 @@ pub fn init(state: &mut Pila) {
     }
 }
 
+/// The IPC socket's name in `$XDG_RUNTIME_DIR` for the Wayland socket
+/// `display`: `pila-<display>.sock`, where `pila msg` looks for it.
+pub(crate) fn socket_file_name(display: impl AsRef<std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut name = std::ffi::OsString::from("pila-");
+    name.push(display);
+    name.push(".sock");
+    name
+}
+
 fn open(state: &mut Pila) -> std::io::Result<()> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is not set"))?;
-    let mut name = std::ffi::OsString::from("pila-");
-    name.push(&state.socket_name);
-    name.push(".sock");
-    let path = dir.join(name);
+    let path = dir.join(socket_file_name(&state.socket_name));
     // Left by a pila that crashed: the Wayland socket's name is ours now.
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let clients = Rc::new(Cell::new(0));
+    let mut spare = crate::accept::Spare::new("an IPC client");
     state
         .loop_handle
         .insert_source(
@@ -134,11 +143,12 @@ fn open(state: &mut Pila) -> std::io::Result<()> {
                             debug!("IPC: too many clients");
                             drop(stream);
                         }
-                        Ok((stream, _)) => add_client(state, stream, &clients),
+                        Ok((stream, _)) => add_client(state, stream, &clients, &mut spare),
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(err) => {
-                            warn!(?err, "IPC: accept failed");
-                            break;
+                            if !spare.failed(&err, || listener.accept().map(|_| true)) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -158,13 +168,24 @@ pub fn close(state: &Pila) {
     }
 }
 
-fn add_client(state: &mut Pila, stream: UnixStream, clients: &Rc<Cell<usize>>) {
+fn add_client(
+    state: &mut Pila,
+    stream: UnixStream,
+    clients: &Rc<Cell<usize>>,
+    spare: &mut crate::accept::Spare,
+) {
     if let Err(err) = stream.set_nonblocking(true) {
         warn!(?err, "IPC: client setup failed");
         return;
     }
-    let Ok(source) = stream.try_clone() else {
-        return;
+    // Taken with the last free descriptor, there's none left for the copy
+    // its source reads: turned away as if `accept` had failed.
+    let source = match stream.try_clone() {
+        Ok(source) => source,
+        Err(err) => {
+            spare.turned_away(&err);
+            return;
+        }
     };
     clients.set(clients.get() + 1);
     let client = Rc::new(RefCell::new(Client {
@@ -324,6 +345,16 @@ pub enum Request {
     Close(String),
     /// By the window's id; `Focus` brings it back.
     Minimize(String),
+    /// The screen shares remembered for apps (`screen_grants.rs`).
+    ScreenShares,
+    /// Forget one, by its id, or all of them (`None`).
+    ForgetScreenShare(Option<String>),
+    /// What keeps the screen on now (`idle.rs`).
+    IdleInhibitors,
+    /// What's capturing the screen now (`capture_indicator.rs`).
+    Captures,
+    /// Whether the config file is in use, and its warnings.
+    Config,
 }
 
 /// A line of the protocol as a request, or why it isn't one. Reads it and
@@ -361,6 +392,14 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
         "focus" => Request::Focus(string_field(&request, "id")?.to_string()),
         "close" => Request::Close(string_field(&request, "id")?.to_string()),
         "minimize" => Request::Minimize(string_field(&request, "id")?.to_string()),
+        "screen-shares" => Request::ScreenShares,
+        "forget-screen-share" => Request::ForgetScreenShare(match request.get("all") {
+            Some(Value::Bool(true)) => None,
+            _ => Some(string_field(&request, "id")?.to_string()),
+        }),
+        "idle-inhibitors" => Request::IdleInhibitors,
+        "captures" => Request::Captures,
+        "config" => Request::Config,
         other => return Err(format!("unknown request {other:?}")),
     })
 }
@@ -379,6 +418,7 @@ fn handle(
         }
         Request::Keyboard => Ok(json!({ "protocol": PROTOCOL, "layouts": state.ipc_layouts() })),
         Request::Colors => Ok(json!({ "protocol": PROTOCOL, "colors": state.ipc_colors() })),
+        Request::Config => Ok(json!({ "protocol": PROTOCOL, "config": state.ipc_config() })),
         Request::Switch => Ok(json!({ "protocol": PROTOCOL, "switch": state.ipc_switch() })),
         Request::Subscribe(kinds) => {
             state.subscribe(client, kinds);
@@ -407,7 +447,8 @@ fn handle(
             Ok(json!({}))
         }
         Request::Close(id) => {
-            close_window(&named_window(state, &id)?);
+            let window = named_window(state, &id)?;
+            state.request_close(&window);
             Ok(json!({}))
         }
         Request::Minimize(id) => {
@@ -415,6 +456,34 @@ fn handle(
             state.minimize_window(&window);
             Ok(json!({}))
         }
+        Request::ScreenShares => Ok(json!({
+            "protocol": PROTOCOL,
+            "screen_shares": state.ipc_screen_shares(),
+        })),
+        // Forgetting what isn't read yet would forget nothing, and it would
+        // be back once read.
+        Request::ForgetScreenShare(_) if !state.screen_grants_read() => Err(
+            "the remembered screen shares are not read yet: Pila reads them once it serves \
+             the desktop portal"
+                .to_string(),
+        ),
+        // Forgetting takes access away: allowed while locked too.
+        Request::ForgetScreenShare(Some(id)) => match state.forget_screen_grant(&id) {
+            true => Ok(json!({})),
+            false => Err(format!("no screen share remembered as {id:?}")),
+        },
+        Request::ForgetScreenShare(None) => {
+            Ok(json!({ "forgotten": state.forget_screen_grants() }))
+        }
+        Request::IdleInhibitors => Ok(json!({
+            "protocol": PROTOCOL,
+            "idle_inhibitors": state.ipc_idle_inhibitors(),
+        })),
+        Request::Captures => Ok(json!({
+            "protocol": PROTOCOL,
+            "captures": state.ipc_captures(),
+            "last": state.ipc_last_capture(),
+        })),
     }
 }
 
@@ -440,16 +509,20 @@ pub enum Kind {
     Keyboard,
     Colors,
     Switch,
+    Captures,
+    Config,
 }
 
 impl Kind {
-    const ALL: [Kind; 6] = [
+    const ALL: [Kind; 8] = [
         Kind::Windows,
         Kind::Workspaces,
         Kind::Outputs,
         Kind::Keyboard,
         Kind::Colors,
         Kind::Switch,
+        Kind::Captures,
+        Kind::Config,
     ];
     /// Built after frames are drawn; the rest every loop iteration.
     const AFTER_FRAMES: [Kind; 3] = [Kind::Windows, Kind::Workspaces, Kind::Outputs];
@@ -462,6 +535,8 @@ impl Kind {
             Kind::Keyboard => "keyboard",
             Kind::Colors => "colors",
             Kind::Switch => "switch",
+            Kind::Captures => "captures",
+            Kind::Config => "config",
         }
     }
 
@@ -585,6 +660,24 @@ impl Pila {
         self.send_events_of(&[Kind::Colors]);
     }
 
+    /// The config was read again (`reload_config`): to its subscribers if
+    /// whether it's in use, or its warnings, changed.
+    pub fn send_config_event(&mut self) {
+        self.send_events_of(&[Kind::Config]);
+    }
+
+    /// Whether the config file is in use (`error`: why not, `null` if it
+    /// is) and the warnings of the one in use.
+    fn ipc_config(&self) -> Value {
+        json!({ "error": self.config_error, "warnings": self.config.warnings })
+    }
+
+    /// What's capturing changed (`capture_indicator.rs`): to its
+    /// subscribers at once, since an ending capture may draw nothing.
+    pub fn send_captures_event(&mut self) {
+        self.send_events_of(&[Kind::Captures]);
+    }
+
     /// The window switch started, stepped, lost a window or ended: its
     /// subscribers hear of it at the end of this loop iteration
     /// (`send_switch_events`), drawn or not, since a switch can end with
@@ -680,10 +773,16 @@ impl Pila {
             Kind::Keyboard => Value::Array(self.ipc_layouts()),
             Kind::Colors => self.ipc_colors(),
             Kind::Switch => self.ipc_switch(),
+            Kind::Captures => Value::Array(self.ipc_captures()),
+            Kind::Config => self.ipc_config(),
         };
         let mut event = serde_json::Map::new();
         event.insert("event".into(), kind.name().into());
         event.insert(kind.field().into(), value);
+        // As the request answers it.
+        if kind == Kind::Captures {
+            event.insert("last".into(), self.ipc_last_capture());
+        }
         Value::Object(event).to_string()
     }
 
@@ -763,6 +862,7 @@ impl Pila {
             "always_on_top": is_always_on_top(window),
             "all_workspaces": is_on_all_workspaces(window),
             "urgent": crate::urgency::is_urgent(window),
+            "not_responding": crate::not_responding::is_not_responding(window),
             "x11": window.x11_surface().is_some(),
         }))
     }
@@ -815,25 +915,13 @@ impl Pila {
     /// `[colors]` as the config writes them (`#rrggbb`, or `#rrggbbaa` when
     /// translucent), named with `_` for `-`.
     fn ipc_colors(&self) -> Value {
-        let c = &self.config.colors;
-        let opaque = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
-        let colors = [
-            ("bar", c.bar),
-            ("bar_inactive", c.bar_inactive),
-            ("bar_urgent", c.bar_urgent),
-            ("icon", opaque(c.icon)),
-            ("icon_inactive", opaque(c.icon_inactive)),
-            ("hover", opaque(c.hover)),
-            ("hover_icon", opaque(c.hover_icon)),
-            ("close_hover", opaque(c.close_hover)),
-            ("close_hover_icon", opaque(c.close_hover_icon)),
-            ("background", c.background),
-            ("snap_preview", c.snap_preview),
-        ];
+        // The config's keys, in snake case as the rest of the IPC.
         Value::Object(
-            colors
+            self.config
+                .colors
+                .named()
                 .into_iter()
-                .map(|(name, color)| (name.to_string(), hex(color).into()))
+                .map(|(name, color)| (name.replace('-', "_"), hex(color).into()))
                 .collect(),
         )
     }

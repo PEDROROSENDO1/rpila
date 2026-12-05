@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use std::time::Duration;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 /// Windows `names` opened in order (the last one focused).
 fn windows(names: &[&str]) -> (TestPila, Client, Vec<common::client::Window>) {
@@ -144,6 +145,93 @@ fn holding_mod_and_tapping_tab_goes_further_back() {
     pila.key_release("Super");
     let state = pila.wait("the switch to end", |s| s["switch"].is_null());
     assert_eq!(history(&state), vec!["b", "c", "a"]);
+}
+
+/// A window only passed over during Mod+Tab keeps its urgency: the user
+/// didn't stop there. The one switched to loses it.
+#[test]
+fn a_window_passed_over_during_mod_tab_stays_urgent() {
+    let mut pila = TestPila::start();
+    let first = pila.client();
+    first.window("a").create();
+    pila.wait_focus("a");
+    let chat = pila.client();
+    let b = chat.window("b").create();
+    pila.wait_focus("b");
+    first.window("c").create();
+    pila.wait_focus("c");
+    // b, of another app, asks for attention: urgent, not focused.
+    let activation: XdgActivationV1 = chat.bind("xdg_activation_v1", 1);
+    let token = activation.get_activation_token(&chat.qh, "token".into());
+    token.commit();
+    chat.flush();
+    chat.wait_logged("token", "Done");
+    let text = chat.logged("token").last().unwrap().clone();
+    let token = text.split('"').nth(1).expect("a token string").to_string();
+    activation.activate(token, &chat.surface(b));
+    chat.flush();
+    pila.wait("b urgent", |s| window_in(s, "b").unwrap()["urgent"] == true);
+
+    pila.key_press("Super");
+    pila.key("Tab");
+    pila.wait_focus("b");
+    pila.key("Tab");
+    pila.wait_focus("a");
+    pila.key_release("Super");
+    let state = pila.wait("the switch to end", |s| s["switch"].is_null());
+    assert_eq!(state["focused"], "a");
+    assert_eq!(window_in(&state, "b").unwrap()["urgent"], true);
+
+    // Ending on it is looking at it (the order is a, c, b now).
+    pila.key_press("Super");
+    pila.key("Tab");
+    pila.wait_focus("c");
+    pila.key("Tab");
+    pila.wait_focus("b");
+    pila.key_release("Super");
+    pila.wait("b no longer urgent", |s| {
+        s["switch"].is_null() && window_in(s, "b").unwrap()["urgent"] == false
+    });
+}
+
+/// The windows only passed over go back where they were in the stacking
+/// order: the one switched to is on top, the rest as before the switch.
+#[test]
+fn mod_tab_leaves_the_stacking_as_it_was_but_the_pick_on_top() {
+    let (mut pila, _client, _) = windows(&["a", "b", "c", "d"]);
+    pila.key_press("Super");
+    for pick in ["c", "b", "a"] {
+        pila.key("Tab");
+        pila.wait_focus(pick);
+    }
+    pila.key_release("Super");
+    let state = pila.wait("the switch to end", |s| s["switch"].is_null());
+    assert_eq!(stacking(&state), vec!["b", "c", "d", "a"]);
+}
+
+/// Escape during Mod+Tab cancels it: the focus, the stacking order and the
+/// recent-use order are as before. The arrows step through it too.
+#[test]
+fn escape_cancels_mod_tab_and_the_arrows_step() {
+    let (mut pila, _client, _) = windows(&["a", "b", "c", "d"]);
+    pila.key_press("Super");
+    pila.key("Tab");
+    pila.wait_focus("c");
+    pila.key("Right");
+    pila.wait_focus("b");
+    pila.key("Left");
+    pila.wait_focus("c");
+    pila.key("Right");
+    pila.wait_focus("b");
+    pila.key("Escape");
+    let state = pila.wait("the switch cancelled", |s| s["switch"].is_null());
+    assert_eq!(state["focused"], "d");
+    assert_eq!(stacking(&state), vec!["a", "b", "c", "d"]);
+    assert_eq!(history(&state), vec!["d", "c", "b", "a"]);
+    pila.key_release("Super");
+    pila.stays("still on d", Duration::from_millis(300), |s| {
+        s["focused"] == "d" && s["switch"].is_null()
+    });
 }
 
 #[test]

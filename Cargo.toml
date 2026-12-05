@@ -1,6 +1,6 @@
 [package]
 name = "pila"
-version = "0.8.3"
+version = "0.11.2"
 edition = "2021"
 # The oldest Rust that builds pila (cosmic-text needs 1.89).
 rust-version = "1.89"
@@ -25,14 +25,25 @@ libc = "0.2"
 # Pila's default wallpaper, drawn in `[colors]` and handed to swaybg
 # (`wallpaper.rs`): pure Rust, so no new system library.
 png = "0.18"
-# The config file (`config.rs`).
+# The translations of Pila's own text, `po/*.po`, embedded and read at
+# startup (`i18n.rs`): pure Rust, so no libintl and nothing to install.
+polib = "0.3"
+# The config file (`config/`).
 serde = { version = "1", features = ["derive"] }
 # `pila msg` (`ipc.rs`) and the headless backend's control socket (`test_control.rs`).
 serde_json = "1"
 # Bindings of xdg-session-management-v1 (`session_protocol.rs`), until a
 # wayland-protocols release has them.
 wayland-scanner = "0.31"
+# The one Smithay uses, for `Display::set_default_max_buffer_size` (`main.rs`):
+# its pure-Rust backend has it, the feature names libwayland's version that
+# added it to the C one, which Pila doesn't link.
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+# libinput (`udev/input.rs`), the version Smithay uses, with what Smithay
+# doesn't ask for: disable-while-trackpointing (libinput 1.21, from 2022) and
+# a device's udev properties (a pointing stick is a trackpoint).
+input = { version = "0.10", default-features = false, features = ["libinput_1_21", "udev"] }
 # Connector scanning for the DRM backend; same source as the copy in Smithay's
 # tree. Its EDID support (`display-info`) is off: it binds
 # libdisplay-info 0.1/0.2 and current distros ship 0.3. `edid.rs` reads what
@@ -41,26 +52,32 @@ smithay-drm-extras = { version = "0.1", default-features = false }
 # Named cursors on bare metal (the nested host draws its own).
 xcursor = "0.3"
 tracing = "0.1"
+# Profiling scopes (`#[profiling::function]`), as Smithay's: nothing without
+# the `profile-with-tracy` feature.
+profiling = "1.0.13"
+# Started by `main` once the signals are blocked (`manual-lifetime`: no
+# thread of its own before), so its threads inherit that.
+tracy-client = { version = "0.18", optional = true, features = ["manual-lifetime"] }
 # An X client of Pila's own, asking Xwayland which clients are left before
-# stopping it (`xwayland.rs`, `[xwayland] idle-timeout`); the X11 test
+# stopping it (`xwayland.rs`, `[xwayland] idle-timeout`) and telling it the
+# primary output (`x11_primary.rs`); the X11 test
 # clients (`tests/x11.rs`) use it too. Smithay's version, with the same
 # features, so it adds nothing to the build.
-x11rb = { version = "0.14", features = ["res"] }
+x11rb = { version = "0.14", features = ["res", "randr"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Desktop notifications over D-Bus (`notifications.rs`), on a thread of
 # their own: pure Rust, so no notify-send and no new system library.
 zbus = "6"
+# Screen sharing through the portal Pila serves (`screencast.rs`): its
+# streams are PipeWire nodes. Links libpipewire-0.3 (package pipewire).
+pipewire = "0.10"
 
 # Smithay's main branch, as niri and cosmic-comp use it: fixes reach pila
 # without waiting for a release (0.7.0 is from June 2025). Move `rev` forward
 # on purpose, with a full test run and a bare-metal check.
 #
-# From Pila's fork for now, branch `pila`: Smithay's 33323a91 (2026-11-16) plus
+# From Pila's fork for now, branch `pila`: Smithay's 54cf9c10 (2026-11-23) plus
 # what it lacks, each kept until Smithay has it:
-# - a text cursor with no width (GTK's) is kept, so input methods' candidate
-#   windows go next to it
-#   (`input_method::a_text_cursor_with_no_width_places_the_candidate_window`
-#   fails without);
 # - asynchronous page flips, Smithay's pull request #1948 rebased (tearing,
 #   `tearing.rs`: Pila doesn't build without its `PresentationMode`; the flips
 #   themselves are bare metal's, `scripts/check` with vkcube);
@@ -69,16 +86,29 @@ zbus = "6"
 #   without its selection part (Xwayland on demand, `xwayland.rs`: Pila
 #   doesn't build without `XWaylandDisplay`;
 #   `x11::xwayland_stops_when_idle_if_asked` fails on the leaked sources);
-# - shm buffers uploaded to their textures in strips of at most 128 KiB: a
-#   whole 1920x1080 buffer in one call took radeonsi's slow path, 10 to 22 ms
-#   of the event loop (`scripts/check`'s shm copies within 8 ms each fails
-#   without, on bare metal).
+# - shm buffers uploaded to their textures in strips of at most 64 KiB, and
+#   from 256 KiB through two pixel unpack buffers of the renderer's own,
+#   made ahead, grown by doubling and up to a limit, each waited for 4 ms
+#   at most
+#   (`GlesRenderer::reserve_shm_uploads`, `shm_upload_room`,
+#   `shm_upload_buffers_made`): given client memory, radeonsi copies into a
+#   staging buffer it allocates, whose pages the kernel faults in, 10 to 22 ms
+#   of the event loop for a whole 1920x1080 or 2560x1440 buffer
+#   (`scripts/check`'s shm copies within 8 ms each fails without, on bare
+#   metal; `uploads::a_buffer_larger_than_the_outputs_isnt_kept_for_uploads`
+#   fails without the limit,
+#   `uploads::uploads_that_get_larger_grow_the_buffers_by_doubling_not_at_each_one`
+#   without the doubling; Pila doesn't build without the three functions);
+# - `XdgForeignState::exported_surface`: the surface exported as a handle, so
+#   the share picker names an app without an app id by the window it asks
+#   from (`portal::an_app_without_an_app_id_is_named_by_its_window` doesn't
+#   build without).
 # On a bump: tag the rev `main` pins (`rev-<sha>`: released versions pin older
 # ones, kept by their tags), rebase that branch on the new rev, or go back to
 # `https://github.com/Smithay/smithay.git` once it has them.
 [dependencies.smithay]
 git = "https://github.com/igalmarino/smithay.git"
-rev = "432098edac106abb393811fcc94006f9dc4f17da"
+rev = "699bdedce27900c7676a03639ad38f12ba07dd46"
 default-features = false
 features = [
     "backend_winit",
@@ -97,6 +127,17 @@ features = [
     "xwayland",
 ]
 
+[features]
+# Profiling with Tracy (CPU scopes, Pila's and Smithay's, and GPU spans):
+# `cargo build --release --features profile-with-tracy`, then connect the
+# Tracy profiler of the protocol version tracy-client's tracy-client-sys
+# speaks. Off by default: the scopes compile to nothing without it.
+profile-with-tracy = [
+    "profiling/profile-with-tracy",
+    "smithay/tracy_gpu_profiling",
+    "dep:tracy-client",
+]
+
 # Integration tests (`tests/`): synthetic Wayland clients driving a headless
 # pila (`--backend headless`).
 [dev-dependencies]
@@ -104,9 +145,33 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# XFixes: the tests' X11 client hides its cursor, as games do; RandR: it reads
+# the primary output; Sync: it answers _NET_WM_SYNC_REQUEST.
+x11rb = { version = "0.14", features = ["xfixes", "randr", "sync"] }
+# Random sequences of window management (tests/random_sequences.rs), shrunk
+# to the shortest that fails.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 
+
+# The wallpaper's PNG (`wallpaper::png`, 3840x2160, written at every start
+# into the tools' directory) took half a second to compress in a debug build
+# against 10 ms in release, and every integration test starts a Pila. Its
+# encoder and checksums are built optimized in the dev profile too; Pila's
+# own code stays a debug build, with its assertions.
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
 
 # No `[profile.release]`: LTO measured on 2026-11-16 (`scripts/check --nested`, three runs
 # each) gave no gain with "thin" and about 3% less CPU per frame with "fat" and one codegen
 # unit, for 2.3 times the clean build (184 s against 81) in every package build.
+# `debug = "line-tables-only"` (file and line in a release backtrace), measured on
+# 2026-12-02: a 169 MB binary against 36 MB and a clean build 18% longer (125 s against
+# 106); the panic hook's backtrace keeps the function names without it.
+

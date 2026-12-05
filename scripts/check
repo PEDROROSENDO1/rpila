@@ -47,13 +47,14 @@
 #
 # pila quits by itself when the scenarios are done (about a minute). On a
 # TTY the base is your config (~/.config/pila/config.toml: monitors,
-# keyboard, input) without its [animations], rules and workspaces, so that
-# what the checks expect doesn't depend on them: animations on, their own
-# rules, four workspaces.
+# keyboard, input) without its [animations], rules, workspaces and capture
+# permissions, so that what the checks expect doesn't depend on them:
+# animations on, their own rules, four workspaces, grim and the stream
+# capturing unasked (a prompt would hold the scenarios).
 # Nested there's no base. Programs it uses when installed: kitty or foot
 # (needed), xterm, python3 (minimize, maximize, workspaces, the capture stream, the
 # wallpaper's picture), swaybg (wallpaper), fuzzel (launcher), grim (capture), waybar
-# (layer rule).
+# (layer rule), noctalia (a whole shell, under resources/noctalia.toml's layer rule).
 set -euo pipefail
 
 # In a checkout (scripts/check) or installed (pila-check): see above.
@@ -102,7 +103,7 @@ if [ "${1:-}" = "--workload" ]; then
         if pid=$(pila_pid); then
             kill -TERM "$pid"
         else
-            mark "Pila not found among the ancestors; quit it with Mod+Shift+E"
+            mark "Pila not found among the ancestors; quit it with Mod+Shift+E, then Enter"
         fi
     }
     # `pila msg ...` with the Pila running this.
@@ -389,6 +390,57 @@ if [ "${1:-}" = "--workload" ]; then
         mark "layer-rule skip (waybar not installed)"
     fi
 
+    # Noctalia, a whole shell (resources/noctalia.toml): its bar, a panel
+    # with blur behind it and a notification, under the preset's layer rule.
+    # Sealed off from a Noctalia of your session: its own HOME and runtime
+    # directory (where its single-instance lock and IPC socket go), with a
+    # link there to Pila's socket: Noctalia names its own socket after
+    # WAYLAND_DISPLAY, which can't be a full path, too long for one.
+    if command -v noctalia >/dev/null; then
+        shell_dir=$(mktemp -d)
+        mkdir -m 700 "$shell_dir/run"
+        mkdir "$shell_dir/home"
+        case $WAYLAND_DISPLAY in
+            /*) ln -s "$WAYLAND_DISPLAY" "$shell_dir/run/wayland-pila" ;;
+            *) ln -s "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$shell_dir/run/wayland-pila" ;;
+        esac
+        bus="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+        sealed() {
+            HOME="$shell_dir/home" XDG_RUNTIME_DIR="$shell_dir/run" WAYLAND_DISPLAY=wayland-pila \
+                XDG_CONFIG_HOME="$shell_dir/home/.config" XDG_STATE_HOME="$shell_dir/home/.local/state" \
+                XDG_CACHE_HOME="$shell_dir/home/.cache" XDG_DATA_HOME="$shell_dir/home/.local/share" \
+                DBUS_SESSION_BUS_ADDRESS="$bus" "$@"
+        }
+        sealed noctalia >/dev/null 2>&1 &
+        shell=$!
+        for _ in $(seq 40); do
+            sealed timeout 5 noctalia msg status >/dev/null 2>&1 && break
+            sleep 0.5
+        done
+        if sealed timeout 5 noctalia msg status >/dev/null 2>&1; then
+            mark "noctalia begin"
+            sleep 2
+            if command -v notify-send >/dev/null; then
+                sealed timeout 5 notify-send pila-check "a notification" || true
+            fi
+            sleep 1
+            for panel in control-center launcher; do
+                sealed timeout 5 noctalia msg panel-toggle "$panel" || true
+                sleep 1.5
+                sealed timeout 5 noctalia msg panel-toggle "$panel" || true
+                sleep 1
+            done
+            mark "noctalia end"
+        else
+            mark "noctalia skip (it didn't answer on its socket within 20 s)"
+        fi
+        stop "$shell"
+        rm -rf "$shell_dir"
+        sleep 1
+    else
+        mark "noctalia skip (not installed)"
+    fi
+
     # Adaptive sync (--vrr): still on after the monitors power off and on,
     # which sets their CRTCs up from scratch.
     if [ "${PILA_CHECK_VRR:-}" = 1 ]; then
@@ -426,7 +478,8 @@ but wait; it quits by itself.
 
   (no option)  on bare metal: run it from a TTY (Ctrl+Alt+F3, log in), not
                from a graphical session, which can keep running on its VT;
-               the base config is yours, without animations and rules
+               the base config is yours, without animations, rules and
+               capture permissions
   --nested     in a window of the current session
   --vrr        on bare metal, with adaptive sync asked of every monitor
   --judge      judge an existing log again
@@ -517,10 +570,10 @@ if ! $judge_only; then
             ;;
     esac
     if [ -n "$base_config" ]; then
-        awk '/^[ \t]*\[/ { table = 1; skip = ($0 ~ /^[ \t]*\[(animations\]|\[window-rule\]\]|\[layer-rule\]\])/) }
+        awk '/^[ \t]*\[/ { table = 1; skip = ($0 ~ /^[ \t]*\[(animations\]|permissions\]|\[permission\]\]|\[window-rule\]\]|\[layer-rule\]\])/) }
              !table && /^[ \t]*(workspaces|render-late)[ \t]*=/ { next }
              !skip' "$base_config" >>"$config"
-        echo "Base config: $base_config (without its [animations], rules and workspaces)."
+        echo "Base config: $base_config (without its [animations], rules, workspaces and capture permissions)."
     fi
     if $vrr; then
         # The first [[output]] that matches a monitor applies: each of yours
@@ -559,6 +612,11 @@ PNG
     namespace = "waybar"
     animations = false
 
+    # resources/noctalia.toml's.
+    [[layer-rule]]
+    namespace = "noctalia-*"
+    animations = false
+
     [[window-rule]]
     app-id = "pila-check-glass"
     size = [1000, 700]
@@ -578,7 +636,7 @@ EOF
         echo "Log filter: $RUST_LOG"
     fi
     echo "Runs Pila with scripted scenarios for about a minute; it quits by itself."
-    echo "Nothing to do but wait (to stop early: Mod+Shift+E)."
+    echo "Nothing to do but wait (to stop early: Mod+Shift+E, then Enter)."
     workload="$(printf '%q' "$self") --workload"
     if $nested; then
         if ! $installed; then
@@ -701,6 +759,12 @@ if ran layer-rule; then
     has "$s" "the rule turns Pila's animations off for them" 'off by rule what="layer-in" id="waybar"'
     lacks "$s" "Pila doesn't animate any of them" 'starts what="layer-[a-z]*" id="waybar"'
 fi
+if ran noctalia; then
+    s=$(section noctalia)
+    has "$(cat "$log")" "Noctalia's bar matches the preset's layer rule" 'layer rules namespace="noctalia-bar'
+    has "$s" "the rule turns Pila's animations off for its panels" 'off by rule what="layer-in" id="noctalia-'
+    lacks "$s" "Pila doesn't animate any of its surfaces" 'starts what="layer-[a-z]*" id="noctalia-'
+fi
 
 # Adaptive sync (--vrr; `udev/outputs.rs`, `udev/draw.rs`): on where a monitor
 # can do it, reported to clients, and still on after powering off and on.
@@ -794,21 +858,46 @@ if [ -n "$stats" ]; then
     fi
 fi
 
+# The frames' KMS commits on bare metal (`queue_avg_ms`, `queue_max_ms` in the
+# frame statistics: Smithay's `queue_frame`, part of the CPU time), per output:
+# whether a slow frame's time went to Pila or to the driver's commit.
+# Reported, not judged.
+if [ -n "$stats" ]; then
+    awk '{
+        o = ""; n = a = m = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^output=/) { o = substr($i, 8); gsub(/"/, "", o) }
+            if ($i ~ /^frames=/) n = substr($i, 8)
+            if ($i ~ /^queue_avg_ms=/) a = substr($i, 14)
+            if ($i ~ /^queue_max_ms=/) m = substr($i, 14) + 0
+        }
+        count[o] += n; total[o] += n * a; if (m > worst[o]) worst[o] = m
+    } END {
+        for (o in count) if (count[o] > 0 && worst[o] > 0)
+            printf "%s %.2f %.2f\n", o, total[o] / count[o], worst[o]
+    }' <<<"$stats" | while read -r output average worst; do
+        info "KMS commit per frame on $output: ${average} ms on average, worst ${worst} ms"
+    done
+fi
+
 # The frames' latency on bare metal (`latency_*` in the frame statistics: from
 # the first redraw asked for with something new to the vblank that showed it),
 # and how many frames were held to be drawn close to their vblank (`held`:
 # `render-late`, `udev/render_late.rs`), how far before it (`margin_*`) and
 # how long before it they were ready (`spare_*`: what the margin left; the
-# least of it says how much the margin could shrink), per output. Reported,
-# not judged: it depends on what the scenarios ask for when; compare runs with
-# PILA_CHECK_RENDER_LATE=false.
+# least of it says how much the margin could shrink), per output. The latency
+# leaves out the intervals where frames tore (`torn`: a game with vsync off,
+# shown at once), which would pull it down to near nothing and hide what it is
+# for frames shown at a vblank. Reported, not judged: it depends on what the
+# scenarios ask for when; compare runs with PILA_CHECK_RENDER_LATE=false.
 if [ -n "$stats" ] && grep -q 'backend=Udev' "$log"; then
     awk '{
-        o = ""; f = h = n = a = m = ma = mm = sn = sa = 0; sm = -1
+        o = ""; f = h = n = a = m = ma = mm = sn = sa = t = 0; sm = -1
         for (i = 1; i <= NF; i++) {
             if ($i ~ /^output=/) { o = substr($i, 8); gsub(/"/, "", o) }
             if ($i ~ /^frames=/) f = substr($i, 8)
             if ($i ~ /^held=/) h = substr($i, 6)
+            if ($i ~ /^torn=/) t = substr($i, 6) + 0
             if ($i ~ /^latency_frames=/) n = substr($i, 16)
             if ($i ~ /^latency_avg_ms=/) a = substr($i, 16)
             if ($i ~ /^latency_max_ms=/) m = substr($i, 16) + 0
@@ -818,17 +907,22 @@ if [ -n "$stats" ] && grep -q 'backend=Udev' "$log"; then
             if ($i ~ /^spare_avg_ms=/) sa = substr($i, 14)
             if ($i ~ /^spare_min_ms=/) sm = substr($i, 14) + 0
         }
-        frames[o] += f; held[o] += h; count[o] += n; total[o] += n * a
-        if (m > worst[o]) worst[o] = m
+        frames[o] += f; held[o] += h
+        if (t > 0) { tearing[o] += n }
+        else { count[o] += n; total[o] += n * a; if (m > worst[o]) worst[o] = m }
         margin[o] += h * ma; if (mm > mworst[o]) mworst[o] = mm
         spares[o] += sn; spare[o] += sn * sa
         if (sn > 0 && (!(o in sleast) || sm < sleast[o])) sleast[o] = sm
     } END {
         for (o in count) if (count[o] > 0)
-            printf "%s %d %.2f %.2f %d %d %.2f %.2f %d %.2f %.2f\n", o, count[o], total[o] / count[o], worst[o], held[o], frames[o],
-                held[o] ? margin[o] / held[o] : 0, mworst[o], spares[o], spares[o] ? spare[o] / spares[o] : 0, (o in sleast) ? sleast[o] : 0
-    }' <<<"$stats" | while read -r output count average worst held frames margin mworst spares spare sleast; do
-        info "latency on $output: ${average} ms on average, worst ${worst} ms ($count frames); $held of $frames frames held to render late"
+            printf "%s %d %.2f %.2f %d %d %.2f %.2f %d %.2f %.2f %d\n", o, count[o], total[o] / count[o], worst[o], held[o], frames[o],
+                held[o] ? margin[o] / held[o] : 0, mworst[o], spares[o], spares[o] ? spare[o] / spares[o] : 0, (o in sleast) ? sleast[o] : 0, tearing[o]
+    }' <<<"$stats" | while read -r output count average worst held frames margin mworst spares spare sleast tearing; do
+        left_out=""
+        if [ "$tearing" -gt 0 ]; then
+            left_out=", leaving out $tearing in intervals that tore"
+        fi
+        info "latency on $output: ${average} ms on average, worst ${worst} ms ($count frames$left_out); $held of $frames frames held to render late"
         if [ "$spares" -gt 0 ]; then
             info "render late on $output: drawn ${margin} ms before the vblank on average (at most ${mworst}); ready ${spare} ms before it on average, ${sleast} ms at least ($spares frames)"
         fi
@@ -879,6 +973,29 @@ if [ -n "$uploads" ]; then
         pass "clients' shm buffers copied at their commits within 8 ms each ($count, ${average} ms of CPU on average, worst ${worst} ms)"
     else
         fail "clients' shm buffers copied at their commits within 8 ms each ($count, worst ${worst} ms)"
+    fi
+fi
+
+# Captures' copies into shm, finished once the GPU is done (`copies` in the
+# frame statistics: the event loop's part, mapping the read-back and writing a
+# portal share's buffer; a capture client's is written on the copy thread).
+# Like an upload, it holds the event loop and a frame due meanwhile: each
+# within half a period at 60 Hz.
+copies=$(grep 'pila::frames: copies' "$log" || true)
+if [ -n "$copies" ]; then
+    read -r count average worst < <(awk '{
+        u = c = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^copies=/) u = substr($i, 8)
+            if ($i ~ /^cpu_avg_ms=/) c = substr($i, 12)
+            if ($i ~ /^cpu_max_ms=/) { m = substr($i, 12) + 0; if (m > w) w = m }
+        }
+        n += u; s += u * c
+    } END { printf "%d %.2f %.2f\n", n, n ? s / n : 0, w }' <<<"$copies")
+    if awk -v v="$worst" 'BEGIN { exit !(v <= 8) }'; then
+        pass "captures copied into shm once the GPU was done within 8 ms each ($count, ${average} ms of CPU on average, worst ${worst} ms)"
+    else
+        fail "captures copied into shm once the GPU was done within 8 ms each ($count, worst ${worst} ms)"
     fi
 fi
 
@@ -987,4 +1104,10 @@ if [ "$failed" -eq 0 ]; then
 else
     echo "Some checks failed; the log is $log."
 fi
+# Where a tester sends it: a run that passed tells as much as one that didn't.
+if $installed; then report=pila-report; else report=scripts/report; fi
+echo
+echo "Send it, even when everything passed:"
+echo "  https://github.com/igalmarino/pila/issues/new?template=test_report.yml"
+echo "  (paste the PASS and FAIL lines; \`$report\` gathers your GPU, driver and monitors)"
 exit "$failed"

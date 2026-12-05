@@ -33,9 +33,14 @@ pub fn is_urgent(window: &Window) -> bool {
 }
 
 impl Pila {
-    /// Mark `window` urgent or not; the focused window never is.
+    /// Mark `window` urgent or not; the focused window never is. An X11
+    /// window's `_NET_WM_STATE_DEMANDS_ATTENTION` follows (written only when
+    /// it changes), so the focus clears it in X too.
     pub fn set_urgent(&mut self, window: &Window, urgent: bool) {
         let urgent = urgent && self.focused_window().as_ref() != Some(window);
+        if let Some(x11) = window.x11_surface() {
+            let _ = x11.set_demands_attention(urgent);
+        }
         let mark = window.user_data().get_or_insert(Urgent::default);
         if mark.0.replace(urgent) != urgent {
             tracing::debug!(
@@ -44,7 +49,7 @@ impl Pila {
                 "urgency"
             );
             self.refresh_workspaces();
-            self.queue_redraw();
+            self.queue_redraw_window(window);
         }
     }
 

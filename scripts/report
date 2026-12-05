@@ -124,15 +124,17 @@ pci_name() {
 }
 
 # Each GPU the kernel has (/sys/class/drm/cardN): its name, PCI IDs and
-# driver, without lspci. PILA_REPORT_SYSFS stands for /sys (the tests).
+# driver, without lspci. PILA_REPORT_SYSFS stands for /sys (the tests), here,
+# in gpu_driver and in section_monitors.
 section_gpu() {
-    local card name dev driver vendor device revision label names
+    local card name dev driver vendor device revision label names nvidia=false
     echo "## GPU"
     for card in "${PILA_REPORT_SYSFS:-/sys}"/class/drm/card*; do
         name="$(basename "$card")"
         [[ "$name" =~ ^card[0-9]+$ ]] && [ -e "$card/device" ] || continue
         dev="$card/device"
         driver="$(basename "$(readlink -f "$dev/driver")" 2>/dev/null)"
+        [ "$driver" = nvidia ] && nvidia=true
         vendor="$(cat "$dev/vendor" 2>/dev/null)"
         vendor="${vendor#0x}"
         device="$(cat "$dev/device" 2>/dev/null)"
@@ -149,7 +151,8 @@ section_gpu() {
         names="${names% }"
         echo "$name: ${names:+$names }(PCI $vendor:$device${revision:+, rev $revision}${label:+, \"$label\"}), driver ${driver:-none}"
     done
-    if [ -r /proc/driver/nvidia/version ]; then
+    # The driver's version, for a card it drives (not on a test's sysfs).
+    if $nvidia && [ -r /proc/driver/nvidia/version ]; then
         head -n 1 /proc/driver/nvidia/version
     fi
     gpu_in_use
@@ -168,7 +171,7 @@ gpu_device() {
 
 # A GPU's kernel driver, from its device path (/dev/dri/card1).
 gpu_driver() {
-    basename "$(readlink -f "/sys/class/drm/${1##*/}/device/driver" 2>/dev/null)" 2>/dev/null
+    basename "$(readlink -f "${PILA_REPORT_SYSFS:-/sys}/class/drm/${1##*/}/device/driver" 2>/dev/null)" 2>/dev/null
 }
 
 # The other GPUs pila uses for their monitors (`other-gpus = true`: drawn on
@@ -212,7 +215,7 @@ section_monitors() {
     used="$(gpu_device)"
     used="${used##*/}"
     others="$(other_gpus)"
-    for connector in /sys/class/drm/card[0-9]*-*; do
+    for connector in "${PILA_REPORT_SYSFS:-/sys}"/class/drm/card[0-9]*-*; do
         [ -e "$connector/status" ] || continue
         [ "$(cat "$connector/status")" = connected ] || continue
         name="$(basename "$connector")"

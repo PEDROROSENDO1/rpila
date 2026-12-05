@@ -21,7 +21,8 @@
 //! they stay in memory (`load_and_persist`), so that a pila on the side leaves
 //! the login session's alone, and so they do in a second pila on the same state
 //! (`take_sessions_lock`; `scripts/tty`). At most `MAX_SESSIONS`: the least
-//! recently used not in use go, empty ones first. What a client can leave there
+//! recently used not in use go, empty ones first; with all in use, a new one
+//! is inert, as one past `MAX_CLIENT_SESSIONS` is. What a client can leave there
 //! is bounded (`MAX_TOPLEVELS`, `MAX_NAME_BYTES`, `MAX_CLIENT_SESSIONS`).
 //!
 //! It only touches the client's own windows, and a session id is secret and
@@ -30,7 +31,6 @@
 
 use std::{
     collections::HashMap,
-    io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc::{self, Sender},
@@ -55,13 +55,13 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    fill::{fill_state, restore_geometry},
     session_protocol::{
         xdg_session_manager_v1::{self, XdgSessionManagerV1},
         xdg_session_v1::{self, XdgSessionV1},
         xdg_toplevel_session_v1::{self, XdgToplevelSessionV1},
     },
     snap::snapped_from,
-    state::{fill_state, restore_geometry},
     Pila,
 };
 
@@ -88,7 +88,7 @@ pub struct SessionManagement {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Session {
+pub struct Session {
     toplevels: HashMap<String, Saved>,
     /// Seconds since the epoch.
     last_used: u64,
@@ -99,7 +99,7 @@ struct Session {
 
 /// A toplevel's state. All default: nothing known yet.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
-struct Saved {
+pub struct Saved {
     /// x, y, width, height when floating.
     rect: Option<(i32, i32, i32, i32)>,
     maximized: bool,
@@ -107,10 +107,29 @@ struct Saved {
 }
 
 impl Saved {
-    fn rect(&self) -> Option<Rectangle<i32, Logical>> {
-        self.rect
-            .map(|(x, y, w, h)| Rectangle::new((x, y).into(), (w, h).into()))
+    /// The rect when floating, if it's one a window could have had: the file
+    /// may have been written by anything.
+    pub fn rect(&self) -> Option<Rectangle<i32, Logical>> {
+        let (x, y, w, h) = self.rect?;
+        let fits = w > 0
+            && h > 0
+            && crate::surface_limits::size_ok(w, h)
+            && crate::surface_limits::position_ok(x.into(), y.into());
+        fits.then(|| Rectangle::new((x, y).into(), (w, h).into()))
     }
+}
+
+impl Session {
+    /// Its toplevels' saved states.
+    pub fn saved(&self) -> impl Iterator<Item = &Saved> {
+        self.toplevels.values()
+    }
+}
+
+/// The sessions in `sessions.json`'s text, which anything may have written
+/// (the `sessions` fuzz target reads it as this does).
+pub fn parse_sessions(text: &str) -> serde_json::Result<HashMap<String, Session>> {
+    serde_json::from_str(text)
 }
 
 struct Tracked {
@@ -137,31 +156,7 @@ pub fn init_global(dh: &DisplayHandle) {
 
 /// `$XDG_STATE_HOME/pila/sessions.json`.
 fn sessions_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(state.join("pila/sessions.json"))
-}
-
-/// Write `text` to `path` whole or not at all. Sessions' ids are secrets: only
-/// for the user.
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, path)
+    crate::state_file::path("sessions.json")
 }
 
 /// Only one pila at a time saves sessions (`scripts/tty` runs one next to the
@@ -188,17 +183,6 @@ fn take_sessions_lock(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     }
 }
 
-/// 128 random bits, in hex.
-fn new_session_id() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if let Err(err) = read {
-        warn!(?err, "no random session id");
-        return None;
-    }
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -222,6 +206,13 @@ pub fn fit_in_area(
 }
 
 impl SessionManagement {
+    /// Whether this pila saves sessions: it holds their lock (or the
+    /// filesystem has none), as the login session does. What else it keeps
+    /// in the state directory goes by it (`saved_outputs.rs`).
+    pub fn saves(&self) -> bool {
+        self.writer.is_some()
+    }
+
     /// Load the saved sessions (a broken file: none), and save them from now on.
     pub fn load_and_persist(&mut self) {
         let Some(path) = sessions_path() else {
@@ -229,7 +220,7 @@ impl SessionManagement {
             return;
         };
         match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str(&text) {
+            Ok(text) => match parse_sessions(&text) {
                 Ok(sessions) => self.sessions = sessions,
                 Err(err) => warn!(?path, %err, "ignoring a broken sessions file"),
             },
@@ -257,7 +248,7 @@ impl SessionManagement {
                     while let Ok(newer) = received.try_recv() {
                         text = newer;
                     }
-                    if let Err(err) = write_atomically(&path, &text) {
+                    if let Err(err) = crate::state_file::write(&path, &text) {
                         warn!(?path, %err, "can't save the sessions");
                     }
                 }
@@ -597,7 +588,9 @@ impl Dispatch<XdgSessionManagerV1, ()> for Pila {
         let known = session_id.filter(|id| state.session_management.sessions.contains_key(id));
         let is_known = known.is_some();
         // A failure leaves the object inert: the session id `""` is no session.
-        let session_id = known.or_else(new_session_id).unwrap_or_default();
+        let session_id = known
+            .or_else(crate::state_file::random_id)
+            .unwrap_or_default();
         let session = data_init.init(id, session_id.clone());
         if !matches!(reason, WEnum::Value(_)) {
             manager.post_error(
@@ -647,6 +640,11 @@ impl Dispatch<XdgSessionManagerV1, ()> for Pila {
             session.restored();
         } else {
             state.session_management.evict();
+            // None could go: all in use, by clients of their own.
+            if state.session_management.sessions.len() >= MAX_SESSIONS {
+                debug!("as many sessions in use as are kept: this one is inert");
+                return;
+            }
             state.session_management.sessions.insert(
                 session_id.clone(),
                 Session {
@@ -803,11 +801,16 @@ impl Dispatch<XdgToplevelSessionV1, ()> for Pila {
         if name == tracked.name {
             return;
         }
-        if name.len() > MAX_NAME_BYTES {
+        if name.is_empty() || name.len() > MAX_NAME_BYTES {
             if let Some(owner) = &session.owner {
+                let what = if name.is_empty() {
+                    "an empty"
+                } else {
+                    "a too long"
+                };
                 owner.post_error(
                     xdg_session_v1::Error::InvalidName,
-                    "a too long toplevel name",
+                    format!("{what} toplevel name"),
                 );
             }
             return;
@@ -840,6 +843,22 @@ mod tests {
     use super::*;
 
     const AREA: ((i32, i32), (i32, i32)) = ((100, 50), (1000, 800));
+
+    /// `sessions.json` is a file anything may have written: a size or place
+    /// no client could have had isn't restored (an app would be configured
+    /// to it).
+    #[test]
+    fn a_saved_rect_past_the_limits_isnt_restored() {
+        let saved = |rect| Saved {
+            rect: Some(rect),
+            ..Saved::default()
+        };
+        assert!(saved((10, 20, 400, 300)).rect().is_some());
+        assert!(saved((10, 20, -400, 300)).rect().is_none());
+        assert!(saved((10, 20, 0, 300)).rect().is_none());
+        assert!(saved((10, 20, 40_000, 300)).rect().is_none());
+        assert!(saved((i32::MAX, 20, 400, 300)).rect().is_none());
+    }
 
     fn fit(loc: (i32, i32), size: (i32, i32), bar: i32) -> (i32, i32) {
         let area = Rectangle::new(AREA.0.into(), AREA.1.into());

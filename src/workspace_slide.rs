@@ -25,8 +25,8 @@ use smithay::{
         element::texture::TextureRenderBuffer,
         gles::{GlesRenderer, GlesTexture},
     },
-    desktop::Window,
-    utils::{Logical, Rectangle, Scale},
+    desktop::{Space, Window},
+    utils::{Logical, Rectangle, Scale, Size},
 };
 use tracing::debug;
 
@@ -48,11 +48,18 @@ const TEXTURES_PER_OUTPUT: usize = 3;
 /// How many are made ahead: what a slide from rest takes.
 const TEXTURES_AHEAD: usize = 2;
 
+/// An output's size and scale: what a texture for all of it needs.
+type OutputSize = (Size<i32, Logical>, Scale<f64>);
+
 /// The textures slides draw into, kept between slides (`Pila::slide_pool`):
 /// those no slide is using.
 #[derive(Default)]
 pub struct SlidePool {
     free: Vec<OffscreenWindow>,
+    /// The outputs `(size, scale)` this pool is already prepared for, so
+    /// `prepare_slide_textures` does no work between output changes and
+    /// slides; `None` once a slide took or gave back textures.
+    prepared: Option<Vec<OutputSize>>,
 }
 
 impl SlidePool {
@@ -65,6 +72,7 @@ impl SlidePool {
         rect: Rectangle<i32, Logical>,
         scale: Scale<f64>,
     ) -> Option<OffscreenWindow> {
+        self.prepared = None;
         match self.free.iter().position(|t| t.fits(rect, scale)) {
             Some(index) => {
                 let mut texture = self.free.swap_remove(index);
@@ -80,9 +88,28 @@ impl SlidePool {
 
     /// Take a slide's textures back.
     fn give_back(&mut self, slide: WorkspaceSlide) {
+        self.prepared = None;
         self.free.extend(slide.old.into_iter().map(|(_, t)| t));
         self.free
             .extend(slide.textures.borrow_mut().drain(..).map(|(_, t)| t));
+    }
+
+    /// Drop every kept texture (workspace switches aren't animated).
+    fn clear(&mut self) {
+        self.free.clear();
+        self.prepared = None;
+    }
+
+    /// Whether the pool already matches `space`'s current outputs and scales.
+    fn is_prepared_for(&self, space: &Space<Window>) -> bool {
+        let Some(prepared) = &self.prepared else {
+            return false;
+        };
+        let current = space.outputs().filter_map(|output| {
+            let rect = space.output_geometry(output)?;
+            Some((rect.size, crate::scale::output_scale(output)))
+        });
+        prepared.iter().copied().eq(current)
     }
 
     /// How many are kept for an output at `rect` and `scale`.
@@ -128,6 +155,9 @@ pub struct WorkspaceSlide {
     /// drawn as usual.
     carried: Vec<Window>,
     textures: SlideTextures,
+    /// Its pictures hold a window or ghost blocked out of captures, which
+    /// drop the slide while it runs (`block_out.rs`): a ghost's outlasts it.
+    holds_blocked: bool,
 }
 
 /// The slide as it's drawn this frame (`Scene::slide`).
@@ -139,6 +169,8 @@ pub struct SceneSlide {
     pub old: Vec<(Rectangle<i32, Logical>, TextureRenderBuffer<GlesTexture>)>,
     pub carried: Vec<Window>,
     pub textures: SlideTextures,
+    /// `WorkspaceSlide::holds_blocked`.
+    pub holds_blocked: bool,
 }
 
 impl SceneSlide {
@@ -187,6 +219,11 @@ impl Pila {
             .into_iter()
             .filter(|w| !carried.contains(&w.window))
             .collect();
+        let holds_blocked = running.as_ref().is_some_and(|slide| slide.holds_blocked)
+            || ghosts.iter().any(|ghost| ghost.blocked_out)
+            || windows
+                .iter()
+                .any(|w| crate::block_out::window_blocked(&w.window));
         let outputs: Vec<_> = self
             .space
             .outputs()
@@ -264,6 +301,7 @@ impl Pila {
             old,
             carried,
             textures: Rc::new(RefCell::new(textures)),
+            holds_blocked,
         });
         self.queue_redraw();
     }
@@ -280,25 +318,31 @@ impl Pila {
     /// which would otherwise pay for them (`after_frames`). Nothing while
     /// workspace switches aren't animated.
     pub fn prepare_slide_textures(&mut self) {
+        // Those in use come back later, and are trimmed then.
+        if self.workspace_slide.is_some() {
+            return;
+        }
         let animated = self.config.workspaces > 1
             && self
                 .config
                 .animations
                 .duration(AnimationKind::Workspace)
                 .is_some();
+        if !animated {
+            self.slide_pool.clear();
+            return;
+        }
+        if self.slide_pool.is_prepared_for(&self.space) {
+            return;
+        }
         let outputs: Vec<_> = self
             .space
             .outputs()
-            .filter(|_| animated)
             .filter_map(|output| {
                 let rect = self.space.output_geometry(output)?;
                 Some((rect, crate::scale::output_scale(output)))
             })
             .collect();
-        // Those in use come back later, and are trimmed then.
-        if self.workspace_slide.is_some() {
-            return;
-        }
         self.slide_pool.trim(&outputs);
         // How many each output is short of; outputs of one size share
         // theirs, so those after the first count against what it gets.
@@ -318,22 +362,32 @@ impl Pila {
                 .min(TEXTURES_AHEAD);
             missing.extend(std::iter::repeat_n((*rect, *scale), short));
         }
-        if missing.is_empty() {
-            return;
-        }
-        let Pila {
-            backend,
-            slide_pool,
-            ..
-        } = self;
-        let Some(mut renderer) = backend.as_mut().and_then(|b| b.renderer()) else {
-            return;
-        };
-        for (rect, scale) in missing {
-            if let Some(texture) = OffscreenWindow::for_output(&mut renderer, rect, scale) {
-                debug!(?rect, "slide: a texture made ahead");
-                slide_pool.free.push(texture);
+        let mut all_ready = true;
+        if !missing.is_empty() {
+            let Pila {
+                backend,
+                slide_pool,
+                ..
+            } = self;
+            let Some(mut renderer) = backend.as_mut().and_then(|b| b.renderer()) else {
+                return;
+            };
+            for (rect, scale) in missing {
+                if let Some(texture) = OffscreenWindow::for_output(&mut renderer, rect, scale) {
+                    debug!(?rect, "slide: a texture made ahead");
+                    slide_pool.free.push(texture);
+                } else {
+                    all_ready = false;
+                }
             }
+        }
+        if all_ready {
+            self.slide_pool.prepared = Some(
+                outputs
+                    .iter()
+                    .map(|(rect, scale)| (rect.size, *scale))
+                    .collect(),
+            );
         }
     }
 
@@ -350,6 +404,7 @@ impl Pila {
                 .collect(),
             carried: slide.carried.clone(),
             textures: slide.textures.clone(),
+            holds_blocked: slide.holds_blocked,
         })
     }
 

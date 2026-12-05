@@ -7,31 +7,33 @@
 
 # Pila user manual
 
-Pila is a stacking Wayland compositor: windows overlap and you move them around, as on most
-desktops. Pila draws the windows, their title bars and shadows and the window switcher, and
-handles the keyboard, mouse, touchpad and monitors. The rest of a desktop (a bar, a launcher,
-notifications, a wallpaper, a lock screen) comes from separate, standard programs: by default waybar,
-fuzzel, mako and swayidle with swaylock, where they're installed (the package `pila-desktop`
-brings them all; `pila` alone is the compositor alone). A desktop shell that has them all works
-too.
+Pila is a stacking Wayland compositor: windows float, overlap, and move freely, just like on a
+traditional desktop. Pila handles windows, title bars, shadows, the window switcher, the overview,
+monitors, and input devices. Everything else (the bar, launcher, notifications, wallpaper, and lock
+screen) is handled by separate Wayland programs (`waybar`, `fuzzel`, `mako`, `swaybg`, `swayidle`,
+and `swaylock` by default when installed). The `pila-desktop` package installs all of these
+together, while `pila` installs only the compositor. Full layer-shell desktop shells work too, and
+[Noctalia](#building-your-desktop) has a preset of its own.
 
-This manual says how to use Pila and set it up. Every configuration option is described in
-[`config.example.toml`](https://github.com/igalmarino/pila/blob/main/config.example.toml) (installed by Pila's packages, usually in
-`/usr/share/doc/pila`, and in its source); `man pila` has the command line. Installing Pila is in
+This manual covers daily usage and configuration. For a full list of options, see
+[`config.example.toml`](https://github.com/igalmarino/pila/blob/main/config.example.toml) (also
+installed in `/usr/share/doc/pila` by distro packages). For CLI flags, run `man pila`. For
+installation instructions, see
 [INSTALL.md](https://github.com/igalmarino/pila/blob/main/docs/INSTALL.md).
 
 - [Starting and leaving Pila](#starting-and-leaving-pila)
-- [The Mod key and the default bindings](#the-mod-key-and-the-default-bindings)
+- [The Mod key and default bindings](#the-mod-key-and-default-bindings)
 - [Windows](#windows)
 - [Looks](#looks)
 - [Workspaces](#workspaces)
 - [Monitors](#monitors)
-- [Keyboard, mouse and touchpad](#keyboard-mouse-and-touchpad)
+- [Keyboard, mouse, and touchpad](#keyboard-mouse-and-touchpad)
 - [Input methods (Chinese, Japanese, Korean, ...)](#input-methods-chinese-japanese-korean-)
+- [Language](#language)
 - [The configuration file](#the-configuration-file)
 - [Building your desktop](#building-your-desktop)
 - [Screenshots and screen sharing](#screenshots-and-screen-sharing)
-- [Portals, polkit and the keyring](#portals-polkit-and-the-keyring)
+- [Portals, polkit, and the keyring](#portals-polkit-and-the-keyring)
 - [Locking the screen and idling](#locking-the-screen-and-idling)
 - [Games and X11 apps](#games-and-x11-apps)
 - [Window and layer rules](#window-and-layer-rules)
@@ -40,120 +42,137 @@ This manual says how to use Pila and set it up. Every configuration option is de
 
 ## Starting and leaving Pila
 
-- **From the login screen:** pick *Pila* in the session menu (on GDM, the gear icon on the
-  password screen). This is the usual way.
-- **From a TTY:** log in on a text console and run `pila-session`, which starts Pila the way the
-  login screen does, with its log in `~/.local/state/pila/pila.log`.
-- **Nested:** run `pila` from another desktop and it opens as a window there. Nothing else on
-  your system changes, so it's a safe way to try a config. Nested, the Mod key is Alt (the
-  desktop around it keeps Super), and the mouse, touchpad and monitors belong to that desktop.
+- **From your display manager:** Choose *Pila* in the session menu (on GDM, click the gear icon on
+  the password screen). This is the standard way to run Pila.
+- **From a TTY:** Log in on a virtual console and run `pila-session`. This starts Pila the same way
+  a login manager does and writes logs to `~/.local/state/pila/pila.log`.
+- **Nested:** Run `pila` from inside another desktop to open it in a normal window. Nothing else on
+  your system changes, making it a safe way to test config edits. In nested mode, Mod defaults to
+  **Alt** (so your host desktop keeps Super), and the host desktop remains in charge of your mouse,
+  touchpad, and monitor settings.
 
-At startup Pila runs the programs in `autostart`, by default the bar `waybar`; no terminal
-opens by itself: Mod+Return opens one. The first time, when it writes your configuration file
-(below), Pila welcomes you with the few keys to get going (a terminal, the launcher, switching and
-closing windows, quitting), as they're bound; any key or click hides it (a binding still runs:
-Mod+Return hides it and opens the terminal). **Mod+Shift+/** (Mod+?) shows all the shortcuts at
-any time, in sections (windows, workspaces, the mouse, Pila), with your own keys.
+At startup, Pila runs the commands in `autostart` (by default: wallpaper, `waybar`, `mako`, and
+`swayidle`). No terminal opens automatically; press `Mod+Return` whenever you want one. On the very
+first run, when Pila creates your default config file, it displays a short welcome overlay with
+essential shortcuts (terminal, launcher, window switching, close, and quit). Any key press or click
+dismisses it, and if you press a bound shortcut like `Mod+Return`, the shortcut still runs. Press
+**Mod+Shift+/** (`Mod+?`) at any time to open the full shortcuts cheatsheet, reflecting your
+current bindings.
 
-**With systemd**, `pila-session` runs Pila as the user service `pila.service`, bound to
-`graphical-session.target` as GNOME's and KDE's sessions are: once Pila is ready, the
-user services of the graphical session start (those enabled with
-`WantedBy=graphical-session.target`), and so do the XDG autostart entries in
-`~/.config/autostart` and `/etc/xdg/autostart` (skipping those whose `OnlyShowIn` leaves Pila
-out); they stop when Pila quits. A program both there and in `autostart` starts twice. Pila's
-log is then also `journalctl --user -u pila`, and a second login while a Pila session runs is
-refused. `PILA_NO_SYSTEMD=1` makes `pila-session` start Pila itself instead, as it does without
-systemd, where there's no such target.
+**Under systemd:** `pila-session` starts Pila as the user service `pila.service`, tied to
+`graphical-session.target` just like GNOME and KDE. Once Pila is ready, systemd starts your enabled
+graphical user services (`WantedBy=graphical-session.target`) along with XDG autostart entries from
+`~/.config/autostart` and `/etc/xdg/autostart` (respecting `OnlyShowIn`), and stops them when Pila
+exits. Avoid listing the same program in both XDG autostart and Pila's `autostart`, or it will
+launch twice. Under systemd, logs are also available via `journalctl --user -u pila`, and starting
+a second Pila session while one is running is prevented. Set `PILA_NO_SYSTEMD=1` to run Pila
+directly instead of through systemd, matching non-systemd behavior.
 
-To leave, press **Mod+Shift+E**: Pila quits and you're back at the login screen or the TTY. If the
-screen stops responding, **Ctrl+Alt+F1** to **F12** switch to another virtual terminal, where you
-can log in and run `pkill pila`.
+**Exiting:** Press **Mod+Shift+E** to quit Pila and return to the display manager or TTY. A
+confirmation dialog opens first (press Enter, press `Mod+Shift+E` again, or click **Quit** to exit;
+press Escape or click **Cancel** to stay). To quit immediately without asking, bind `quit` instead
+of `confirm-quit`, or run `pila msg action quit`. If the screen ever freezes, press
+**Ctrl+Alt+F1** through **F12** to switch to another TTY, log in, and run `pkill pila`.
 
-## The Mod key and the default bindings
+## The Mod key and default bindings
 
-Most bindings use the Mod key: **Super** (the Windows key) from the login screen or a TTY, and
-**Alt** when nested. `mod` in the configuration sets it to `super`, `alt` or `ctrl`.
+Most shortcuts use the **Mod** key, which defaults to **Super** (the Windows/Command key) on a TTY
+or login session, and **Alt** when running nested. Set `mod` in your config to `super`, `alt`, or
+`ctrl` to override this.
 
-| Keys | What they do |
+| Keys | Action |
 |---|---|
-| `Mod+Return` | Open a terminal (`terminal`, or the first one installed of kitty, foot, alacritty and others) |
-| `Mod+D` | Open the launcher (`launcher`, by default `fuzzel`) |
-| `Mod` | Tapped alone (pressed and released with nothing else in between): open the launcher too |
-| `Mod+Tab`, `Mod+J` | Switch to the previous window; keep Mod held and press again for older ones |
-| `Mod+Shift+Tab` | The same, the other way |
-| `Alt+Tab`, `Alt+Shift+Tab` | The same as `Mod+Tab` and `Mod+Shift+Tab`, whatever Mod is |
-| `Mod+W` | The overview: the workspace's windows spread out; click one, or pick it with the arrows and Enter; Escape closes it |
-| `Mod+M` | Maximize; again, restore |
-| `Mod+N` | Minimize |
-| `Mod+F` | Fullscreen, or leave it |
-| `Mod+Left`, `Mod+Right` | Fill the left or right half of the screen (of a quarter: the other quarter beside it); toward the side the window is already against, restore |
-| `Mod+Up` | Maximize; from a half, its top quarter; from a bottom quarter, the half; from a top quarter, maximize |
-| `Mod+Down` | Restore a maximized window; from a half, its bottom quarter; from a top quarter, the half; from a bottom one, restore |
-| `Mod+Shift+Left`, `Mod+Shift+Right`, `Mod+Shift+Up`, `Mod+Shift+Down` | Move the window 40 pixels |
-| `Mod+Ctrl+Right`, `Mod+Ctrl+Down` | Make the window wider, taller |
-| `Mod+Ctrl+Left`, `Mod+Ctrl+Up` | Make it narrower, shorter |
-| `Mod+C` | Center the window |
-| `Mod+T` | Keep the window above the others; again, stop |
-| `Mod+P` | Keep the window on all workspaces; again, stop |
-| `Mod+H` | Minimize the workspace's windows (show the desktop); again, bring them back |
-| `Mod+O` | Go to the next monitor (the pointer and the focus) |
-| `Mod+Shift+O` | Send the window to the next monitor |
-| `Mod+1` to `Mod+9` | Go to that workspace |
-| `Mod+Shift+1` to `Mod+Shift+9` | Send the window to that workspace |
-| `Mod+Page_Down`, `Mod+Page_Up` | Next, previous workspace |
-| `Mod+Shift+Page_Down`, `Mod+Shift+Page_Up` | Send the window to the next, previous workspace |
-| `Mod+WheelScrollDown`, `Mod+WheelScrollUp` | Mod and the mouse wheel: next, previous workspace, a notch each (a quick turn is one) |
-| `Mod+Shift+WheelScrollDown`, `Mod+Shift+WheelScrollUp` | Send the window to the next, previous workspace |
-| `Mod+Shift+S` | Screenshot of a region you drag, to the clipboard (needs grim, slurp and wl-clipboard) |
-| `Mod+Ctrl+S` | Screenshot of the monitor under the pointer, to `~/Pictures` (needs grim) |
-| `XF86AudioRaiseVolume`, `XF86AudioLowerVolume` | Volume up, down by 5% (up to 100%), held to go on (needs wpctl) |
-| `XF86AudioMute`, `XF86AudioMicMute` | Mute the speakers, the microphone; again, unmute (needs wpctl) |
-| `XF86MonBrightnessUp`, `XF86MonBrightnessDown` | Screen brightness up, down by 5%, held to go on, never quite off (needs brightnessctl) |
-| `XF86AudioPlay`, `XF86AudioPause`, `XF86AudioNext`, `XF86AudioPrev`, `XF86AudioStop` | Play or pause, next, previous, stop, in the player that's playing (needs playerctl) |
-| `Mod+Shift+Q` | Close the window |
-| `Mod+Shift+E` | Quit Pila |
-| `Mod+Shift+slash` | Mod+?: show the cheatsheet of these shortcuts, in sections (as you've bound them); any key or click hides it |
-| `Mod` + left drag | Move a window from anywhere in it |
+| `Mod+Return` | Open a terminal (`terminal`, or auto-detect `kitty`, `foot`, `alacritty`, etc.) |
+| `Mod+D` | Open the launcher (`launcher`, default `fuzzel`) |
+| `Mod` | Tap and release alone (with no other key or click) to open the launcher |
+| `Mod+Tab`, `Mod+J` | Switch to the previously focused window; hold `Mod` and tap again to step further back |
+| `Mod+Shift+Tab` | Switch windows in reverse order |
+| `Alt+Tab`, `Alt+Shift+Tab` | Same as `Mod+Tab` / `Mod+Shift+Tab`, regardless of what `mod` is set to |
+| `Mod+W` | Toggle the overview (spreads workspace windows out; select with clicks or arrow keys + Enter; Escape closes) |
+| `Mod+M` | Toggle maximize |
+| `Mod+N` | Minimize the focused window |
+| `Mod+F` | Toggle fullscreen |
+| `Mod+Left`, `Mod+Right` | Snap to the left or right half (or move a quarter-snapped window to the adjacent quarter); pressing again toward the same edge restores |
+| `Mod+Up` | Maximize a floating window or top quarter; snap a half to its top quarter; expand a bottom quarter back to a half |
+| `Mod+Down` | Restore a maximized window or bottom quarter; snap a half to its bottom quarter; expand a top quarter back to a half |
+| `Mod+Shift+Left`, `Mod+Shift+Right`, `Mod+Shift+Up`, `Mod+Shift+Down` | Move the focused window by 40 px |
+| `Mod+Ctrl+Right`, `Mod+Ctrl+Down` | Grow window width / height |
+| `Mod+Ctrl+Left`, `Mod+Ctrl+Up` | Shrink window width / height |
+| `Mod+C` | Center the focused window |
+| `Mod+T` | Toggle always-on-top |
+| `Mod+P` | Toggle visible on all workspaces (sticky) |
+| `Mod+H` | Minimize all windows on the current workspace (show desktop); press again to restore |
+| `Mod+L` | Lock the screen (requires `swaylock`) |
+| `Mod+O` | Move pointer and focus to the next monitor |
+| `Mod+Shift+O` | Move the focused window to the next monitor |
+| `Mod+1` to `Mod+9` | Switch to workspace 1–9 |
+| `Mod+Shift+1` to `Mod+Shift+9` | Move the focused window to workspace 1–9 |
+| `Mod+Page_Down`, `Mod+Page_Up` | Next / previous workspace |
+| `Mod+Shift+Page_Down`, `Mod+Shift+Page_Up` | Move the focused window to the next / previous workspace |
+| `Mod+WheelScrollDown`, `Mod+WheelScrollUp` | Next / previous workspace with the mouse wheel (cooldown prevents overshooting on fast spins) |
+| `Mod+Shift+WheelScrollDown`, `Mod+Shift+WheelScrollUp` | Move the focused window to the next / previous workspace |
+| `Mod+Shift+S` | Capture a selected screen region to the clipboard (requires `grim`, `slurp`, `wl-clipboard`) |
+| `Mod+Ctrl+S` | Save a screenshot of the monitor under the pointer to `~/Pictures` (requires `grim`) |
+| `XF86AudioRaiseVolume`, `XF86AudioLowerVolume` | Adjust volume ±5% (capped at 100%, repeats while held; requires `wpctl`) |
+| `XF86AudioMute`, `XF86AudioMicMute` | Toggle speaker or microphone mute (requires `wpctl`) |
+| `XF86MonBrightnessUp`, `XF86MonBrightnessDown` | Adjust screen brightness ±5% (repeats while held, won't turn backlight completely off; requires `brightnessctl`) |
+| `XF86AudioPlay`, `XF86AudioPause`, `XF86AudioNext`, `XF86AudioPrev`, `XF86AudioStop` | Control media playback (requires `playerctl`) |
+| `Mod+Shift+Q`, `Alt+F4` | Close the focused window (`Alt+F4` regardless of what `mod` is set to) |
+| `Alt+space` | Open the focused window's menu (`window-menu`), regardless of what `mod` is set to |
+| `Mod+Shift+E` | Quit Pila, after asking (`confirm-quit`; `quit` doesn't ask) |
+| `Mod+Shift+slash` | `Mod+?`: toggle the shortcuts cheatsheet (any key or click dismisses it) |
+| `Mod+Escape` | Take Pila's keys back from a window that inhibits shortcuts (a VM, a remote desktop), or give them back to it (`toggle-shortcuts-inhibit`) |
+| `Mod` + left drag | Move a window from anywhere inside it |
 | `Mod` + right drag | Resize a window from its nearest corner |
-| `Ctrl+Alt+F1` to `F12` | Switch to another virtual terminal (not nested) |
+| `Ctrl+Alt+F1` to `F12` | Switch to another virtual terminal (bare metal only) |
 
-**Volume, brightness and media keys** run wpctl (PipeWire's WirePlumber), brightnessctl and
-playerctl; without the program a key does nothing (and Pila says so, the first time, in a
-notification). With PulseAudio, bind the volume keys to `pactl` instead. Nothing is shown on
-screen by Pila; to see each change, bind the keys to an on-screen display such as swayosd
-(`swayosd-client --output-volume raise`, in place of the wpctl command).
+**Volume, brightness, and media keys:** By default these call `wpctl` (PipeWire/WirePlumber),
+`brightnessctl`, and `playerctl`. If a tool isn't installed, the key does nothing and Pila shows a
+one-time notification telling you which program is missing. On PulseAudio, rebind the volume keys to
+`pactl`. Pila doesn't draw an on-screen volume/brightness indicator itself; if you want one, rebind
+the keys to a tool like `swayosd` (e.g., `swayosd-client --output-volume raise`).
 
-Any of these but the two drags and the VT switch can be changed or removed (the drags follow
-the `mod` setting), and any key bound to an action or a command, in `[bindings]`: see
-[The configuration file](#the-configuration-file). The touchpad gestures are
-in [Keyboard, mouse and touchpad](#keyboard-mouse-and-touchpad).
+Every binding except the two `Mod` drags (which follow the `mod` option) and VT switching can be
+rebound or disabled under `[bindings]` (see [The configuration file](#the-configuration-file)).
+Touchpad gestures are covered in [Keyboard, mouse, and touchpad](#keyboard-mouse-and-touchpad).
 
 ## Windows
 
-**With the mouse.** Windows that let Pila decorate them get a title bar with minimize, maximize
-and close buttons: drag the bar to move the window, and drag any edge or corner to resize it.
-Apps that draw their own title bar (GTK apps, browsers) work the way they always do. Mod plus
-the left button moves any window from anywhere in it, and Mod plus the right button resizes it.
-Right-clicking a title bar, Pila's or an app's own, opens the window menu: minimize, maximize,
-always on top, on all workspaces, close. Up, Down and Enter work in it too; Escape or a click
-elsewhere closes it.
+**Mouse controls.** Apps that accept server-side decorations get a Pila title bar with minimize,
+maximize, and close buttons (no maximize button, nor resize edges, on a window of a fixed size,
+such as some dialogs: those can't be maximized or snapped either). Drag the title bar to move, double-click it to maximize or restore,
+middle-click it to send the window behind the others (the focus goes to the window below,
+not to an always-on-top one), and drag any edge or corner to resize. Press
+Escape during a move or resize to cancel and put the window back where it was. Apps that draw their
+own title bars (GTK apps, browsers) keep their native behavior. `Mod` + left drag moves any window
+from anywhere inside it, and `Mod` + right drag resizes from the nearest corner. Right-clicking any
+title bar (Pila's or an app's own), or pressing `Alt+space`, opens the window menu (minimize,
+maximize, always on top, all workspaces, force close, close); navigate it with Up/Down/Enter and
+close it with Escape or by clicking outside.
 
-**Snapping.** Drag a window with the pointer at the left or right edge of a monitor to make it
-fill that half, near a corner to fill that quarter, or at the top edge to maximize it. A preview
-shows where it would go before you let go.
+**Tabs dragged out.** In apps that use the `xdg-toplevel-drag` protocol (such as browsers), a tab
+dragged out of its window becomes a window of its own that follows the pointer, and drops back
+into a window under it; a window dragged by its only tab moves the same way.
 
-From the keyboard, the arrows with `Mod` step from where the window is (the action
-`snap <left|right|up|down>`): `Mod+Left` fills the left half, then `Mod+Up` or `Mod+Down` takes
-its top or bottom quarter, `Mod+Right` moves a quarter across to the other one, and the opposite
-arrow brings a quarter back to the half. `Mod+Up` on a top quarter, or on a window that isn't
-snapped, maximizes it; `Mod+Down` on a maximized window restores it. A snapped window remembers
-where it was: the arrow toward the side it's already against, `Mod+Down` past the bottom, the
-action `restore`, or dragging it away brings it back.
+**Snapping.** Drag a window to the left or right screen edge to snap it to that half, near a corner
+to snap it to a quarter, or to the top edge to maximize it. A translucent preview highlights the
+target area before you release the button.
 
-Each half and quarter is also an action of its own, for bindings that go straight there:
-`snap-left`, `snap-right`, `snap-top` and `snap-bottom` (handy on a monitor turned on its side),
-`snap-top-left`, `snap-top-right`, `snap-bottom-left` and `snap-bottom-right` (snapping the same
-one again restores). For the arrows as they used to be, halves and maximize only:
+With the keyboard, `Mod` + arrow keys (`snap <left|right|up|down>`) step smoothly between states:
+- `Mod+Left` snaps to the left half; pressing `Mod+Up` or `Mod+Down` then narrows it to the top or
+  bottom quarter.
+- `Mod+Right` shifts a left quarter over to the right quarter; pressing the opposite vertical arrow
+  expands a quarter back into a half.
+- `Mod+Up` maximizes a floating window or a top quarter; `Mod+Down` restores a maximized window or
+  a bottom quarter.
+- Snapped windows remember their floating size and position. Restore them by pressing the arrow
+  toward the edge they're already against, pressing `Mod+Down` past the bottom, running `restore`,
+  or simply dragging the window away.
+
+Direct snap actions also exist if you prefer fixed bindings: `snap-left`, `snap-right`, `snap-top`,
+`snap-bottom` (handy on vertical monitors), `snap-top-left`, `snap-top-right`, `snap-bottom-left`,
+and `snap-bottom-right` (repeating the same action restores). For simpler halves-and-maximize arrow
+bindings:
 
 ```toml
 [bindings]
@@ -163,213 +182,277 @@ one again restores). For the arrows as they used to be, halves and maximize only
 "Mod+Down" = "restore"
 ```
 
-**Maximized and fullscreen.** `Mod+M` and `Mod+Up` maximize (the window fills the monitor, minus
-any bar), `Mod+F` makes it fullscreen; pressing them again restores the window. Maximized and fullscreen windows have square corners and
-no shadow.
+**Maximize and fullscreen.** `Mod+M` and `Mod+Up` maximize the focused window (filling the monitor
+while leaving space for panels); `Mod+F` toggles fullscreen. Press again to restore. By default,
+maximized and fullscreen windows have square corners and no shadow. A fullscreen window that
+stays smaller than the monitor (a game at a lower resolution) is centered on black.
 
-**Gaps.** `gaps` in the configuration leaves room, in logical pixels, around maximized windows and
-the halves and quarters snapped windows fill, and between those: a little desktop shows around
-them, and a maximized window keeps its shadow and rounded corners, like a floating one.
-Fullscreen windows still take the whole monitor. It's 0 (none) unless you set it:
+**Gaps.** Setting `gaps` adds spacing (in logical pixels) around maximized windows and around and
+between snapped halves and quarters. When `gaps` is non-zero, maximized windows keep their rounded
+corners and shadow like floating windows; fullscreen windows still cover the full monitor. Default
+is `0`:
 
 ```toml
 gaps = 12
 ```
 
-**From the keyboard.** `Mod+Shift` with an arrow moves the focused window, `Mod+Ctrl` with an
-arrow resizes it (right and down grow it, left and up shrink it), and `Mod+C` centers it.
+**Keyboard movement and resizing.** `Mod+Shift` + arrows moves the focused window, `Mod+Ctrl` +
+arrows resizes it (right/down grow, left/up shrink), and `Mod+C` centers it.
 
-**Switching windows.** `Mod+Tab` goes to the window you used before, so a quick `Mod+Tab`
-toggles between the last two. Keep Mod held and press Tab again to go further back; each window
-comes forward as you reach it, and releasing Mod settles on it. Held a moment, it shows the
-windows it goes through, most recently used first, in the middle of the monitor: a live preview
-of each (a video keeps playing in it), with its title, the one you're on highlighted. A click on
-one switches to it. `Mod+Shift+Tab` goes the other
-way. `Alt+Tab` and `Alt+Shift+Tab` do the same whatever Mod is, as on other desktops, so apps
-no longer get them; `"Alt+Tab" = "none"` and `"Alt+Shift+Tab" = "none"` in `[bindings]` give
-them back. Clicking a
-window, or a taskbar entry in your bar, focuses it too.
+**Switching windows.** A quick `Mod+Tab` toggles between the two most recently used windows. Hold
+`Mod` and tap `Tab` repeatedly to cycle further back; each window raises as you reach it, and
+releasing `Mod` confirms the selection. Hold `Mod` for a moment to bring up the visual window
+switcher centered on the monitor, showing live previews (videos keep playing) and titles in
+most-recently-used order. You can also click any preview directly. `Mod+Shift+Tab` cycles in
+reverse, and the arrow keys step either way while `Mod` is held. Press Escape to cancel: the window
+you started from keeps the focus. The windows you only passed over go back where they were in the
+stacking order, and one asking for your attention still does.
 
-**The overview.** `Mod+W`, pushing the pointer into the top-left corner of the screen (not
-over a fullscreen window; `[overview] hot-corner = false` turns it off) or a 4-finger swipe up
-spreads the workspace's windows out, each on its own monitor, none over
-another, shrunk where they don't fit, live, over the dimmed wallpaper; minimized ones are among
-them, and your bar stays where it is. Click a window to go to it, or move with the arrows (the
-pointer selects too) and press Enter; Escape, `Mod+W` again, the corner again, a 4-finger swipe
-down or a click beside the windows close it. Any other binding closes it and does its job, but going to another workspace
-(`Mod+1`..`Mod+9`, ...) shows that workspace's windows in it. With more than one workspace, a
-strip on top of each monitor shows them all, live, the one you're on in the accent color: click
-one to go there, or drag a window onto one to send it there (it shrinks as you drag it, to aim
-easily; dropped anywhere else, it goes back to its place).
+`Alt+Tab` and `Alt+Shift+Tab` mirror `Mod+Tab` and `Mod+Shift+Tab` regardless of your `mod`
+setting, matching other desktops. Because Pila intercepts them, apps won't see `Alt+Tab` unless you
+unbind them with `"Alt+Tab" = "none"` and `"Alt+Shift+Tab" = "none"` under `[bindings]`.
 
-**Windows asking for attention.** An app can ask for your attention without taking the focus
-(a chat message, a finished download): its title bar turns amber (`[colors] bar-urgent`), and
-bars that show workspaces mark its workspace. Focusing the window clears it.
+**The overview.** Open the overview with `Mod+W`, a four-finger swipe up, or by pushing the pointer
+into the top-left corner of the screen (the hot corner; disabled over fullscreen windows and while a
+button is held). It spreads all windows on the active workspace (including minimized
+ones) across their respective monitors as live previews, scaled down so none overlap, over a dimmed
+wallpaper while keeping your bar visible.
 
-**Minimizing.** `Mod+N` or the title bar's button hides a window. It comes back through `Mod+Tab`
-(it shows while it's selected) or by clicking it in a taskbar. `Mod+H` minimizes all the windows
-of the workspace at once, and again brings them back.
+- Click a window, or select it with the arrow keys (or pointer) and press Enter, to focus it.
+- The window under the pointer shows a close button on its top-right corner (`close-button-position`
+  in `[overview]` moves it to the `top-left` corner, or above the middle of the top edge with
+  `top-center`, clear of the title): a click there asks the app to close it, as `Mod+Shift+Q` does
+  (it may ask about unsaved work first), and the overview stays open.
+- Close the overview with Escape, `Mod+W`, the hot corner, a four-finger swipe down, or by clicking
+  empty space.
+- Configure the hot corner under `[overview]`:
+  - `hot-corner = false` disables it.
+  - `hot-corner-position` chooses which corner triggers the overview (`top-left`, `top-right`,
+    `bottom-left`, or `bottom-right`). On multi-monitor layouts, only an outer corner of the whole
+    desktop layout counts.
+  - `hot-corner-pressure` requires pushing the pointer a given distance (in logical pixels, e.g.
+    `100`) past the corner edge with a mouse or touchpad, preventing accidental triggers.
+  - `hot-corner-delay` requires holding the pointer in the corner for a given time (in
+    milliseconds, e.g. `250`). When both pressure and delay are set, the delay timer starts as soon
+    as the pointer enters the corner—so if pushing past the pressure threshold takes longer than the
+    delay, the overview opens the moment the threshold is met.
+  - When it opens or closes the overview, a ring in the accent color grows from the corner and
+    fades (`hot-corner` under `[animations]`; `false` turns it off). It's drawn on the screen
+    alone, never in screenshots or screencasts.
+- Other keybindings close the overview and run normally, except workspace-switching bindings
+  (`Mod+1`–`Mod+9`, etc.), which switch workspaces while keeping the overview open.
+- When you have more than one workspace, a live workspace strip appears at the top of each monitor
+  with the active workspace highlighted in the accent color. Each thumbnail shows the part of the
+  monitor your panels leave free (they aren't drawn in it), so a maximized window fills it. Click a workspace to switch to it, or
+  drag any window onto a workspace thumbnail to move it there (dropping it anywhere else returns it
+  to its spot).
 
-**Above the others and on all workspaces.** `Mod+T` keeps a window above the others, even over a
-fullscreen one; `Mod+P` keeps it on every workspace. Both work until you press them again, and
-window rules can set them when a window opens.
+**Urgent windows.** When a background app requests attention (for example, a new chat message or
+completed download), its title bar turns amber (`[colors] bar-urgent`) and compatible bars flag its
+workspace. Focusing the window clears the urgent state.
 
-**Closing.** `Mod+Shift+Q` or the close button asks the window to close; the app may ask you
-first, as it would for unsaved work.
+**Minimizing.** `Mod+N` or the title bar minimize button hides a window. Restore it through
+`Mod+Tab`, the overview, or your taskbar. `Mod+H` minimizes all windows on the current workspace
+(show desktop); press `Mod+H` again to restore them.
 
-**Windows coming back where they were.** Apps that ask for it (xdg-session-management) get
-their windows' place, size and maximized or fullscreen state back when they open them again,
-even after Pila restarts. Pila keeps that in `~/.local/state/pila/sessions.json`; a nested Pila,
-or a second one started next to your session, keeps it in memory only.
+**Always on top and all workspaces.** `Mod+T` keeps a window above all others, but for a fullscreen
+window that has the focus (a game, a video): on its monitor, windows kept on top go below it until
+it loses the focus or leaves fullscreen, so neither a picture-in-picture video nor an X11 app asking
+to stay above covers it. `Mod+P` pins a window to every workspace. Both toggle off when pressed again and can also
+be set via window rules.
+
+**Closing windows.** `Mod+Shift+Q`, `Alt+F4`, or the close button sends a close request, giving the
+app a chance to prompt about unsaved work. An app that's hung and ignores it can be ended with
+"Force close" in the window menu, or the `force-close` action (no default key). Pila asks an app
+whether it's still there when you close or focus one of its windows; one that doesn't answer
+within 5 seconds says "(not responding)" in its title bar until it does. A window you can't see
+for 3 seconds (covered, minimized, on another workspace) is told it's suspended, so browsers and
+GTK 4 apps stop drawing and playing video in it until it shows again, which saves battery; one
+being shared or recorded keeps drawing. Like `Alt+Tab`,
+`Alt+F4` and `Alt+space` (the window menu) work regardless of your `mod` setting, so apps won't see
+them unless you unbind them with `"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
+
+**Session restore.** Apps supporting `xdg-session-management` automatically get their previous
+window positions, sizes, and maximized/fullscreen states back when reopened, even after Pila
+restarts. State is stored in `~/.local/state/pila/sessions.json`. Nested instances and secondary
+Pila sessions keep this state in memory only.
 
 ## Looks
 
-What Pila draws itself, the title bars, shadows, corners and animations, is set in the
-configuration file and changes as soon as the file is saved.
+Everything Pila renders itself (title bars, shadows, rounded corners, and animations) is configured
+in `config.toml` and updates live when you save.
 
-**Title bars and colors.** `[colors]` sets Pila's title bars: the focused window's (`bar`), the
-others' (`bar-inactive`) and one asking for attention (`bar-urgent`); the title and buttons on
-them (`icon`, `icon-inactive`); a button under the pointer (`hover`, `hover-icon`, and
-`close-hover`, `close-hover-icon` for the close button). `background` is what shows behind the
-windows without a wallpaper, and `snap-preview` the area a dragged window would snap to (it may
-be translucent: `#rrggbbaa`). Apps that draw their own title bar keep their own colors. Pila's
-window switcher takes the same colors; other programs can read them with `pila msg colors`.
+**Title bars and colors.** The `[colors]` section styles Pila's title bars: focused (`bar`),
+unfocused (`bar-inactive`), and urgent (`bar-urgent`); title text and button icons (`icon`,
+`icon-inactive`); button hover states (`hover`, `hover-icon`, `close-hover`, `close-hover-icon`);
+the fallback desktop `background`; and the drag-snap highlight (`snap-preview`, which supports
+alpha as `#rrggbbaa`). Client-side decorated apps keep their own colors. Pila's window switcher,
+overview, and portal panels automatically inherit `[colors]`, and external tools can read them via
+`pila msg colors`.
 
-**Wallpaper.** A wallpaper program draws it: swaybg (package swaybg), or a shell's. The default
-`autostart` runs `swaybg` as it is, and Pila gives it its own wallpaper: `background`, plain,
-with a small mark in the bottom-right corner, three outlined rectangles piled like windows in
-greys between `background` and `hover`, the front one's top edge in the `snap-preview` color.
-It's drawn in your `[colors]` (and again when they change, for swaybg's next start), and shown
-whole on any monitor's shape (`-m fit`, `background` around it). For a picture of your own, give swaybg
-one, with `-m` for how it covers each monitor: `fill` (the whole monitor, the picture cropped to
-its shape), `fit` (the whole picture, `-c` color around it), `stretch`, `center` or `tile`:
+**Wallpaper.** Pila delegates wallpaper rendering to `swaybg` (or your desktop shell). By default,
+`autostart` runs bare `swaybg` and Pila passes it a generated minimalist wallpaper matching your
+`[colors]`: solid `background` with a small pile of three bars in the bottom-right corner, the top
+one in `snap-preview`. It regenerates automatically whenever `[colors]` changes (applied on
+the next `swaybg` start) and scales cleanly to any aspect ratio (`-m fit`).
+
+To use your own image, replace `"swaybg"` in `autostart` with a `swaybg` command specifying `-i`
+and a scaling mode (`fill`, `fit`, `stretch`, `center`, or `tile`):
 
 ```toml
 autostart = [
     "swaybg -i ~/Pictures/wallpaper.jpg -m fill",
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 
-`autostart` runs at startup: to change the picture now, `pkill swaybg` and start it again
-(`swaybg -i FILE -m fill &` from a terminal). Without swaybg (a list without it, or where it
-isn't installed), `[colors] background` shows. A configuration with `[wallpaper]`, which
-development builds read for a while, still loads, with a warning that gives the swaybg line
-doing the same.
+Because `autostart` only runs at login, apply a new wallpaper immediately by running `pkill swaybg`
+and starting it again (`swaybg -i FILE -m fill &`). Without `swaybg`, Pila displays `[colors]
+background`. Legacy configs containing `[wallpaper]` still load with a warning showing the
+equivalent `swaybg` command.
 
-**Rounded corners.** Windows have rounded top corners, as GTK apps round their own: 8 logical
-pixels on the top two, the bottom ones square. `corner-radius` sets the radius, 0 (square) to
-64, at most half the window's shorter side and, with Pila's title bar, the bar's height (28);
-`rounded-corners = "all"` rounds all four instead of only the top ones (`"top"`). Maximized and
-fullscreen windows stay square, and Pila leaves apps that draw their own shadow (GTK apps) to
-round themselves: rounding them as well would leave a double corner. A window rule sets the
-radius per app, those included. The shadow, a blur behind the window, the bell's flash and the
-snap preview take the same corners.
+**Rounded corners.** By default, Pila rounds the top two corners by 8 logical pixels and leaves the
+bottom corners square, matching GTK windows. Set `corner-radius` from `0` (square) to `64` (clamped
+to half the window's shorter side, or the 28 px title bar height when decorated), and set
+`rounded-corners = "all"` to round all four corners instead of `"top"`. Maximized and fullscreen
+windows stay square (unless `gaps` is set), and apps that draw their own shadows (such as GTK)
+handle their own rounding so they don't get double corners. You can override the radius per app in
+a window rule. Shadows, background blur, bell flashes, and snap previews all follow the window's
+corner shape.
 
-**Shadows.** Each window casts a shadow, darker under the focused one. Maximized and fullscreen
-windows have none, and neither do those whose app draws its own (GTK apps do). `[shadow]` sets
-how far it reaches (`size`, 0 to 64), its `offset` and its colors (`color`, `inactive-color`,
-as `#rrggbbaa`); `enabled = false` turns it off. A window rule's `shadow` turns it on or off per
-app.
+**Shadows.** Windows cast a drop shadow that is darker under the focused window. Maximized windows
+(with `gaps = 0`), fullscreen windows, and apps that draw their own shadows (GTK) don't get an
+extra Pila shadow. Configure `[shadow]` with `enabled`, `size` (0–64), `offset`, `color`, and
+`inactive-color` (`#rrggbbaa`), or override per app with a window rule's `shadow` field.
 
-**Animations.** Windows opening, closing, minimizing and maximizing (snapping and fullscreen
-too), launchers and notifications, workspace switches and the overview animate briefly. `[animations]`
-changes them:
+**Animations.** Opening, closing, minimizing, maximizing, snapping, fullscreen transitions, layer
+surfaces (launchers/notifications), workspace slides, the overview, and the hot corner's ripple all
+have short animations configured under `[animations]`:
 
 ```toml
 [animations]
-speed = 2.0             # everything twice as slow (0.25 to 4)
-window-close = false    # no closing animation
-workspace = 150         # the workspace slide in 150 ms (1 to 1000)
-# enabled = false       # no animations at all
+speed = 2.0             # scale all durations (0.25 to 4; 2.0 = half speed)
+window-close = false    # disable closing animation
+workspace = 150         # workspace slide duration in ms (1 to 1000)
+# enabled = false       # disable all animations
 ```
 
-A rule turns them off for an app (`animations = false`, or one kind: `animations = { open =
-false }`) or for a panel or launcher. Shells that animate their own panels need that: see
-[Building your desktop](#building-your-desktop).
+Each kind has its duration in milliseconds, or `false` to turn it off: `window-open`,
+`window-close`, `minimize` (and restoring), `maximize` (also fullscreen and snapping), `layer`
+(launchers and notifications), `workspace`, `overview`, and `hot-corner` (its ripple).
 
-**Blur and transparency.** An app can ask for what's behind part of it to be blurred
-(ext-background-effect; some terminals and shells' panels do, and fcitx5's candidate window),
-and Pila blurs it, behind menus and other popups too. A rule with `blur = true` blurs behind a
-whole window (its title bar included) or panel that doesn't ask, and `blur = false` refuses an
-app's request, its popups' included. Most apps' menus don't ask (GTK's don't): a window rule's
-`popup-blur = true` blurs behind them all the same, and `popup-blur = false` refuses its popups
-what they ask. The blur takes a menu's shape (its rounded corners, a popover's arrow) where the
-app gives it, as GTK does; elsewhere it's square unless `popup-corner-radius` gives it the
-menu's radius. Panels are blurred above the windows (the top and overlay layers), not below
-them. A window rule's `opacity` (0.1 to 1) makes a whole window translucent, its menus included.
-Rules are in [Window and layer rules](#window-and-layer-rules).
+Window and layer rules can disable animations for specific apps or shells (`animations = false`, or
+per kind: `animations = { open = false }`, with `close`, `minimize`, and `maximize` too). If you run a desktop shell that animates its own panels, disable
+Pila's layer animations for it (see [Building your desktop](#building-your-desktop)).
 
-**The bell.** An app ringing the system bell (xdg-system-bell) makes its window flash briefly;
-Pila plays no sound.
+**Blur and transparency.** Apps that request background blur via `ext-background-effect` (such as
+certain terminals, shell panels, and `fcitx5`'s candidate window) get blurred automatically,
+including behind their popups and menus. In window or layer rules:
+- `blur = true` forces blur behind a window (including its title bar) or panel that doesn't request
+  it; `blur = false` blocks blur requests for that window and its popups.
+- `popup-blur = true` forces blur behind menus and popups that don't request it (such as GTK
+  menus), matching the menu's rounded corners and popover arrows when provided. Otherwise, set
+  `popup-corner-radius` to match its rounding. `popup-blur = false` blocks popup blur requests.
+- Panel blur applies to panels drawn above windows (`top` and `overlay` layers).
+- `opacity` (`0.1` to `1.0`) makes an entire window and its menus translucent.
+
+See [Window and layer rules](#window-and-layer-rules) for examples.
+
+**System bell.** When an app rings the system bell (`xdg-system-bell`), Pila briefly flashes its
+window; no sound is played.
 
 ## Workspaces
 
-There are four workspaces unless `workspaces` says otherwise (1 to 32). A workspace spans all
-monitors: switching to another one changes what every monitor shows. Windows on all workspaces
-(`Mod+P`) stay where they are.
+Pila starts with 4 workspaces by default (configurable from 1 to 32 via `workspaces`). Workspaces
+span all monitors, so switching workspaces updates every monitor together. Windows pinned with
+`Mod+P` remain visible across all workspaces.
 
-- `Mod+1` to `Mod+9` go to a workspace, and `Mod+Shift+1` to `Mod+Shift+9` send the focused
-  window there. Only as many digits as there are workspaces are taken; the others still reach
-  the apps.
-- `Mod+Page_Down` and `Mod+Page_Up` go to the next and previous workspace; they stop at the last
-  and the first. Mod with the mouse wheel does the same, a workspace per notch (down is the
-  next), and with Shift too it sends the focused window. A notch less than 150 ms after the
-  last switch is dropped, so a quick turn of the wheel goes one workspace:
-  `wheel-binding-cooldown` under `[input]` sets that time (0 to 1000 ms; 0 counts every notch).
-- On a touchpad, four fingers left go to the next workspace and four fingers right to the
-  previous one.
-- Bars and pagers that support ext-workspace, such as waybar's `ext/workspaces` module, show them and switch between
-  them.
+- `Mod+1`–`Mod+9` switch workspaces; `Mod+Shift+1`–`Mod+Shift+9` move the focused window. Pila only
+  grabs digits up to your configured workspace count; unused digits pass through to apps.
+- `Mod+Page_Down` / `Mod+Page_Up` step to the next or previous workspace (stopping at the ends).
+  `Mod` + mouse wheel does the same, and `Mod+Shift` + wheel moves the focused window. Scroll
+  notches within 150 ms of the last switch are ignored so a fast flick advances one workspace at a
+  time; adjust this with `[input] wheel-binding-cooldown` (`0` to `1000` ms, or `0` to disable).
+- On a touchpad, swipe left or right with four fingers to switch workspaces.
+- Bars and pagers supporting `ext-workspace` (like waybar's `ext/workspaces` module) display and
+  switch workspaces directly.
 
-A window rule's `open-on-workspace` opens an app's windows on a given workspace.
+Use a window rule's `open-on-workspace` option to assign specific apps to a workspace automatically.
+An app opens on the workspace it was launched from even if you've gone to another while it starts
+(through the launcher or a binding, within a minute; most GTK, Qt and X11 apps), without taking
+you back there.
 
 ## Monitors
 
-Pila uses every monitor that's plugged in, and takes monitors plugged in or out while it runs.
-Without settings, a monitor uses its preferred mode at scale 1, to the right of the others.
-If that mode doesn't come on (two 4K monitors on one dock can be more than its link carries),
-Pila tries the same resolution at lower refresh rates, then smaller ones, and says in its log
-which mode it used.
+Pila detects all connected monitors and supports hotplugging while running. Unconfigured monitors
+use their preferred mode at scale `1`, placed to the right of existing outputs. If a preferred mode
+fails (for instance, two 4K displays exceeding a dock's bandwidth), Pila automatically falls back
+to lower refresh rates at the same resolution, then smaller resolutions, logging the mode chosen.
 
-`[[output]]` sections in the configuration set a monitor's mode (resolution and refresh rate),
-scale (fractional scales such as 1.25 work), position, rotation and variable refresh rate, or
-leave it off. A section names a monitor by its connector (`eDP-1`, `DP-1`, `HDMI-A-1`) or by
-its make and model, optionally with its serial number, so the settings follow the monitor to
-whichever port it's plugged into. `wlr-randr` lists the connected monitors with their names,
-makes and models; Pila's log has them too.
+Use `[[output]]` blocks in `config.toml` to configure resolution and refresh rate (`mode`), scaling
+(including fractional scales like `1.25`), `position`, rotation (`transform`; without it, a panel
+mounted sideways or upside down, as in handhelds and tablets, is turned upright as the kernel
+reports it), variable refresh rate (`adaptive-sync`), which monitor X11 apps take as primary
+(`primary = true`; games and Wine go full screen there; without it, the leftmost), or to disable a
+monitor (`enabled = false`; a config that would turn every monitor off keeps the leftmost one on
+and tells you so). Match monitors either by
+connector (`eDP-1`, `DP-1`, `HDMI-A-1`) or by make, model, and optional serial number so settings
+follow the display regardless of which port it's plugged into. Run `wlr-randr` or check Pila's log
+to see connected monitor names, makes, and models.
 
-Programs that change monitor settings at runtime (`wlr-randr`, a shell's display settings) work
-too, until you change that monitor's section in the configuration.
+Runtime tools (`wlr-randr`, `wdisplays`, a shell's display settings) can adjust monitors on the fly.
+Their changes are kept for the monitors connected at the time, in `~/.local/state/pila/outputs.json`:
+they come back after a restart and whenever the same monitors are connected again (a dock's
+monitors one way, the laptop alone another); a set of monitors never adjusted keeps what's set.
+Nested and secondary instances keep them in memory only. Editing a monitor's `[[output]]` block in
+`config.toml` drops what tools set for it.
 
-**Monitors on another GPU.** On a laptop with two GPUs, the HDMI or DisplayPort output is often
-wired to the dedicated one, and a dock may have a GPU of its own. Such monitors stay off unless
-the configuration says `other-gpus = true`: Pila then draws everything with the seat's main GPU
-and copies the picture of such a monitor to the GPU it's on, which shows it. It's off by default
-because it's new and hasn't been tried on such a machine yet: a report of how it goes is very
-welcome. Saving the file turns it on or off at once, and `pila-report` says which GPUs Pila uses
-and which monitors are on another one.
+**Unplugging a monitor.** Its windows move to a monitor still connected, and go back where they
+were, maximized ones maximized, when it's plugged in again (or the lid opened); a window you moved
+meanwhile stays where you put it. When the monitors are rearranged (one plugged in to the left of
+another, a scale changed), windows move along with their monitor, and one whose title bar would end
+up past the edge of a monitor that got smaller is brought back onto it.
 
-`Mod+O` moves the pointer and the focus to the next monitor, and `Mod+Shift+O` sends the focused
-window there, keeping its place, or still filling the monitor or the same half.
+**Closing a laptop's lid.** With an external monitor on, closing the lid turns the built-in screen
+(`eDP`, `LVDS` or `DSI`) off and moves its windows to the monitor; opening it turns the screen back
+on. Plugging a monitor in with the lid closed does the same, and unplugging the last one brings the
+built-in screen back. Without a monitor, the lid leaves the screen alone: whether the laptop
+suspends is the system's setting (logind's `HandleLidSwitch` and `HandleLidSwitchDocked`).
 
-The monitors turn off after a while without input (swayidle, in "Locking the screen and
-idling"). To turn them off at once, run
-`pila msg action power-off-monitors` (or bind the action to a key): any key, click or move of the
-pointer turns them back on, and that first key or click does nothing else. Through `pila msg` it
-works with the screen locked too, as idling usually locks first; a key binding doesn't run while
-the screen is locked. `pila msg action power-on-monitors` turns them
-on from a script. `wlopm --off '*'` and `wlopm --on '*'` work as well; monitors a tool turned off
-stay off until that tool turns them on. `pila msg outputs` marks the monitors that are off
-`[off]`.
+**Monitors on a second GPU (experimental).** On dual-GPU laptops, HDMI or DisplayPort ports are
+often wired to the discrete GPU, and some docks contain their own GPU. Pila leaves secondary-GPU
+outputs disabled by default because they haven't yet been tested on real multi-GPU hardware. Set
+`other-gpus = true` to enable them. Pila renders on the primary GPU and copies frames to the
+secondary GPU for scanout. Toggling this takes effect immediately on save, and `pila-report` lists
+which GPUs and outputs are active. Test reports on multi-GPU setups are very welcome.
 
-## Keyboard, mouse and touchpad
+**Which GPU renders.** With `render-gpu = "auto"` (the default), Pila renders on the GPU the
+firmware booted with, passing over a boot display that can't render (such as `simpledrm` while
+the GPU's driver hasn't taken over), else on the first GPU that can. With no boot GPU, as on a
+system on a chip, it uses the first card with connectors, which the GPU renders for. The log's
+`using GPU` line says which and why. To render on another one, such as a laptop's discrete GPU, name its device,
+preferably by its stable path from `ls -l /dev/dri/by-path`:
+`render-gpu = "/dev/dri/by-path/pci-0000:01:00.0-card"`. It takes effect at the next start.
 
-**Keyboard layout.** `[keyboard]` sets the layout, variant, model and options, with the names
-xkb uses (`localectl list-x11-keymap-layouts` lists them where systemd is installed). Several
-layouts, with a key combination to switch between them:
+**Switching monitors:** `Mod+O` moves pointer and focus to the next monitor; `Mod+Shift+O` moves
+the focused window there, preserving its relative placement, maximized state, or snapped side.
+
+**Monitor power:** By default, `swayidle` turns monitors off after 20 minutes of inactivity (see
+[Locking the screen and idling](#locking-the-screen-and-idling)). To turn monitors off manually,
+run `pila msg action power-off-monitors` (or bind it to a key). Any key press, click, or pointer
+movement wakes them, and that waking key or click is consumed so it won't accidentally trigger
+anything. `power-off-monitors` also works while the screen is locked, from `pila msg` or a
+binding. `pila msg action power-on-monitors` wakes monitors from a script.
+`wlopm --off '*'` and `wlopm --on '*'` work too, though monitors powered off via `wlopm` stay off
+until `wlopm` turns them back on. `pila msg outputs` tags powered-off monitors with `[off]`.
+
+## Keyboard, mouse, and touchpad
+
+**Keyboard layout.** Configure XKB `layout`, `variant`, `model`, and `options` under `[keyboard]`
+(on systemd distros, `localectl list-x11-keymap-layouts` lists available layouts). Example with
+two layouts and a toggle key:
 
 ```toml
 [keyboard]
@@ -377,197 +460,298 @@ layout = "us,es"
 options = "grp:alt_shift_toggle"
 ```
 
-A binding can switch too, with the action `switch-layout next`, `prev` or a number from 1 (in
-the order of `layout`), and so can a bar or a script: `pila msg action switch-layout next`.
-`pila msg keyboard` lists the layouts and says which is in use, and `pila msg subscribe keyboard`
-follows it as it changes.
+You can also switch layouts via keybindings or IPC using `switch-layout next`, `switch-layout prev`,
+or a 1-based index matching `layout` (`pila msg action switch-layout next`). Query active layouts
+with `pila msg keyboard` or stream changes with `pila msg subscribe keyboard`.
 
-`repeat-delay` and `repeat-rate` set how soon and how fast a held key repeats. `numlock = true`
-starts Pila with Num Lock on (for a keypad's numbers), and turns it on again when a change to
-`[keyboard]` loads another keymap.
-`pila --check-config` tells you if xkb doesn't know a layout you wrote.
+`repeat-delay` and `repeat-rate` control key repeat timing. Setting `numlock = true` enables Num
+Lock at startup and re-enables it whenever a reloaded `[keyboard]` section loads a new keymap. Run
+`pila --check-config` to catch invalid XKB layout names before saving.
 
-**Mouse and touchpad.** `[input.touchpad]` and `[input.mouse]` set natural scrolling, pointer
-speed and acceleration, tap to click (on by default), disabling the touchpad while typing, how
-a clickpad tells left from right clicks, and middle-click emulation. Settings you leave out
-keep libinput's defaults for the device. Mod with the mouse wheel switches workspaces, a quick
-turn of the wheel one (`wheel-binding-cooldown` under `[input]`, see [Workspaces](#workspaces)), and a binding can use a wheel notch as its key (see
-[The configuration file](#the-configuration-file)).
+**Mouse, touchpad and trackpoint.** `[input.touchpad]`, `[input.mouse]` and `[input.trackpoint]`
+(pointing sticks) configure natural scrolling (`natural-scroll`), pointer speed and acceleration
+profile (`accel-speed`, -1.0 to 1.0; `accel-profile`, `"adaptive"` or `"flat"`), tap-to-click
+(`tap`, on by default for touchpads), `disable-while-typing`, `disable-while-trackpointing` (the
+touchpad ignored while the trackpoint is used), `disable-on-external-mouse` (the touchpad off while
+a mouse is plugged in), the clickpad's `click-method` (`"clickfinger"` or `"button-areas"`),
+middle-click emulation (`middle-emulation`), swapped buttons (`left-handed`), how the device
+scrolls (`scroll-method`: `"two-finger"`, `"edge"`, `"on-button-down"` or `"no-scroll"`) and the
+button `on-button-down` scrolls with (`scroll-button`, a Linux input event code: 274 is the middle
+button, 275 and 276 the side ones). Omitted options keep libinput's device defaults; these apply
+on a TTY, where Pila reads the devices itself.
 
-**Touchpad gestures.** Pila handles these swipes itself:
+`scroll-factor` (above 0, up to 10) multiplies how far a scroll goes, nested too. It goes by how
+the scroll is made rather than by device: a wheel's by `[input.mouse]`, fingers' by
+`[input.touchpad]`, and a held button's (`on-button-down`, as trackpoints scroll) by
+`[input.trackpoint]`. Mouse wheel bindings work with modifiers (such as `Mod` + wheel for
+workspaces, controlled by `wheel-binding-cooldown`) and count the wheel's notches as they come.
 
-| Swipe | What it does |
+**Touchpad gestures.** Default swipes handled by Pila:
+
+| Gesture | Action |
 |---|---|
-| `swipe-3-left`, `swipe-3-right` | Switch windows, like `Mod+Tab` and `Mod+Shift+Tab`; keep swiping for older ones |
-| `swipe-3-up` | Maximize, or restore |
+| `swipe-3-left`, `swipe-3-right` | Switch windows (like `Mod+Tab` / `Mod+Shift+Tab`); keep swiping to step further |
+| `swipe-3-up` | Toggle maximize |
 | `swipe-3-down` | Restore a snapped or maximized window |
-| `swipe-4-left`, `swipe-4-right` | Next, previous workspace |
-| `swipe-4-up`, `swipe-4-down` | Open the overview, close it |
+| `swipe-4-left`, `swipe-4-right` | Next / previous workspace |
+| `swipe-4-up`, `swipe-4-down` | Open / close the overview |
 
-`[gestures]` changes them, with any action a key binding can have, for 3, 4 or 5 fingers. Other
-gestures (pinching, finger counts Pila doesn't use) reach the apps.
+Customize 3-, 4-, and 5-finger swipes under `[gestures]` with any bindable action. Pinch gestures
+and unbound finger counts pass straight through to apps.
 
-**Finding the pointer.** Lost it on a large screen, or among several? Shake the mouse (or move a
-finger quickly back and forth on the touchpad): the cursor grows while you shake it, up to three
-times its size, and shrinks back a moment after you stop. Moving it along a line or round a
-circle doesn't count. `[cursor]` sets how big it gets, or turns it off:
+**Cursor theme and shake-to-find.** Shake the mouse (or wiggle a finger back and forth quickly on a
+touchpad) to temporarily enlarge the cursor up to 3x so you can spot it on large or multi-monitor
+setups. Straight lines and circles won't trigger it. Configure or disable under `[cursor]`:
 
 ```toml
 [cursor]
 shake-magnification = 2.0   # 1.5 to 5
-# shake-to-find = false     # never grow it
+# shake-to-find = false     # disable cursor magnification
 ```
 
-The cursor's theme and size are `theme` and `size` under `[cursor]`, else `XCURSOR_THEME` and
-`XCURSOR_SIZE` (24 unless set). Set in the file, they apply as soon as it's saved and the apps
-Pila starts from then on get them as `XCURSOR_THEME` and `XCURSOR_SIZE`, so apps that draw their
-own cursor (X11 ones, and older Wayland ones) match it; apps already running keep theirs until
-they're started again. Apps that name their cursor shape instead (cursor-shape: GTK 4, Qt, foot,
-kitty) get Pila's. Nested, the desktop around Pila draws apps' named cursors at its own size,
-and the theme and size set only the grown one. Pila draws the grown cursor from the theme's larger images, so it stays sharp as far as the
-theme goes. `[animations]` `speed` slows it down too, and with animations off it grows and shrinks
-at once.
+**Hiding the cursor.** `hide-when-typing = true` hides the cursor when a window gets a key (not
+a modifier alone), and `hide-after-inactive-ms` hides it after that long without pointer input (0,
+the default, never does). Both are off by default; moving the pointer, clicking or scrolling
+shows it again, as the app under it last set it. A hidden cursor isn't in screen captures either.
 
-The mouse, touchpad and gesture settings apply from the login screen or a TTY; nested, the
-desktop around Pila handles those devices. The keyboard settings apply either way.
+Set `theme` and `size` under `[cursor]` to override `XCURSOR_THEME` and `XCURSOR_SIZE` (defaults:
+`"default"` and `24`). Changes apply immediately on save and are exported as `XCURSOR_THEME` and
+`XCURSOR_SIZE` to newly launched apps (already-running X11 and legacy Wayland apps keep their old
+cursor until restarted, except over X11 windows that set no cursor of their own, which show the new
+one at once, and X11 apps that read XSETTINGS (GTK on X), which get the new theme and size there,
+while `cursor-shape` clients like GTK 4, Qt, `foot`, and `kitty` update automatically). XSETTINGS
+also tells X11 apps to draw at 96 DPI (`Xft/DPI`), the scale Xwayland runs at. Pila picks larger bitmap sizes from the cursor theme while magnifying so the
+pointer stays sharp. `[animations] speed` scales the grow/shrink animation (instant when animations
+are off).
+
+Note: mouse, touchpad, and gesture settings only apply on bare metal (login session or TTY); in
+nested mode, the host desktop handles pointing devices, while `[keyboard]` settings apply in both.
 
 ## Input methods (Chinese, Japanese, Korean, ...)
 
-An input method such as fcitx5 types what a keyboard layout can't: pinyin into Chinese
-characters, kana into kanji, and so on. Pila works with any input method that speaks the
-input-method-v2 protocol, as fcitx5 does. Start it with Pila:
+Pila supports Wayland input methods speaking `input-method-v2` (such as `fcitx5`) for typing CJK
+and other complex scripts. Launch your input method from `autostart`:
 
 ```toml
 autostart = ["fcitx5 -d", "waybar", "kitty"]
 ```
 
-Apps reach it through the text-input-v3 protocol, with nothing to set up: GTK 3 and 4, Qt 6.7 and
-later, foot and kitty. Don't set `GTK_IM_MODULE` or `QT_IM_MODULE`: fcitx5's own modules talk to it
-over D-Bus instead, past Pila. Chromium and
-Electron apps need `--enable-wayland-ime --wayland-text-input-version=3`. X11 apps (through
-Xwayland) use XIM, which needs `XMODIFIERS=@im=fcitx` in their environment: under `[environment]`
-(see [Building your desktop](#building-your-desktop)), or wherever your system sets the login
-environment.
+Native Wayland apps (GTK 3/4, Qt 6.7+, `foot`, `kitty`) talk to it automatically via
+`text-input-v3` with no extra setup. Do **not** set `GTK_IM_MODULE` or `QT_IM_MODULE`, as those tell
+toolkits to bypass Pila and talk directly to `fcitx5` over D-Bus.
 
-Pila's keybindings come first: a key Pila uses never reaches the input method. The candidate window
-shows below the text cursor, or above it when there's no room below, clear of your panels. The lock
-screen never uses the input method: what's typed there doesn't reach it.
+- **Chromium and Electron apps:** pass `--enable-wayland-ime --wayland-text-input-version=3`.
+- **X11 apps (via Xwayland):** use XIM by adding `XMODIFIERS = "@im=fcitx"` under `[environment]`
+  (see [Building your desktop](#building-your-desktop)) or in your login environment.
+
+Pila's keybindings always take priority over the input method. Candidate popups position themselves
+below the text cursor (or above if space is tight), staying clear of panels. Input methods are
+automatically disabled on the lock screen so passwords never pass through them.
+
+## Language
+
+Pila's own text (its panels, such as the share picker and the shortcuts cheatsheet, the window
+menu, its notifications and its tray icon) follows your locale, as other programs do: the first of
+`LC_ALL`, `LC_MESSAGES` and `LANG` that is set, with `LANGUAGE`'s list of fallbacks before it
+(unless the locale is `C`). A variable set under `[environment]` counts too, and a reload that
+changes it applies at once, so one line sets the language of Pila and of the apps it starts:
+
+```toml
+[environment]
+LANGUAGE = "es"
+```
+
+`LANGUAGE` is ignored while the locale is `C` or unset (as gettext does): set `LANG` there instead,
+such as `LANG = "es_ES.UTF-8"`. Pila is translated into Spanish (`es`) and Simplified Chinese
+(`zh_CN`); text without a translation shows in English. The log, `pila msg` and the command line
+stay in English. Translations are welcome: see
+[Translations](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md#translations).
 
 ## The configuration file
 
-Pila reads `~/.config/pila/config.toml` (or `$XDG_CONFIG_HOME/pila/config.toml`). The first time
-it starts without one, it writes the example there, `config.example.toml`, which holds Pila's
-defaults: each active (uncommented) value in it is the default, so you edit the value itself. The
-commented-out lines are examples, or settings that depend on the machine (`mod`, `terminal`, the
-keymap); take the `#` off one to use it.
+Pila reads `~/.config/pila/config.toml` (or `$XDG_CONFIG_HOME/pila/config.toml`). On first launch,
+if no config file exists, Pila copies the built-in `config.example.toml` there. Every uncommented
+line in `config.example.toml` is an active default; commented lines are examples or machine-specific
+settings (`mod`, `terminal`, `[keyboard]`); uncomment a line to enable it.
 
-Pila has that file built in, and takes from it every setting your file leaves out: you can delete
-the lines you don't change, or keep a file with only your own settings. A setting written in your
-file keeps its value when a newer Pila changes the default; one you deleted gets the new default.
+Because Pila embeds `config.example.toml` as its fallback, any option you delete or omit from your
+config automatically uses the current default. Options you explicitly keep stay fixed across
+upgrades, while omitted ones pick up any future default improvements.
 
-A newer Pila doesn't touch the file you have. To compare it with the newest example, which
-packages install in `/usr/share/doc/pila` (it's also in Pila's source), or to start over:
+Upgrading Pila never overwrites your config file. To compare your config against the latest example
+(installed in `/usr/share/doc/pila` by distro packages) or reset it:
 
 ```bash
 diff ~/.config/pila/config.toml /usr/share/doc/pila/config.example.toml
 cp /usr/share/doc/pila/config.example.toml ~/.config/pila/config.toml
 ```
 
-**Changes apply when you save**, all but `autostart`, which only runs when Pila starts. If the
-saved file has a mistake, Pila keeps the configuration it was running with and shows a
-notification with the line and what's wrong (and writes it to the log). If the file is invalid
-when Pila starts, Pila starts with the defaults and says why. A file that's valid but surely
-doesn't do what you meant, such as two `[[output]]` sections for one monitor (only the first
-counts: put its settings in one), is used, and a notification says what's wrong.
+**Live reload:** Saving `config.toml` applies every change immediately except `autostart` (which
+only runs at startup). If your saved file has a syntax or value error, Pila keeps the active config
+and shows a notification (and log entry) with the line number and reason. If the config is invalid
+at startup, Pila falls back to defaults and notifies you. Valid files with likely mistakes (such as
+two `[[output]]` blocks with the same `name`, where only the first applies, or the same keys bound
+twice under different spellings, such as `"Mod+L"` and `"Super+L"` with `mod = "Super"`, where only
+one applies) load with a warning notification.
 
-`pila --check-config` checks the file without starting Pila, the keyboard layout included, and
-prints what's wrong.
+Run `pila --check-config` to validate your config and XKB keymap without launching Pila; it
+shows the line of a mistake with a caret under where it is.
+`pila msg config` says whether the file is the one in use, and why not; a bar can follow it with
+`pila msg --json subscribe config` (see [IPC.md](IPC.md)), which doesn't need a notification
+daemon.
 
-**Key bindings** go in `[bindings]`: a key combination, and an action or a command.
+**Including other files:** `include` (at the top, before any `[table]`) lists files merged under
+your config, such as the `[colors]` a theming tool writes (Noctalia's: see
+[Using Noctalia](#building-your-desktop)):
+
+```toml
+include = ["noctalia-colors.toml", "~/.config/pila/keys.toml"]
+```
+
+Relative paths start from the config file's directory. Tables merge key by key, and your own file's
+values win over an included file's (a later included file's over an earlier one's); anything else,
+such as `autostart` or the `[[window-rule]]` list, comes whole from one file. The `config.toml` Pila
+writes on first start sets every default, `[colors]` included: delete or comment out the keys you
+want an included file to set, or yours stay (Pila warns when your file sets everything an included
+file sets in a table or key, which then changes nothing). A missing file is
+skipped, and an included file can't include others. Saving an included file reloads too, without
+the "Config reloaded" notification (errors and warnings are still shown), so a tool
+can rewrite it as often as it likes. `pila --check-config` checks included files as well.
+
+**Keybindings:** Add, replace, or remove bindings under `[bindings]`:
 
 ```toml
 [bindings]
 "Mod+Shift+Return" = "spawn foot -e htop"
 "XF86AudioRaiseVolume" = { action = "spawn pactl set-sink-volume @DEFAULT_SINK@ +5%", repeat = true }
-"XF86AudioPlay" = "none"  # to the app, as a key of its own
+"XF86AudioPlay" = "none"  # pass key through to apps instead
 "Mod+J" = "none"          # remove a default binding
 ```
 
-`default-bindings = false` (at the top of the file, before any table) leaves out every default
-binding and gesture: only yours are left. The file Pila writes on the first run lists the defaults
-under its own `[bindings]` and `[gestures]`, so there they stay yours: delete the lines you don't
-want instead. That suits a scheme of your own, or Pila as the
-compositor of a login screen (greetd), where Mod+Return would otherwise open a terminal before
-anyone has logged in. Switching to another VT (Ctrl+Alt+F1 ...) isn't a binding, and stays.
+- Set `default-bindings = false` at the top of the file (before any `[table]`) to disable all
+  built-in bindings and gestures so only your own apply, which is useful for custom layouts or running Pila
+  as a `greetd` greeter compositor. (Note that the generated starter config already copies the
+  defaults into its own `[bindings]` and `[gestures]` tables, so delete unwanted lines directly
+  there. `Ctrl+Alt+F1..F12` VT switching is always available.)
+- Bindings normally trigger once per key press. Use `{ action = "...", repeat = true }` to repeat
+  while held (using `[keyboard]`'s `repeat-delay` and `repeat-rate`). Repeat applies only to
+  regular keys, not scroll notches or modifier taps.
+- A `spawn` binding with `allow-when-locked = true` also runs on the lock screen, as the default
+  volume, brightness and media keys do: `"XF86AudioMute" = { action = "spawn wpctl set-mute
+  @DEFAULT_AUDIO_SINK@ toggle", allow-when-locked = true }`. Other actions can't: they would act on
+  what the lock hides.
+- Key names use XKB keysyms (`Return`, `Tab`, `q`, `F5`, `XF86AudioMute`), or mouse wheel
+  directions (`WheelScrollUp`, `WheelScrollDown`, `WheelScrollLeft`, `WheelScrollRight`, governed
+  by `[input] wheel-binding-cooldown` and never triggered by touchpad scrolling).
+- Modifiers (`Mod`, `Shift`, `Ctrl`, `Alt`, `Super`) must match exactly.
+- `spawn` runs its command through `sh` with `PILA_OUTPUT` set to the monitor under the pointer.
+  Every action is listed under [Actions](#actions) below.
 
-A binding runs once each time its keys are pressed. Written as a table with `repeat = true`, as
-the volume key above, it runs again while the key is held, after `repeat-delay` and at
-`repeat-rate` (`[keyboard]`), until the key is released or another is pressed. Only a key can
-repeat: not a wheel's notch or a modifier alone.
+The environment variables `PILA_MOD`, `PILA_TERMINAL`, and `PILA_LAUNCHER` override `mod`,
+`terminal`, and `launcher`.
 
-Keys are xkb key names (`Return`, `Tab`, `q`, `F5`, `XF86AudioMute`), or a mouse wheel's notch:
-`WheelScrollUp`, `WheelScrollDown`, `WheelScrollLeft` and `WheelScrollRight` run once a notch,
-but not again within `wheel-binding-cooldown` (`[input]`, 150 ms unless set), and the app under
-the pointer doesn't get those notches (a touchpad's scrolling is never one).
-The modifiers (`Mod`, `Shift`, `Ctrl`, `Alt`, `Super`) must match exactly. `spawn` runs the rest of the line with
-`sh`, with the name of the monitor under the pointer in `PILA_OUTPUT`. The actions are listed
-in `config.example.toml`.
+### Actions
 
-The environment variables `PILA_MOD`, `PILA_TERMINAL` and `PILA_LAUNCHER` override `mod`,
-`terminal` and `launcher`.
+A binding, a gesture, or `pila msg action` runs one of these; `none` removes a binding. Window
+actions act on the focused window.
+
+Programs and session:
+
+- `spawn <command>`: run `<command>` through `sh`, with `PILA_OUTPUT` set to the monitor under
+  the pointer and an activation token in `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`: an app
+  that is already running and gets the launch handed over (a single-instance app) brings its window
+  to the front.
+- `terminal`: open the terminal (`terminal`, or the first one found: `kitty`, `foot`, ...).
+- `launcher`: open the launcher (`launcher`, default `fuzzel`).
+- `show-shortcuts`: toggle the shortcuts cheatsheet.
+- `reload-config`: read the config file again now, as saving it does (`pila msg action
+  reload-config` from a script that changed it; `pila msg config` then says whether it's in use).
+- `toggle-shortcuts-inhibit`: take Pila's keys back from the focused window that inhibits
+  shortcuts or grabs the keyboard, or give them back to it. It runs even while that window has
+  the keys.
+- `switch-layout <n|next|prev>`: switch to the `n`th keyboard layout of `[keyboard] layout`
+  (counting from 1), or the next or previous one (wrapping around); works while locked, to type
+  the password in another layout.
+- `power-off-monitors`: turn every monitor off until any input; works while locked.
+- `power-on-monitors`: turn the monitors back on.
+- `confirm-quit`: quit Pila after asking.
+- `quit`: quit Pila at once.
+
+Windows:
+
+- `close`: ask the focused window to close.
+- `force-close`: end the focused window's app, for one that's hung and doesn't answer `close`
+  (unsaved work is lost): a Wayland app is disconnected, an X11 one's connection to X closed,
+  as `xkill` does.
+- `window-menu`: open the focused window's menu.
+- `cycle-focus`, `cycle-focus-back`: switch windows, most recent first or in reverse (hold the
+  modifier and press again to step further).
+- `minimize`, `maximize` (toggles), `fullscreen` (toggles).
+- `snap-left`, `snap-right`, `snap-top`, `snap-bottom`: snap to a half.
+- `snap-top-left`, `snap-top-right`, `snap-bottom-left`, `snap-bottom-right`: snap to a quarter.
+- `snap <left|right|up|down>`: step through halves, quarters, maximize and restore, as
+  `Mod+Arrow` does.
+- `restore`: undo a snap or a maximize.
+- `move-left`, `move-right`, `move-up`, `move-down`: move the window 40 px.
+- `grow-width`, `shrink-width`, `grow-height`, `shrink-height`: resize the window by 40 px.
+- `center`: center the window on its monitor.
+- `toggle-always-on-top`: keep the window above the others, or stop.
+- `toggle-all-workspaces`: show the window on every workspace, or on the current one only.
+- `show-desktop`: minimize every window on the workspace; again to bring them back.
+
+Overview, workspaces, and monitors:
+
+- `overview`: toggle the overview. `overview <open|close>` only opens or only closes it.
+- `workspace <n|next|prev|back>`: switch to workspace `n`, or the next or previous one (stopping
+  at the ends; `workspace-next` and `workspace-prev` work too), or `back` to the one shown
+  before this one: again, and you're back, so one key flips between the last two.
+- `move-to-workspace <n|next|prev|back> [follow]`: move the focused window there, staying on this
+  workspace (`move-to-workspace-next` and `move-to-workspace-prev` work too); with `follow`, go
+  there along with it, as in `"Mod+Ctrl+2" = "move-to-workspace 2 follow"`.
+- `focus-output <next|prev>`: move the pointer and focus to the next or previous monitor.
+- `move-to-output <next|prev>`: move the focused window to the next or previous monitor.
 
 ## Building your desktop
 
-Pila starts the programs listed in `autostart` once it's ready (X11 apps too: the first starts
-Xwayland); by default the bar `waybar`, the notification daemon `mako` and `swayidle`, and no
-terminal. `autostart = []` starts nothing. The defaults are skipped, with only a line in the log,
-where they aren't installed: Pila without them is a bare compositor, and the package
-`pila-desktop` brings them all (see [INSTALL.md](https://github.com/igalmarino/pila/blob/main/docs/INSTALL.md#packages-for-a-full-session)). A
-command you wrote yourself whose program isn't installed says so in a notification.
+Pila launches everything in `autostart` once ready (including X11 apps, which trigger Xwayland
+automatically). The default `autostart` runs `swaybg`, `waybar`, `mako`, and `swayidle`, with no
+terminal. Set `autostart = []` to start nothing. Missing programs from the default `autostart` are
+skipped quietly (logged once) so bare `pila` works cleanly without `pila-desktop`; missing programs
+from your own custom commands trigger a notification.
 
-**Pila ships no bar, launcher or on-screen display of its own.** Its defaults are standard
-programs, packaged by most distributions, each named in the default configuration alone; Pila
-works the same with another in its place:
+**Standard tools, easily swapped.** Pila does not ship its own bar, launcher, or OSD. Everything is
+configured through `config.toml` and can be replaced freely:
 
-| Default | Where it's set | Swap it for |
+| Default | Setting | Alternatives |
 |---|---|---|
-| `fuzzel` | `launcher` | any launcher (`wofi --show drun`, `rofi -show drun`, ...) |
-| `swaybg` (Pila's wallpaper), `waybar`, `mako` | `autostart` | a picture of your own (`swaybg -i FILE -m fill`), any other bar or notification daemon (a list without them) |
-| `wpctl`, `brightnessctl`, `playerctl` | the volume, brightness and media keys' bindings | bindings of your own (`pactl`, `swayosd-client`, ...) |
-| `grim`, `slurp`, `wl-copy` | `Mod+Shift+S` and `Mod+Ctrl+S`; `slurp` picks the screen to share, in xdg-desktop-portal-wlr's settings | bindings of your own; `chooser_cmd` in those settings |
+| `fuzzel` | `launcher` | `wofi --show drun`, `rofi -show drun`, etc. |
+| `swaybg`, `waybar`, `mako` | `autostart` | Custom `swaybg -i FILE -m fill`, another bar, or another notification daemon |
+| `wpctl`, `brightnessctl`, `playerctl` | Volume/brightness/media `[bindings]` | `pactl`, `swayosd-client`, etc. |
+| `grim`, `slurp`, `wl-copy` | `Mod+Shift+S` and `Mod+Ctrl+S` | Any Wayland screenshot tool |
 
-**A look that matches Pila's.** The tools of the default configuration start with a
-configuration of Pila's where you have none of your own: your `[colors]`, the title bars' font
-(fontconfig's sans-serif, the one `fc-match sans-serif` names) at their size, and the windows'
-8 px corners on what floats over them (mako's notifications, fuzzel, waybar's tooltips; the bar
-itself stays square along the screen's edge); swaybg gets Pila's wallpaper. Its waybar has
-Pila's workspaces and windows (with the apps' own icons) on the left and the tray, the volume
-(a click mutes), the battery and the clock on the right, with symbols where Font Awesome is
-installed (package otf-font-awesome, fonts-font-awesome or
-fontawesome-6-free-fonts; `pila-desktop` brings it), words where it isn't. Pila writes nothing
-where the tools look for yours: the files are in `$XDG_RUNTIME_DIR/pila-tools` (written at each
-start, gone at logout), and the defaults' commands name them as they start (`waybar -c ... -s
-...`, `mako -c ...`, `fuzzel --config=...`, `swaybg -i ... -m fit -c ...`, and `swaylock -C ...` in
-the swayidle line), so the
-same tools in another session look as before, and nothing is left behind.
+**Matching default tool themes (`tool-configs`).** When you run the default commands unmodified
+(`waybar`, `mako`, `fuzzel`, `swaybg`, and `swaylock` inside `swayidle` and on `Mod+L`) and don't already have
+your own config for a tool, Pila generates matching configs on the fly in
+`$XDG_RUNTIME_DIR/pila-tools` (cleared on logout). They inherit your `[colors]`, system sans-serif
+font (`fc-match sans-serif`), and 8 px rounded corners for floating popups (while keeping `waybar`
+square along the screen edge). Pila's `waybar` config displays workspaces and window icons on the
+left, and tray, volume (click to mute), battery, and clock on the right, using Font Awesome icons
+when installed (`pila-desktop` includes it) and plain text labels otherwise.
 
-This is only for the default commands as written (`waybar`, not `waybar -l debug`) and only
-for a tool with no configuration of yours anywhere it reads one (`~/.config/waybar/config` or
-`config.jsonc`, `~/.mako/config`, ...), checked each time it starts. To change one, copy it
-from `$XDG_RUNTIME_DIR/pila-tools` (e.g. `cp -r $XDG_RUNTIME_DIR/pila-tools/waybar ~/.config/`)
-and edit it there: from then on the tool reads yours. A change to `[colors]` writes the files
-again: each tool takes it the next time it starts (fuzzel at once, swaybg, waybar and mako
-when you log in again or restart them). `tool-configs = false` starts the tools with their own looks.
+Because Pila passes these configs via command-line flags (`waybar -c ...`, `mako -c ...`,
+`fuzzel --config=...`, etc.) without touching `~/.config`, your existing configs and other desktop
+sessions remain unaffected. To customize a generated config, copy it into `~/.config` (for example,
+`cp -r $XDG_RUNTIME_DIR/pila-tools/waybar ~/.config/`) and edit it there; Pila automatically defers
+to your config on the next launch. Changing `[colors]` regenerates the files for the next time each
+tool starts. Set `tool-configs = false` to let every tool use its own upstream defaults.
 
-A binding of your own wins over the default one for the same keys, `"Key" = "none"` takes a
-default away, and `default-bindings = false` all of them. With systemd, a program with a user service can start with the session that way
-instead, restarted if it crashes and stopped when Pila quits: `systemctl --user enable
-waybar.service` (in place of `waybar` in `autostart`). Everything
-they open, bars, launchers, notifications and wallpapers, is placed by Pila the way those
-programs ask.
+User bindings override defaults for the same keys; `"Key" = "none"` removes a default, and
+`default-bindings = false` clears all of them. Under systemd, you can also run tools as user
+services (`systemctl --user enable waybar.service` instead of listing `waybar` in `autostart`) so
+systemd restarts them on crash and stops them at logout.
 
-**Environment variables** for everything Pila starts (`autostart`, bindings, the terminal and the
-launcher) go under `[environment]`; `false` removes one Pila was started with:
+**Environment variables.** Set environment variables for all programs Pila launches (`autostart`,
+bindings, terminal, launcher) under `[environment]`, or set a variable to `false` to unset it:
 
 ```toml
 [environment]
@@ -576,27 +760,25 @@ XMODIFIERS = "@im=fcitx"
 QT_QPA_PLATFORMTHEME = false
 ```
 
-A saved change reaches the programs started from then on. On a TTY the variables also go to the
-D-Bus session bus and, in a login session, to systemd's user manager, so the services they start
-(portals, apps started over D-Bus) get them too. The variables Pila sets itself (`WAYLAND_DISPLAY`,
-`DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `PILA_SOCKET`, `PILA_OUTPUT`) stay as Pila
-sets them, with a warning if the section names one, and so do `XCURSOR_THEME` and `XCURSOR_SIZE`
-when `[cursor]` sets them. Pila itself doesn't read the section: its own settings (such as the
-keymap) are in the rest of the file.
+Changes apply to programs started after saving. On a TTY, `[environment]` is also exported to the
+D-Bus session bus and `systemd --user` so portals and D-Bus-activated apps receive them. Variables
+managed by Pila itself (`WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP`,
+`XDG_SESSION_TYPE`, `PILA_SOCKET`, `PILA_OUTPUT`, plus `XCURSOR_THEME`/`XCURSOR_SIZE` when set
+under `[cursor]`) cannot be overridden here and trigger a warning if listed. Pila itself doesn't
+read `[environment]`.
 
-By default the section has apps that can run on Wayland do so, with X11 through Xwayland as the
-fallback: `QT_QPA_PLATFORM = "wayland;xcb"` (Qt; X11 when its Wayland plugin isn't installed),
-`ELECTRON_OZONE_PLATFORM_HINT = "auto"` (Electron apps such as VS Code), `MOZ_ENABLE_WAYLAND = "1"`
-(older Firefox and Thunderbird) and `_JAVA_AWT_WM_NONREPARENTING = "1"` (Java's X11 windows,
-which stay blank without it). Your file's own value for one replaces it, and `false` drops it,
-e.g. `QT_QPA_PLATFORM = false` for Qt apps on X11 again. `SDL_VIDEODRIVER` and `GDK_BACKEND` are
-left alone: GTK picks Wayland by itself, and games that bring an older SDL fail to start with
+By default, `[environment]` nudges Wayland-capable apps onto Wayland (falling back to Xwayland):
+`QT_QPA_PLATFORM = "wayland;xcb"`, `ELECTRON_OZONE_PLATFORM_HINT = "auto"`,
+`MOZ_ENABLE_WAYLAND = "1"`, and `_JAVA_AWT_WM_NONREPARENTING = "1"`. Override any of these with
+your own value, or set to `false` to drop it (e.g., `QT_QPA_PLATFORM = false` to force Qt onto
+X11). `GDK_BACKEND` and `SDL_VIDEODRIVER` are intentionally left unset: GTK already defaults to
+Wayland, and older bundled SDL libraries in some games fail to launch with
 `SDL_VIDEODRIVER = "wayland,x11"`.
 
-**A full desktop shell** gives you the bar, launcher, notifications, wallpaper and lock screen
-in one program: start it from `autostart` (in place of `waybar`), and point
-`launcher` at its launcher command so Mod+D opens it instead of `fuzzel`. If it animates its own panels, turn Pila's animations off for them with a layer rule
-on their namespace:
+**Using a full desktop shell.** If you prefer an all-in-one layer-shell desktop (bar, launcher,
+notifications, wallpaper, lock screen), put it in `autostart` instead of `waybar` and point
+`launcher` to its launcher command. If the shell animates its own panels, disable Pila's layer
+animations for its namespace:
 
 ```toml
 [[layer-rule]]
@@ -604,52 +786,123 @@ namespace = "my-shell-*"
 animations = false
 ```
 
-Shells that don't know Pila may turn monitors off on idle with `wlr-randr --off` without naming
-a monitor, which fails; give their idle behavior Pila's action instead,
-`pila msg action power-off-monitors`, with no resume command: any input turns the monitors back
-on. Where a shell's Log out goes through logind (`loginctl terminate-session`), it works where
-systemd or elogind runs it; elsewhere, or to quit Pila directly, set its command to
-`pila msg action quit`. A shell's features built on a compositor's own commands (an overview,
-a keyboard layout switcher) are missing until it knows Pila; Pila's own bindings still work
-(a binding to `switch-layout next` switches layouts).
+A few shell tips:
+- Some shells call `wlr-randr --off` without a monitor name on idle, which fails. Configure their
+  idle command to run `pila msg action power-off-monitors` instead, with no resume command needed
+  (any input wakes the monitors).
+- Logout buttons using `loginctl terminate-session` work under systemd/elogind; elsewhere, point
+  logout to `pila msg action quit`.
+- Shell widgets tied to another compositor's proprietary IPC (such as an overview or layout
+  indicator) won't work until the shell adds Pila support, though Pila's own bindings and
+  `pila msg` still work.
 
-**With separate tools**, for example:
+**Using Noctalia.** [Noctalia](https://github.com/noctalia-dev/noctalia) is supported as a whole
+desktop shell: its bar, launcher, notifications, wallpaper, on-screen display, lock screen and idle
+actions take the place of the default tools. Install it (Arch: `noctalia`), copy the preset Pila
+ships, and log in again:
+
+```sh
+cp /usr/share/doc/pila/noctalia.toml ~/.config/pila/config.toml
+```
+
+The preset (`resources/noctalia.toml` in the source tree) holds only what changes; everything else
+comes from Pila's defaults, and your own settings go below it. It:
+- starts `noctalia` alone in `autostart` (no `waybar`, `mako`, `swaybg` or `swayidle`: a second
+  notification daemon couldn't serve notifications) and makes `Mod+D` and a tap of `Mod` open
+  Noctalia's launcher;
+- binds `Mod+L` to Noctalia's lock screen (starting Noctalia again first if it crashed: after a
+  crash while locked, `Mod+L` brings its lock screen back), `Mod+Shift+S` and `Mod+Ctrl+S` to its region and
+  full-screen screenshots, `Mod+S` to its control center, `Mod+V` to its clipboard history,
+  `Mod+,` to its settings, and the volume, microphone, brightness and media keys to `noctalia msg`,
+  for its on-screen display;
+- turns Pila's layer animations off for `noctalia-*` (Noctalia animates its own panels);
+- gives Noctalia's settings window (`dev.noctalia.Noctalia`) Pila's title bar with `title-bar =
+  true`, for its resize edges and maximize button (it draws a header of its own without them);
+- lets `/usr/bin/noctalia` capture without asking when `[permissions] enforce = true`: its lock
+  screen takes a picture of the desktop each time the session locks, and a prompt would come up
+  just then. Without that rule, a Noctalia screenshot reports that it failed while Pila's prompt
+  waits for your answer; once you allow it, take the screenshot again (see Prompts, under
+  [Screenshots and screen sharing](#screenshots-and-screen-sharing));
+- includes `noctalia-colors.toml` (`include`), where Noctalia's template writes Pila's colors;
+- sets `gaps = 12`, space around maximized and snapped windows like that around Noctalia's bar.
+
+Pila's title bars, window switcher and panels take Noctalia's palette once you enable its template
+for Pila in Noctalia's own config (`~/.config/noctalia/config.toml`). Packages install it in
+`/usr/share/pila`; `scripts/install` in `/usr/local/share/pila` unless given another `PREFIX`, so
+write that path instead there:
+
+```toml
+[theme.templates.user.pila]
+input_path = "/usr/share/pila/noctalia-template.toml"
+output_path = "$XDG_CONFIG_HOME/pila/noctalia-colors.toml"
+```
+
+Noctalia then writes Pila's `[colors]` each time its palette changes (a new wallpaper, another
+scheme, dark or light), and Pila applies them as they're written. A key you set under `[colors]` in
+your own config wins over Noctalia's: if you started from the `config.toml` Pila writes on first
+start rather than the preset, add the `include` line and delete or comment out its `[colors]`
+values, which are all set.
+
+Its keyboard-layout widget shows the layout, but a click can't switch it by itself on Pila; make
+the click run Pila's action, in Noctalia's config:
+
+```toml
+[widget.keyboard_layout.actions]
+left = "exec pila msg action switch-layout next"
+```
+
+There must be layouts to switch between: more than one in `[keyboard]` (`layout = "us,es"`, say;
+`pila msg keyboard` lists them).
+
+Noctalia's idle lock and screen-off are off until you turn them on in its settings. Its own
+`screen_off` action runs `wlr-randr --off` with no monitor name, which fails; use a command behavior
+in Noctalia's config instead (any input wakes the monitors; `power-on-monitors` covers resuming
+without input):
+
+```toml
+[idle.behavior.screen-off]
+timeout = 660
+action = "command"
+command = "pila msg action power-off-monitors"
+resume_command = "pila msg action power-on-monitors"
+```
+
+Noctalia's session menu logs out with `loginctl terminate-session`, which ends Pila's session
+under systemd or elogind. What Noctalia doesn't do on Pila yet, since it treats Pila as a generic
+compositor: its workspace widget doesn't mark occupied workspaces, and it has no overview of its
+own (Pila's is `Mod+W`).
+
+**Minimal separate-tools example:**
 
 ```toml
 launcher = "fuzzel"
 autostart = [
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 
-**The window switcher** is drawn by Pila itself: a `Mod+Tab` or `Alt+Tab` held for a moment shows
-its windows (see "Switching windows") as live previews in the title bars' colors; a quick one, there
-and back, shows nothing. Another program can show the switch too, from `pila msg subscribe
-switch`.
+**Window switcher:** Built into Pila. Holding `Mod+Tab` or `Alt+Tab` shows live previews styled with
+your `[colors]`, while a quick tap switches immediately without flashing the overlay. External
+switchers can also follow switcher state via `pila msg subscribe switch`.
 
-**Tried on Pila**, each started on it and seen doing its job: waybar (with the modules below),
-fuzzel, swaybg, mako, swaylock, swayidle, wlsunset (night light), grim and slurp (screenshots),
-wl-clipboard (`wl-copy`, `wl-paste`), wtype, wlr-randr and wlopm (monitors), fcitx5 (input
-methods); Pila's tests and scripts check most of them.
-Tools that use the same protocols should work too, though nobody has tried them yet: clipboard
-managers (ext-data-control) and screen recorders (`wf-recorder`, screencopy).
+**Tool compatibility:**
+- **Tested and working:** `waybar` (with `ext/workspaces` and `wlr/taskbar`), `fuzzel`, `swaybg`,
+  `mako`, `swaylock`, `swayidle`, `wlsunset`, `grim`, `slurp`, `wl-clipboard`, `wtype`,
+  `wlr-randr`, `wlopm`, `fcitx5`, and Noctalia (with its preset). Most are covered by automated
+  tests or `scripts/check`.
+- **Expected to work (untested):** standard `ext-data-control` clipboard managers and `screencopy`
+  recorders like `wf-recorder`.
+- **Partial support:** `ironbar` shows windows and the clock, but its `workspaces` module targets
+  specific compositors (sway, Hyprland) and its `clipboard` module requires legacy
+  `wlr-data-control`. `nwg-panel` shows its clock and controls without taskbar/workspaces.
+- **Not supported:** Tools tied to another compositor's private IPC (`dwlb`, `HyprPanel`, waybar's
+  `sway/*` and `hyprland/*` modules) and X11 bars (`polybar`). If a tool using standard Wayland
+  protocols fails on Pila, please [open an issue](https://github.com/igalmarino/pila/issues).
 
-**Lighter bars, in part:** ironbar shows the windows (`launcher`), the focused one and the clock,
-but its `workspaces` module only knows a few other compositors (sway, Hyprland, ...), and its `clipboard` module wants
-wlr-data-control, which Pila replaces with the standard ext-data-control. nwg-panel shows its
-clock and controls, with no taskbar or workspaces (it has them for sway, Hyprland and a few others only).
-
-**What can't work:** bars and modules that talk to another compositor's own IPC rather than a
-Wayland protocol, such as dwlb (dwl's), HyprPanel (Hyprland's), waybar's `sway/*` and
-`hyprland/*` modules and the like in ironbar and nwg-panel; and X11 bars such as polybar, which can't see Wayland windows.
-A bar that uses standard protocols and fails on Pila is a bug: please
-[report it](https://github.com/igalmarino/pila/issues).
-
-**Waybar** shows Pila's workspaces with its `ext/workspaces` module (the active one marked, a
-click switches) and the windows with `wlr/taskbar` (a click focuses one, a middle click closes
-it); the configuration Pila writes has both. In a `~/.config/waybar/config.jsonc` of your own:
+**Custom Waybar example:** If you write your own `~/.config/waybar/config.jsonc`, use
+`ext/workspaces` and `wlr/taskbar`:
 
 ```jsonc
 {
@@ -669,14 +922,13 @@ it); the configuration Pila writes has both. In a `~/.config/waybar/config.jsonc
 }
 ```
 
-and, to see the active workspace, in `~/.config/waybar/style.css`:
+Highlight the active workspace in `~/.config/waybar/style.css`:
 
 ```css
 #workspaces button.active { background: #4a7bd0; }
 ```
 
-What no protocol tells, a bar gets from `pila msg`; a waybar module that shows the keyboard
-layout as it changes and switches it on a click:
+For things without a Wayland protocol (like keyboard layout), subscribe via `pila msg`:
 
 ```json
 "custom/layout": {
@@ -685,185 +937,344 @@ layout as it changes and switches it on a click:
 }
 ```
 
-**Programs started by Pila** get `XDG_CURRENT_DESKTOP=pila` and `PILA_SOCKET`, for `pila msg`.
-Programs such as kitty open links with `xdg-open`, from the `xdg-utils` package: without it, a
-click on a link does nothing.
-
-**Notifications from Pila** (an invalid configuration, for instance) are sent over D-Bus and
-shown by your notification daemon (mako, your shell's, ...): no other program is needed. Without
-a daemon they only reach the log.
+**Environment and notifications:** Programs Pila launches inherit `XDG_CURRENT_DESKTOP=pila` and
+`PILA_SOCKET`. Install `xdg-utils` so terminals like `kitty` can open links with `xdg-open`. Pila
+sends its own notifications (such as config errors) directly over D-Bus to whatever notification
+daemon is running; without a daemon, messages are only written to the log.
 
 ## Screenshots and screen sharing
 
-`Mod+Shift+S` lets you drag a region (with slurp) and puts it on the clipboard as a PNG image;
-`Mod+Ctrl+S` saves the monitor under the pointer to `~/Pictures` as
-`screenshot-YYYYMMDD-HHMMSS.png`. They need `grim`, and the first also `slurp` and
-`wl-clipboard`. `grim` and other screenshot tools work on their own too, and so do a shell's own
-screenshot features.
+**Manual screenshots:** `Mod+Shift+S` selects a region with `slurp` and copies a PNG to the
+clipboard (`grim`, `slurp`, `wl-clipboard`). `Mod+Ctrl+S` saves the monitor under the pointer to
+`~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` (`grim`). Standalone `grim` commands and shell
+screenshot tools also work normally.
 
-**Screen sharing** in browsers, OBS and video calls goes through the desktop portal:
-`xdg-desktop-portal-wlr` for the screen, and `xdg-desktop-portal-gtk` for everything else (the
-file chooser, for instance). Pila installs their configuration for a Pila session. When an app
-asks to share, the pointer becomes a crosshair: click the monitor to share (this uses `slurp`,
-which comes with xdg-desktop-portal-wlr; Escape cancels).
+**App screenshots (portal):** When a browser, Flatpak, or other app requests a screenshot through
+`xdg-desktop-portal`, Pila handles it directly and always asks, even when the portal's permission
+store would let the app capture without prompting: it opens its picker panel with two tabs,
+**Screens** (a monitor, **All screens** with more than one monitor, stitched in their current
+layout, or a custom region) and **Windows** (a single window, even if covered or minimized). Switch tabs with `Tab` or a click, choose with
+clicks, the arrow keys or the mouse wheel, then click **Take** (or press Enter) or **Cancel** (Escape). The cursor is
+omitted. Images are saved under `$XDG_RUNTIME_DIR/pila-screenshots` (last 10 kept until logout) and
+handed to the app.
 
-**Sharing a single window** needs a menu to pick it from, since `slurp` can only click
-monitors. With `fuzzel` installed (`wofi`, `rofi`, `bemenu` or `wmenu` work too), copy
-`/etc/xdg/xdg-desktop-portal-wlr/pila` to `~/.config/xdg-desktop-portal-wlr/pila` if it isn't
-there yet, change its two `chooser_` lines to:
+**App global shortcuts (portal):** Apps requesting global shortcuts through the portal (such as
+push-to-talk in voice chat or start/stop in a recorder) work regardless of which window is focused.
+On first request, Pila opens a panel showing the app's suggested keys. Pick an entry with arrows or
+clicks and press your desired shortcut (using Ctrl, Alt, or Super, or a non-typing key like F1–F12
+or a media key), or press Backspace to leave it unbound, then click **Save** (Enter) or **Cancel**
+(Escape). Keys already bound by Pila or another app are rejected. Choices are saved in
+`~/.local/state/pila/app-shortcuts.json` (and can be edited later if the app offers a configure
+button). Bound keys go exclusively to that app, not to the focused window, and are ignored while
+locked or while an app inhibits shortcuts.
 
-```ini
-chooser_type=dmenu
-chooser_cmd=fuzzel -d -l 10 -p 'Select a source to share: '
+**Screen color picker (portal):** When an app (GTK color chooser, GIMP, Inkscape) asks the portal
+to pick a color, the pointer turns into a crosshair with a top banner. Click any pixel to sample it
+or press Escape to cancel; apps receive no clicks or keys while picking.
+
+**Screen sharing (portal):** Browsers, OBS, and video call apps share the screen through
+`xdg-desktop-portal`, which routes directly to Pila's built-in PipeWire backend (no
+`xdg-desktop-portal-wlr` needed). When an app asks to share, Pila shows a modal picker naming the
+app with live previews across two tabs, the panel the same size whatever it offers:
+
+- **Screens:** Draws the monitors as they're laid out, each with its name and resolution
+  (defaulting to the one under the pointer), with a **Region** button under them to share a
+  custom rectangle. Choosing **Region** hides the picker and turns the pointer into a
+  crosshair; drag a rectangle on a monitor (a top banner shows its dimensions in pixels, rounded
+  down to even numbers, as video encoders need them) and release to start sharing, or press
+  Escape to return to the picker. While active, a thin accent-colored outline marks the shared
+  region on screen without appearing in the stream.
+- **Windows** (when the app supports window sharing): Lists all windows, a row each with a small
+  live preview and the title, in most-recently-used order, including minimized windows and those on other workspaces. A shared window streams at its
+  own size and keeps updating while covered, minimized, or on another workspace; closing the window
+  ends the share.
+
+Switch tabs with `Tab` or a click (each tab remembers its selection), pick with arrows, clicks or
+the mouse wheel, and confirm with **Share** (Enter) or **Cancel** (Escape). **Share** (and **Take**, and
+**Remember** below) only become active half a second after the picker appears, and look dimmed until
+then, so keys typed into an app as it pops up can't share the screen. Nothing streams until you confirm,
+locking the screen cancels an open picker and pauses updates to active window shares, and the
+cursor is included according to the app's request. Requires `xdg-desktop-portal`, `pipewire`, and a
+session D-Bus bus (set up by your login manager or `pila-session`; not available in nested mode).
+
+**Remembering a share:** When an app asks the portal to remember its share (recorders such as Kooha
+and OBS do), the picker shows a **Remember** toggle below the monitors or windows, off by default (press `R` or
+click it). When enabled, future share requests from that app automatically reuse the same monitor,
+region, or window (matched by app ID and title) without showing the picker again. If the remembered
+target is no longer available (for example, a monitor was unplugged or the window was closed), the
+picker reopens with **Remember** enabled; turning it off forgets the saved grant. Remembered shares
+never start while the screen is locked. Persistent grants are saved in
+`~/.local/state/pila/screen-shares.json`, while per-run grants stay in memory. List saved grants
+with `pila msg screen-shares`, and revoke them with `pila msg forget-screen-share <id>` (or `all`).
+
+**Direct screen capture permissions:** Unsandboxed Wayland tools such as `grim`, `wf-recorder`, and
+screen lockers that blur a screenshot capture the screen directly via `wlr-screencopy` or
+`ext-image-copy-capture` without going through the desktop portal. (Sandboxed apps, such as
+Flatpaks, never see these protocols.) By default, any unsandboxed program is allowed. To require
+confirmation before an unlisted program captures the screen, enable `[permissions]` and add
+`[[permission]]` rules for tools you trust:
+
+```toml
+[permissions]
+enforce = true
+
+[[permission]]
+executable = "/usr/bin/grim"
+access = "allow"
+
+[[permission]]
+executable = "/usr/bin/wf-recorder"
+access = "allow"
 ```
 
-and restart the portal (`systemctl --user restart xdg-desktop-portal-wlr`, or log out and back
-in). The menu then lists monitors and windows. A shared window keeps updating while it's
-covered, minimized or on another workspace.
+- **Rules:** Each `[[permission]]` rule matches a client's executable path using `*` wildcards.
+  Rules are evaluated in order and the last matching rule wins (`access` is `"allow"`, `"ask"`, or
+  `"deny"`). Your config file is the only place permissions persist across sessions; saving edits
+  reloads and re-evaluates rules immediately, including for programs previously allowed via the
+  prompt.
+- **Prompts:** When an unlisted program (or one matched by `access = "ask"`) tries to capture, Pila
+  shows a modal prompt displaying its name and executable path:
+  - Press `Enter` or click **Allow** to grant access until you log out or Pila restarts (even if the
+    program exits and starts again). Once allowed, the program can capture the screen or any window,
+    regardless of which it asked for first. **Allow** only becomes active half a second after the
+    prompt appears, and looks dimmed until then, so an `Enter` press typed into another app won't accidentally confirm it.
+  - Press `Esc` or click **Deny** to refuse it. A denied client isn't prompted again until it
+    reconnects.
+  - Keys from virtual keyboards (`wtype`, on-screen keyboards) are ignored by all Pila prompts so a
+    program cannot approve its own capture; answer using a physical keyboard or pointer.
+  - A program that stops waiting for its capture before you answer doesn't take the prompt away:
+    it stays while the program is running, and closes by itself once it exits. The capture it was
+    waiting for is gone, though, and it may report that it failed (a Noctalia screenshot gives up
+    after a second). After **Allow**, take it again: that one and every later one go through
+    without a prompt. After **Deny**, its next attempt is refused without one.
+  - While the screen is locked, programs that would prompt are automatically denied.
+- **Changing your mind:** An Allow lasts until you log out. To take it back sooner, or to refuse a
+  program every time, add a `"deny"` rule for it: a saved config takes effect at once, stopping its
+  captures. Enabling `enforce = true` while captures are already running immediately stops any
+  capture that isn't permitted by a rule or grant. Portal screen sharing and
+  screenshots are unaffected and always use Pila's picker.
 
-Screen sharing needs the session's D-Bus bus, which the login screen and `pila-session` set up;
-a nested Pila doesn't have it.
+*Security note:* Because Pila checks the client's executable path (`/proc/<pid>/exe`), this feature
+guards against unexpected programs rather than a determined attacker. **Executable-path rules do not
+protect against malicious code already running as your user:** such a process could impersonate an
+allowed binary using a private mount namespace or `LD_PRELOAD`, edit `config.toml` directly, or
+`exec` an allowed binary over its existing Wayland connection (the path is inspected when the client
+first captures). Note also that interpreters share one executable path across all scripts (allowing
+`python3` allows every Python script), and on NixOS store paths change on upgrade (use a wildcard
+such as `/nix/store/*-grim-*/bin/grim`). A program upgraded while running retains its original path.
 
-## Portals, polkit and the keyring
+**Capture indicator:** Whenever anything captures the screen—through the portal (browsers, OBS,
+Kooha) or directly (`grim`, `wf-recorder`), regardless of whether `[permissions] enforce` is
+enabled—Pila makes it visible in three ways:
 
-Apps ask the session for a few things a full desktop starts for them: a file chooser and other
-dialogs (the desktop portal), a password prompt for administrator tasks (a polkit agent), and a
-place to keep the passwords they save (a keyring). Pila draws none of them; standard programs
-do. On a TTY Pila hands the session bus and systemd its environment by itself (`WAYLAND_DISPLAY`,
-`DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP=pila` and `[environment]`'s), so nothing like
-`dbus-update-activation-environment` is needed in `autostart`.
+- **Screen indicator:** A small accent-colored square appears at the top-center edge of each
+  captured monitor (for a captured window, the monitor it is on). It is rendered only on screen and
+  never appears in the capture itself. One-shot screenshots light the indicator for about a second.
+  Disable it with `indicator = false` under `[permissions]`. Note that an active indicator also
+  prevents fullscreen games from tearing while being recorded.
+- **System tray icon:** An accent-colored square appears in the system tray (waybar's `tray` module
+  or any bar hosting `StatusNotifierItem`s) only while a capture is active. Hover to see which
+  program is capturing what, and open its menu to **Stop** any capture. Stopping a portal share
+  notifies the app as if the monitor were unplugged; stopping a direct capture terminates it and
+  blocks that client from capturing again until it restarts (so a recorder won't immediately retry).
+  Disable it with `tray = false` under `[permissions]` (requires a session D-Bus bus).
+- **IPC and custom Waybar module:** `pila msg captures` lists all active captures (program, target,
+  and protocol) along with the most recently ended capture and how long ago it finished, so even a
+  brief screenshot can still be identified afterward. To show active captures in a custom Waybar
+  module instead of the tray icon (displaying the app name in the accent color, full details in the
+  tooltip, and hiding itself when idle), add:
 
-**Portals.** xdg-desktop-portal picks its backends from `pila-portals.conf` (named after
-`XDG_CURRENT_DESKTOP`). Pila's, in `/etc/xdg/xdg-desktop-portal/`, uses `xdg-desktop-portal-gtk`
-for everything (a GTK file chooser) but screen sharing and screenshots
-(`xdg-desktop-portal-wlr`). For GNOME's file chooser, install `xdg-desktop-portal-gnome` and
-Nautilus, and write your own `~/.config/xdg-desktop-portal/pila-portals.conf`. It replaces Pila's
-whole, so keep its two `wlr` lines, or screen sharing stops working:
+```jsonc
+"modules-right": ["custom/pila-captures", ...],
+"custom/pila-captures": {
+    "exec": "pila msg --waybar captures",
+    "return-type": "json",
+    "escape": true,
+    "restart-interval": 5
+}
+```
+
+Screenshots taken through Pila's own portal picker are not listed as captures.
+
+## Portals, polkit, and the keyring
+
+Desktop apps expect three session services that full desktop environments start automatically:
+desktop portals (file chooser, etc.), a polkit authentication agent (administrator password
+prompts), and a keyring (saved passwords). Pila doesn't implement these itself; standard tools
+provide them. On a TTY, Pila exports `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`,
+`XDG_CURRENT_DESKTOP=pila`, and `[environment]` to D-Bus and `systemd --user` automatically, so you
+don't need `dbus-update-activation-environment` in `autostart`.
+
+**Portals.** `xdg-desktop-portal` selects backends via `pila-portals.conf` (matched by
+`XDG_CURRENT_DESKTOP`). Pila's default `/etc/xdg/xdg-desktop-portal/pila-portals.conf` routes
+`ScreenCast`, `Screenshot`, and `GlobalShortcuts` to Pila and everything else (like the file
+chooser) to `xdg-desktop-portal-gtk`. If you prefer GNOME's file chooser, install
+`xdg-desktop-portal-gnome` and Nautilus and create `~/.config/xdg-desktop-portal/pila-portals.conf`.
+Because a user file replaces the system file completely, keep the three `pila` lines intact:
 
 ```ini
 [preferred]
 default=gnome;gtk
-org.freedesktop.impl.portal.ScreenCast=wlr
-org.freedesktop.impl.portal.Screenshot=wlr
-# These need GNOME Shell in the GNOME backend.
+org.freedesktop.impl.portal.ScreenCast=pila
+org.freedesktop.impl.portal.Screenshot=pila
+org.freedesktop.impl.portal.GlobalShortcuts=pila
+# These require GNOME Shell when using the GNOME backend.
 org.freedesktop.impl.portal.Access=gtk
 org.freedesktop.impl.portal.Notification=gtk
 org.freedesktop.impl.portal.Inhibit=gtk
 ```
 
-Log in again, or `systemctl --user restart xdg-desktop-portal`. Qt apps use the portal's file
-chooser with `QT_QPA_PLATFORMTHEME = "xdgdesktopportal"` under `[environment]`; Firefox with
-`widget.use-xdg-desktop-portal.file-picker` set to `1` in `about:config`. GTK 4 apps follow the
-dark style through the portal: `gsettings set org.gnome.desktop.interface color-scheme
-prefer-dark` (either backend reads it).
+Log out and back in, or run `systemctl --user restart xdg-desktop-portal`.
+- **Qt apps:** set `QT_QPA_PLATFORMTHEME = "xdgdesktopportal"` under `[environment]` to use the
+  portal file chooser.
+- **Firefox:** set `widget.use-xdg-desktop-portal.file-picker` to `1` in `about:config`.
+- **Dark mode (GTK 4):** run `gsettings set org.gnome.desktop.interface color-scheme prefer-dark`
+  (read by both GTK and GNOME portal backends).
 
-**Polkit.** An app that needs an administrator's password (`pkexec`, a disk utility, a software
-center) asks a polkit agent for it, which a desktop starts in its session. Pila doesn't, and
-`pila-desktop` doesn't bring one: without one, those apps fail with no prompt. Start one from
-`autostart`, as the last of your list (an `autostart` of yours replaces the default one, so keep
-the default's programs in it), e.g. GNOME's:
+**Polkit agent.** Apps requiring privilege elevation (`pkexec`, disk utilities, software managers)
+need a running polkit agent; `pila-desktop` doesn't install one, so without one `pkexec` fails
+immediately. Add an agent to `autostart` (remember that defining `autostart` replaces the default
+list, so keep the default tools you want):
 
 ```toml
 autostart = [
     "swaybg",
     "waybar",
     "mako",
-    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
 ]
 ```
 
-Its path depends on the distribution (that one is Arch's; package polkit-gnome).
-`lxqt-policykit-agent` and `mate-polkit` work too; run one agent at a time.
+The binary path varies by distro (the example above is Arch's `polkit-gnome`). `lxqt-policykit-agent`
+and `mate-polkit` work too, though you should only run one agent at a time.
 
-**The keyring.** Passwords apps save (browsers, mail, Git's credential helper over libsecret)
-go to a Secret Service: GNOME Keyring, or KeePassXC with its Secret Service on. GNOME Keyring
-unlocks with your login password through PAM: in the login screen's PAM file
-(`/etc/pam.d/greetd` for greetd), `auth optional pam_gnome_keyring.so` and `session optional
-pam_gnome_keyring.so auto_start`. It starts when an app first asks for it (D-Bus activation);
-where it doesn't, add `gnome-keyring-daemon --start --components=secrets` to `autostart`.
+**Keyring.** Apps that store passwords over `libsecret` (browsers, mail clients, Git) use a Secret
+Service provider such as GNOME Keyring or KeePassXC (with Secret Service enabled). To unlock GNOME
+Keyring automatically at login, ensure your display manager's PAM config (e.g., `/etc/pam.d/greetd`)
+includes `auth optional pam_gnome_keyring.so` and `session optional pam_gnome_keyring.so auto_start`.
+It normally starts via D-Bus activation; if not, add
+`gnome-keyring-daemon --start --components=secrets` to `autostart`.
 
 ## Locking the screen and idling
 
-Lock screens that use ext-session-lock work: `swaylock`, or your shell's own.
-While the screen is locked, only the lock screen gets the keyboard and the mouse, and Pila's
-bindings don't run; `Ctrl+Alt+F1` to `F12` still switch virtual terminals.
+Any lock screen implementing `ext-session-lock` works (`swaylock`, or a desktop shell's built-in
+locker). `Mod+L` locks the screen with `swaylock` by default; bind it to another locker in
+`[bindings]` if you use one. While locked, only the lock screen receives keyboard and pointer
+input and Pila's bindings are disabled, but for `switch-layout`, `power-off-monitors`,
+`power-on-monitors` and `spawn` bindings with `allow-when-locked = true` (the default volume,
+brightness and media keys; `Ctrl+Alt+F1..F12` VT switching still works too).
 
-What happens without input is swayidle's job, which the default `autostart` runs: it locks the
-screen with swaylock after 5 minutes without input (a key, a click, a move of the pointer) and
-before the computer sleeps, and turns the monitors off after 10. Any input turns them back on,
-and that first key or click does nothing else. A video playing in a visible window keeps the
-session from idling, if the player asks for it, as most do. To change the times, or not lock,
-put your own swayidle line in `autostart` (it's read at startup: log in again, or start swayidle
-again yourself):
+Idle timeouts are handled by `swayidle`, which the default `autostart` runs to lock the screen with
+`swaylock` after 15 minutes of inactivity and before system sleep, and to power off monitors after
+20 minutes. Any input wakes the monitors (consuming that first key or click).
+
+Apps can keep the session awake in two ways:
+- **Wayland (`idle-inhibit`):** keeps the session awake while the app's window is visible (on the
+  current workspace and not minimized).
+- **D-Bus (`org.freedesktop.ScreenSaver`):** used by Firefox, Chromium, `mpv`, video-call apps, and
+  Flatpaks via the portal; keeps the session awake regardless of where the window is. Apps calling
+  `SimulateUserActivity` over D-Bus also reset the idle timer just like real input.
+
+Run `pila msg idle-inhibitors` to see which apps are currently keeping the screen awake (handy for
+spotting a forgotten browser tab playing video); Pila also logs each inhibitor request (`an app
+inhibits idling`). Note that inhibiting is up to the app—a web page rendering video on its own may
+not request it.
+
+To change idle timings or disable automatic locking, edit the `swayidle` entry in `autostart`
+(`autostart` runs once, at login: changes take effect on the next login, or restart `swayidle`
+yourself with the new arguments):
 
 ```toml
 autostart = [
     "waybar",
     "mako",
-    # Lock after 15 minutes, monitors off after 20, lock before sleeping.
-    "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    # Lock after 5 minutes, turn monitors off after 10, lock before sleep.
+    "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
 ]
 ```
 
-`man swayidle` has the rest (`idlehint`, `lock` and `unlock` from logind). Locking before the
-computer sleeps (`before-sleep`) needs logind (systemd or elogind); the timeouts work without
-it. A shell with its own idle settings takes swayidle's place: leave it out of `autostart`.
-Monitors that `pila msg action power-off-monitors` turned off come back at any input; `wlopm
---off '*'` works too, with a `resume` that runs `wlopm --on '*'`, as monitors a tool turned off
-stay off until it turns them on.
+See `man swayidle` for additional hooks (`idlehint`, logind `lock`/`unlock`). `before-sleep`
+requires logind (systemd or elogind), while inactivity timeouts work anywhere. If your desktop
+shell manages idle and locking itself, simply omit `swayidle` from `autostart`. You can also use
+`wlopm --off '*'` with a matching `resume 'wlopm --on "*"'` hook instead of
+`pila msg action power-off-monitors`. Legacy configs containing `[idle] monitors-off` still load
+with a warning pointing to the equivalent `swayidle` line.
 
-A configuration with `[idle] monitors-off`, which development builds read for a while, still
-loads, with a warning that gives the swayidle line doing the same.
-
-If the lock screen crashes, the session stays locked, for safety. Switch to a free virtual
-terminal (`Ctrl+Alt+F3`, or another free one: F1 and F2 may be the login screen or this very
-session), log in and start a new lock screen on Pila's display, for instance
-`WAYLAND_DISPLAY=wayland-1 swaylock` (`ls $XDG_RUNTIME_DIR` shows the name); unlocking it gives
-you the session back.
+**If the lock screen crashes:** For security, the session remains locked, black. Press the binding
+that starts that locker (`Mod+L` for `swaylock`): a binding whose command runs the program that
+held the lock runs then, and only it, so a new lock screen takes over. Otherwise switch to an
+unused TTY (`Ctrl+Alt+F3`, or another free VT), log in, and launch a new locker on Pila's display, for example:
+`WAYLAND_DISPLAY=wayland-1 swaylock` (check `ls $XDG_RUNTIME_DIR` for the socket name). Unlocking
+it restores your session.
 
 ## Games and X11 apps
 
-X11 apps (older programs, many games, Steam) run through Xwayland, which Pila starts by itself
-when the first X11 app opens: `DISPLAY` is set from the start, but a session with no X11 app
-runs no X server. Only apps with the X server's cookie get in: Pila gives it to what it starts as
-`XAUTHORITY`, a file in `$XDG_RUNTIME_DIR` only you can read, made anew each session (Flatpak
-apps with X11 permission get it through Flatpak). The clipboard works between X11 and Wayland
-apps. Games can lock and confine the pointer.
+**Xwayland:** X11 apps (legacy programs, Steam, many games) run via Xwayland, started automatically
+on demand when the first X11 client connects. `DISPLAY` is always exported, but no X server runs
+until needed. Access is authenticated with a per-session cookie in `XAUTHORITY` (stored under
+`$XDG_RUNTIME_DIR`, readable only by your user; Flatpak apps with X11 permission receive it through
+Flatpak). Clipboard sharing works both ways between Wayland and X11, and games can lock or confine
+the pointer.
 
-Once started, Xwayland runs until Pila exits. To have it stop when no X11 app is left, set a
-timeout in seconds; the next X11 app starts it again:
+Once launched, Xwayland normally stays running until Pila exits. To shut it down automatically when
+no X11 clients remain (restarting if another opens later):
 
 ```toml
 [xwayland]
-idle-timeout = 10
+idle-timeout = 10   # seconds
 ```
 
-Pila stops it only when no X client is connected at all, so a background X program (a settings
-daemon, an input method's X part) keeps it running. Stopping it loses whatever was set in the X
-server itself (`xrdb`, `setxkbmap`, `xmodmap`): leave the timeout unset if your autostart sets
-any of those.
+Note that background X11 daemons (settings daemons, XIM) keep Xwayland alive, and shutting Xwayland
+down resets X-server state such as `xrdb`, `setxkbmap`, or `xmodmap`, so leave `idle-timeout` unset if
+your startup scripts rely on those.
 
-For a session with no X11 at all, turn it off; Pila then reserves no X display and sets no
-`DISPLAY` nor `XAUTHORITY`, so apps that can use either pick Wayland:
+To disable X11 completely (no `DISPLAY`, no `XAUTHORITY`, encouraging dual-backend apps to use
+Wayland):
 
 ```toml
 [xwayland]
 enabled = false
 ```
 
-Turned off while X11 apps run, Xwayland stays until they're gone and it stops (with
-`idle-timeout`) or Pila exits; programs started meanwhile get no `DISPLAY`. Xwayland is an
-optional dependency of Pila's packages, and without it installed there are no X11 apps either.
+If disabled via live reload while X11 apps are already open, Xwayland stays alive until they close
+(with `idle-timeout`) or Pila exits, while newly launched apps won't see `DISPLAY`. Leaving
+Xwayland uninstalled has the same effect.
 
-Apps that ask for every key while they have the focus (virtual machines, remote desktops:
-keyboard-shortcuts-inhibit, or an X11 app that grabs the keyboard) get Pila's bindings and
-touchpad gestures too, all but the one that quits Pila. Clicking another window always gets out.
+**Keyboard grabs and shortcuts inhibition:** Fullscreen VMs, remote desktops, and apps using
+`keyboard-shortcuts-inhibit` or `XGrabKeyboard` receive Pila's keybindings, `Mod`+click and
+touchpad gestures while focused (except `quit`, `confirm-quit` and `toggle-shortcuts-inhibit`, so
+`Mod+Shift+E` and `Mod+Escape` still work). `Mod+Escape` gives Pila its keys back while the window stays
+focused, until it's pressed again or the app asks again; clicking another window always releases
+focus.
 
-X11 launchers like dmenu (`launcher = "dmenu_run"`) get the keyboard when they open, even over a
-Wayland window, and give it back when they close; X11 menus and tooltips leave it where it is.
+**X11 launchers:** Launchers like `dmenu` (`launcher = "dmenu_run"`) receive keyboard focus when
+opened (even over Wayland windows) and return focus on close, while X11 menus and tooltips don't
+steal focus.
 
-A rule turns off the window animations for Steam games:
+**X11 window requests:** An X11 app can make its window always on top, show it on all workspaces,
+or ask for attention (`_NET_WM_STATE`), as Pila's own actions do. An app bringing one of its windows
+to the front (`_NET_ACTIVE_WINDOW`) gets it only while one of its windows has the focus, and not
+for a request older than your last input there; otherwise the window is marked urgent, as a Wayland
+app's request without user input is.
+
+**X11 focus stealing:** An X11 window that opens without your asking (a popup that took long to come
+while you went on typing in another X11 window, or one its app opens in the background) doesn't take
+the keyboard: it opens just below the window you're in, marked urgent. Pila tells by the time of the
+app's last input, which most X11 toolkits and Wine give (`_NET_WM_USER_TIME`); a window whose app
+gives none (`xterm`) takes the focus as any window does. Palettes and toolbars open unfocused on top,
+and docks, desktop windows and notifications never take the keyboard. A window rule's
+`open-focused = true` lets an app's windows take the focus whatever their time.
+
+**X11 window places:** An X11 window opens where its app asks if it gives a place
+(`xterm -geometry +100+50`), else centered like any window; an app moving its own floating window
+(Wine, a game going to the top-left corner) moves it. A window with Pila's title bar is kept low
+enough for the bar to stay on its monitor; a borderless window of the monitor's size covers it,
+panels included. Maximized, fullscreen and snapped windows stay where Pila put them. X11 apps also
+learn what panels leave of the screen (`_NET_WORKAREA`), so Wine, Qt and Java apps maximize and
+open their menus clear of them.
+
+**Steam game rule example:** Disable window animations for Steam games:
 
 ```toml
 [[window-rule]]
@@ -871,42 +1282,57 @@ app-id = "steam_app_*"
 animations = false
 ```
 
-On monitors that support it, `adaptive-sync = true` in an `[[output]]` section turns on variable
-refresh rate.
+**Variable refresh rate (VRR):** Set `adaptive-sync = true` inside an `[[output]]` block on
+monitors that support it.
 
-A fullscreen game or video that is all a monitor shows, with nothing over it, goes to the screen
-as the app drew it: Pila draws nothing for those frames, which saves GPU work and battery
-(direct scanout; on a TTY, on the main GPU's monitors, when the graphics driver takes the app's
-picture as it is). If a fullscreen window flickers or its colors look wrong,
-`direct-scanout = false` in the configuration turns it off as soon as the file is saved.
+**Direct scanout:** On a TTY (primary-GPU monitors), when a fullscreen game or video is the sole
+visible surface on a monitor, Pila hands its buffer directly to the display hardware without
+compositing, saving GPU work and battery. If a fullscreen app flickers or shows wrong colors, set
+`direct-scanout = false` (applies immediately on save).
 
-A game with vsync off (in its own settings, or Vulkan's immediate present mode) asks for its frames
-to be shown at once rather than at the monitor's next refresh: less latency, at the price of
-tearing, a frame showing partly over the last one. Pila does so while the game is fullscreen and
-nothing but it changes on that monitor (the pointer moving over it waits for the refresh), on a
-TTY, when the graphics driver takes it. With vsync on in the game, nothing tears. `tearing = false`
-in the configuration turns it off for every game.
+**Screen tearing:** Games with vsync disabled (or Vulkan immediate present mode) can present frames
+immediately instead of waiting for vblank, trading lower latency for tearing. Pila allows tearing on
+a TTY while the game is fullscreen and nothing else on that monitor changes (moving the pointer
+over it reverts to vsync). Games with vsync enabled never tear. Set `tearing = false` to disable
+tearing globally.
 
-On a TTY Pila draws each frame as close to the monitor's next refresh as it safely can, rather
-than right after the last one: what an app draws and where the pointer goes in the meantime still
-make that refresh, a refresh sooner than otherwise (less latency in games with vsync on, video,
-scrolling). How close follows how long the last few seconds of frames took, CPU and GPU, plus
-some room; if a frame comes late anyway, Pila draws at once on that monitor for a couple of
-seconds. It does so only while the screen is steady: not during Pila's animations, nor for a
-moment after a window or panel opens or a window changes size (its app busy on the GPU), nor
-while a game tears or with adaptive sync. `render-late = false` in the configuration turns it
-off.
+**Late rendering:** On a TTY, Pila delays compositing each frame until just before the upcoming
+monitor refresh, rather than drawing right after the previous one, so recent app frames and pointer
+motion make it onto the screen one refresh sooner. The safety margin adapts dynamically to recent
+CPU and GPU frame times; if a frame misses anyway, Pila temporarily falls back to immediate drawing
+on that monitor for two seconds. Late rendering pauses automatically during animations, briefly
+after windows or layers open or resize, and during tearing or adaptive sync. Set
+`render-late = false` to disable it.
 
 ## Window and layer rules
 
-Rules change how particular windows or panels behave. A `[[window-rule]]` matches windows by
-app id, title or tag, with `*` for any text, and can set: animations, the workspace and monitor
-to open on, opening without the keyboard focus, size, position, opening maximized or
-fullscreen, staying above the others or on all workspaces, the title bar, corner radius,
-opacity, blur (its own and its menus') and shadow. A window's rules follow its
-title as it changes (a browser's page title), except what applies when it opens. A
-`[[layer-rule]]` matches bars, launchers and notifications by namespace, and sets their
-animations and blur.
+Rules customize individual windows or layer surfaces. A `[[window-rule]]` matches by `app-id`,
+`title`, or `tag` (supporting `*` wildcards) and can override: `animations`, `open-on-workspace`,
+`open-on-output`, `open-focused`, `size`, `position`, `open-maximized`, `open-fullscreen`,
+`always-on-top`, `all-workspaces`, `title-bar`, `corner-radius`, `opacity`, `blur`, `popup-blur`,
+`popup-corner-radius`, `shadow`, and `block-out-from`. Rules re-evaluate whenever a window's title or app ID changes
+(such as a browser switching tabs) and when the config is reloaded, except for open-time properties (`open-*`, `size`, `position`,
+`always-on-top`, `all-workspaces`). A `[[layer-rule]]` matches bars, launchers, and notifications
+by `namespace` and controls `animations`, `blur`, and `block-out-from`.
+
+`block-out-from = "capture"` keeps a window (its menus too) or a layer surface out of every
+capture: screen shares, recordings, screenshots, the color picker and the share picker's previews
+show a black box where it is, and a capture of that window alone is black. It shows on the screen
+as usual. Use it for a password manager, or for notifications during a screen share:
+
+```toml
+[[window-rule]]
+app-id = "org.keepassxc.KeePassXC"
+block-out-from = "capture"
+
+[[layer-rule]]
+namespace = "notifications"
+block-out-from = "capture"
+```
+
+`title-bar = false` hides Pila's title bar; `title-bar = true` puts it on a window that draws its
+own decorations, for an app whose window can't be resized or maximized with the mouse otherwise
+(its own header then sits below Pila's bar).
 
 ```toml
 [[window-rule]]
@@ -919,12 +1345,13 @@ app-id = "thunderbird"
 open-on-workspace = 3
 ```
 
-A new window opens on the monitor under the pointer. `open-on-output` names another, by
-connector (`eDP-1`) or as an `[[output]]` section does (`"Make Model"`); if that monitor isn't
-plugged in or is off, the pointer's is used. With `open-focused = false` the window opens on top
-but the keyboard stays with the window you were typing in. Together they keep a window that opens
-while you work out of the way: Pila run nested for development, say, whose window has the app id
-`pila`:
+By default, new windows open centered on the monitor under the pointer, and dialogs centered over
+the window they belong to (on its monitor and workspace); closing a dialog focuses that window
+again. `open-on-output` targets a specific
+monitor by connector (`eDP-1`) or make/model (`"Make Model"`, same as `[[output]]`), falling back
+to the pointer's monitor if unavailable. `open-focused = false` opens a window without stealing
+keyboard focus. Combining both is useful for keeping background or development windows (such as a
+nested Pila instance, whose app ID is `pila`) out of your way:
 
 ```toml
 [[window-rule]]
@@ -933,72 +1360,78 @@ open-on-output = "eDP-1"
 open-focused = false
 ```
 
-`pila msg windows` shows each window's app id and title. Every option is in
-`config.example.toml`.
+Run `pila msg windows` to inspect every window's `app_id` and `title`. See `config.example.toml`
+for all rule fields.
 
 ## Scripting with `pila msg`
 
-`pila msg` asks a running Pila about its windows, monitors and workspaces, and runs any action a
-binding can run:
+`pila msg` queries a running Pila instance and executes any bindable action:
 
 ```bash
-pila msg windows                 # every window, with its id, app id, title and workspace
-pila msg --json outputs | jq     # the monitors, as JSON for scripts
-pila msg action workspace 2      # any action, as in [bindings]
-pila msg focus <id>              # focus a window
-pila msg close <id>              # close a window
-pila msg minimize <id>           # minimize a window (focus brings it back)
-pila msg switch                  # the windows of a Mod+Tab in progress
-pila msg --json subscribe        # windows, workspaces and monitors as they change
+pila msg windows                          # list all windows with ID, app ID, title, and workspace
+pila msg --json outputs | jq              # inspect monitors as JSON
+pila msg action workspace 2               # run any [bindings] action
+pila msg focus <id>                       # focus a window by ID
+pila msg close <id>                       # close a window by ID
+pila msg minimize <id>                    # minimize a window (focus restores it)
+pila msg switch                           # inspect active Mod+Tab switcher state
+pila msg screen-shares                    # list remembered app screen shares
+pila msg forget-screen-share <id>         # revoke one remembered share (or `all`)
+pila msg captures                         # list active screen captures and the most recent one
+pila msg idle-inhibitors                  # list apps currently keeping the screen awake
+pila msg --json subscribe                 # stream every change: windows, workspaces, outputs, ...
 ```
 
-Scripts should use `--json`: the plain text is for reading and may change. A bar or script that
-follows the windows or workspaces subscribes instead of asking over and over. The full
-description, the socket and the events included, is in [IPC.md](https://github.com/igalmarino/pila/blob/main/docs/IPC.md).
+Always pass `--json` in scripts; plain-text formatting is for human reading and may change. Bars and
+daemons should use `subscribe` instead of polling. Full socket and schema details are in
+[IPC.md](https://github.com/igalmarino/pila/blob/main/docs/IPC.md).
 
 ## Troubleshooting
 
-**The log** is in `~/.local/state/pila/pila.log` (`$XDG_STATE_HOME/pila` if that's set; the run
-before is in `pila.log.old`), and with
-systemd also in the journal: `journalctl -t pila -b`. `RUST_LOG=debug` makes it detailed (run
-`RUST_LOG=debug pila-session` from a TTY, or `RUST_LOG=debug scripts/tty` from Pila's source).
+**Logs:** Session logs are written to `~/.local/state/pila/pila.log` (or
+`$XDG_STATE_HOME/pila/pila.log`), with the previous run in `pila.log.old`. Under systemd, logs also
+go to the journal (`journalctl -t pila -b`), each line at its level, so `journalctl -t pila -b -p
+warning` lists only the warnings and errors. For verbose logging, start with `RUST_LOG=debug`
+(e.g., `RUST_LOG=debug pila-session` on a TTY, or `RUST_LOG=debug scripts/tty` from source).
 
-**`pila-report`** gathers what a bug report needs (version, system, GPU, monitors, whether the
-configuration is valid, the end of the log) into `pila-report.txt`, without your user name,
-host name and home directory. It sends nothing anywhere; read it before posting it.
+**`pila-report`:** Generates `pila-report.txt` containing the Pila version, OS/GPU/monitor info,
+config validation result, and the tail of the log (redacting your username, hostname, and home
+directory). Nothing is uploaded automatically; inspect the file before attaching it to a bug report.
 
-**`pila-check`** tests Pila on your hardware: run from a TTY (Ctrl+Alt+F3, log in) while your
-session keeps running on its own, it starts Pila with your monitors, keyboard and input
-settings, runs real programs through windows, workspaces, captures, blur and fullscreen for
-about a minute, quits by itself and prints PASS or FAIL per check, with frame times (CPU and GPU)
-and each monitor's latency. Its log is `~/.local/state/pila/pila-tty.log`. `pila-check --nested`
-does the same in a window of your session, `PILA_CHECK_RENDER_LATE=false pila-check` runs it with
-`render-late` off to compare, and `pila-check --help` lists the rest.
+**`pila-check`:** Runs a ~1-minute hardware smoke and frame-time benchmark on a spare TTY
+(`Ctrl+Alt+F3`) without disturbing your running session. It launches Pila with your monitors and
+input config, runs real programs through windows, workspaces, captures, blur, and fullscreen, exits
+automatically, and prints `PASS`/`FAIL` along with CPU/GPU frame times and display latency. Logs go
+to `~/.local/state/pila/pila-tty.log`. It ends with the link to a test report, which is worth
+sending even when everything passed. Run `pila-check --nested` to test inside a window,
+`PILA_CHECK_RENDER_LATE=false pila-check` to compare with late rendering disabled, or
+`pila-check --help` for all options.
 
-| Problem | What to do |
+| Problem | What to check |
 |---|---|
-| The Pila session doesn't start | Pick another session at the login screen and read the log. `pila --check-config` rules out the configuration. |
-| A notification says the configuration is invalid | It gives the line and the problem; fix it and save. `pila --check-config` checks it again. A key binding must be under `[bindings]`. |
-| A change to the configuration does nothing (another setting stopped working too) | The file is invalid, and Pila keeps the last valid one; the notification saying so needs a notification daemon. `pila --check-config` shows the line and the problem. |
-| Holding a volume or brightness key changes it only once | Write its binding as a table with `repeat = true`: `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`. |
-| The volume, brightness or media keys do nothing | Their defaults run `wpctl` (package wireplumber, PipeWire's), `brightnessctl` and `playerctl`: install them, or bind the keys to your own commands (`pactl` on PulseAudio). The media keys need a player that speaks MPRIS. `default-bindings = false` leaves them out. Pila tells you, the first time, when a key's program isn't installed (a notification: "brightnessctl isn't installed"); any binding, the terminal, the launcher or `autostart` too, except the default `autostart`'s own tools, skipped quietly. |
-| `Mod+Shift+S` or `Mod+Ctrl+S` does nothing | They need `grim`, and `Mod+Shift+S` also `slurp` and `wl-clipboard` (`wl-copy`): Pila tells you when one of them isn't installed. |
-| Clicking a link in the terminal does nothing | Install `xdg-utils`. |
-| No notifications from Pila | Run a notification daemon (mako, or your shell's) on the session bus; the log says once when there's none. |
-| An app's administrator password prompt never shows (`pkexec` fails at once) | No polkit agent runs: start one from `autostart` ([Portals, polkit and the keyring](#portals-polkit-and-the-keyring)). |
-| Screen sharing shows nothing | Install `xdg-desktop-portal-wlr`, and start Pila from the login screen or `pila-session`. An older copy of its configuration in `~/.config/xdg-desktop-portal-wlr/pila` runs `pila-shot`, which Pila no longer has: change its `chooser_cmd` to `slurp -f 'Monitor: %o' -or`, or delete it (`scripts/tty` does the first by itself). |
-| The shell doesn't turn the screens off | Some shells run `wlr-randr --off` without a monitor name, which fails; use `pila msg action power-off-monitors` (any input turns them back on). |
-| X11 apps don't start | Install Xwayland; the log says if it couldn't start. |
-| Title bars have no text | Install a font (any TrueType or OpenType font). |
-| Stuck on a locked screen after the locker crashed | See [Locking the screen and idling](#locking-the-screen-and-idling). |
-| `Mod+D` or tapping Mod does nothing | `launcher` is `""`, or names a launcher that isn't installed (by default `fuzzel`): install it, or set `launcher` to one that is (see [Building your desktop](#building-your-desktop)). |
-| No bar, or no terminal, at login | Pila starts only what `autostart` lists, no terminal by itself (Mod+Return opens one): install `waybar` (the default) or list your bar, and any terminal you want, there. |
-| An app needs Mod with the mouse wheel, which switches workspaces | `"Mod+WheelScrollDown" = "none"` and `"Mod+WheelScrollUp" = "none"` under `[bindings]` give it back (nested, Mod is Alt). |
-| Tapping Mod opens the launcher and you don't want it | `"Mod" = "none"` under `[bindings]` (nested, Mod is Alt, so tapping Alt opens it). |
-| A fullscreen window flickers or shows wrong colors | `direct-scanout = false` in the configuration (Pila then draws those frames itself), and report it with `pila-report`'s file. |
-| The screen froze | `Ctrl+Alt+F3` (any free virtual terminal), log in, `pkill pila`; then report it with the log. |
-| Pila crashed (back at the login screen) | Report it with `pila.log.old` (or `pila-report`'s file): its "pila crashed" line and the backtrace after it say where. |
+| Pila session won't start | Log into another desktop session and check `~/.local/state/pila/pila.log`. Run `pila --check-config` to rule out config errors. |
+| Notification says the config is invalid | Fix the reported line and save again, or run `pila --check-config`. Remember that keybindings must be under `[bindings]`. |
+| Config edits don't take effect | The saved file has an error, so Pila kept the last valid config. `pila msg config` or `pila --check-config` shows the exact line and error (notifications require a running notification daemon). |
+| Holding volume or brightness keys only steps once | Use table syntax with `repeat = true`: `"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", repeat = true }`. |
+| Volume, brightness, or media keys do nothing | Defaults use `wpctl` (`wireplumber`), `brightnessctl`, and `playerctl`. Install them or rebind the keys (e.g., `pactl` on PulseAudio). Media keys require an MPRIS-compatible player. Pila shows a one-time notification when a bound program is missing (default `autostart` tools are skipped quietly). |
+| `Mod+Shift+S` or `Mod+Ctrl+S` does nothing | Install `grim` (plus `slurp` and `wl-clipboard` for region capture). Pila notifies you if one is missing. |
+| Clicking links in the terminal does nothing | Install `xdg-utils` (provides `xdg-open`). |
+| No notifications from Pila | Make sure a notification daemon (such as `mako`) is running on the session bus; Pila logs once if none is found. |
+| Administrator password prompts fail (`pkexec` exits immediately) | Start a polkit authentication agent from `autostart` (see [Portals, polkit, and the keyring](#portals-polkit-and-the-keyring)). |
+| Screen sharing or app screenshots fail, or no picker appears | Install `xdg-desktop-portal` and `pipewire`, and launch via your login manager or `pila-session` (not nested). If you have a custom `~/.config/xdg-desktop-portal/pila-portals.conf`, ensure it sets `ScreenCast=pila`, `Screenshot=pila`, and `GlobalShortcuts=pila` (not `wlr`). |
+| Desktop shell fails to turn off monitors on idle | Some shells run `wlr-randr --off` without an output name. Use `pila msg action power-off-monitors` instead. |
+| X11 apps won't start | Install `Xwayland`; check the log for startup errors. |
+| Title bars show no text | Install at least one TrueType or OpenType font. |
+| Stuck on a locked screen after locker crashed | See [Locking the screen and idling](#locking-the-screen-and-idling). |
+| `Mod+D` or tapping `Mod` does nothing | `launcher` is empty (`""`) or the configured launcher (`fuzzel` by default) isn't installed. |
+| No bar or terminal at login | Pila only launches programs in `autostart` and never auto-opens a terminal (`Mod+Return` opens one). Install `waybar` or add your preferred bar/terminal to `autostart`. |
+| App needs `Mod` + mouse wheel | Unbind it with `"Mod+WheelScrollDown" = "none"` and `"Mod+WheelScrollUp" = "none"` under `[bindings]` (in nested mode, `Mod` is `Alt`). |
+| Tapping `Mod` opens the launcher unexpectedly | Disable it with `"Mod" = "none"` under `[bindings]` (in nested mode, `Mod` is `Alt`). |
+| Everything is slow on an NVIDIA GPU with nouveau, and the log's `GL Renderer` line says `llvmpipe` | Pila is drawing on the CPU. Install the GPU firmware (package `linux-firmware`) and Mesa's Vulkan drivers: since Mesa 25.1, OpenGL on Turing (GTX 16 / RTX 20) and newer runs on top of NVK, Mesa's Vulkan driver for NVIDIA. |
+| Fullscreen window flickers or has wrong colors | Set `direct-scanout = false` (applies on save) and report the issue with `pila-report.txt`. |
+| Screen froze | Switch to a free TTY (`Ctrl+Alt+F3`), log in, run `pkill pila`, and report the bug with the log. |
+| Pila crashed back to the login screen | Report the bug with `pila.log.old` or `pila-report.txt` (look for the `"pila crashed"` line and backtrace). |
 
-Bugs go to the [issues](https://github.com/igalmarino/pila/issues), with `pila-report`'s file
-or the log; questions and ideas to the
-[discussions](https://github.com/igalmarino/pila/discussions).
+Report bugs on [GitHub Issues](https://github.com/igalmarino/pila/issues) (attaching
+`pila-report.txt` or logs). Questions and feature ideas belong in
+[Discussions](https://github.com/igalmarino/pila/discussions).

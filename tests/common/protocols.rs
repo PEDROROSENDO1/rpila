@@ -431,6 +431,23 @@ pub struct SourceText {
 fn send_text(fd: OwnedFd, text: &str) {
     use std::io::Write;
     let mut file = std::fs::File::from(fd);
+    // A large one from a thread of its own, as the reader may take it
+    // slowly, or never: the client's thread goes on.
+    if text.len() > 1 << 20 {
+        let text = text.to_string();
+        // The pipe may come non-blocking (Smithay's to X11): a writer that
+        // waits, as an app's asynchronous one does.
+        use std::os::fd::AsRawFd;
+        // SAFETY: the fd is open, owned by `file`.
+        unsafe {
+            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+        std::thread::spawn(move || {
+            let _ = file.write_all(text.as_bytes());
+        });
+        return;
+    }
     let _ = file.write_all(text.as_bytes());
 }
 
@@ -1037,15 +1054,17 @@ impl Client {
         self.lock_surface_object(lock, output, color).0
     }
 
-    /// A lock surface on the output named `output`, with its role object.
+    /// A lock surface on the output named `output`, with its role object;
+    /// named "lock `output`" (`Shared::keyboard_name`).
     pub fn lock_surface_object(
         &self,
         lock: &ExtSessionLockV1,
         output: &str,
         color: [u8; 4],
     ) -> (Surf, ExtSessionLockSurfaceV1) {
+        let name = format!("lock {output}");
         let output = self.output(output);
-        let (surf, surface) = self.new_surface("lock", color, (0, 0));
+        let (surf, surface) = self.new_surface(&name, color, (0, 0));
         let lock_surface = lock.get_lock_surface(&surface, &output, &self.qh, surf.0);
         self.flush();
         (surf, lock_surface)
@@ -1098,7 +1117,9 @@ impl Client {
     }
 
     /// A dmabuf-backed buffer of `size` on the first render node, or `None`
-    /// where pila has none to import it with (no GPU, as in CI).
+    /// where pila has none to import it with (no GPU, as in CI). Linear
+    /// where the GPU renders to linear buffers, else in its own layout
+    /// (NVIDIA's driver renders to none): nothing reads its pixels.
     pub fn dmabuf_buffer(
         &self,
         size: (i32, i32),
@@ -1117,13 +1138,11 @@ impl Client {
                 .ok()?,
         )
         .ok()?;
-        let bo = device
-            .create_buffer_object::<()>(
-                size.0 as u32,
-                size.1 as u32,
-                Format::Argb8888,
-                BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR,
-            )
+        let create = |flags| {
+            device.create_buffer_object::<()>(size.0 as u32, size.1 as u32, Format::Argb8888, flags)
+        };
+        let bo = create(BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR)
+            .or_else(|_| create(BufferObjectFlags::RENDERING))
             .ok()?;
         let manager: ZwpLinuxDmabufV1 = self.bind("zwp_linux_dmabuf_v1", 3);
         let params: ZwpLinuxBufferParamsV1 =
@@ -1262,6 +1281,29 @@ impl Client {
 }
 
 /// The render node a test pila renders on, unless it was told to use none.
+/// Whether the first render node's GPU renders to linear buffers, which
+/// a consumer can map to read: not NVIDIA's driver, whose linear buffers
+/// are only for reading from.
+pub fn renders_linear() -> bool {
+    use smithay::reexports::gbm::{BufferObjectFlags, Device, Format};
+    let Some(node) = render_node() else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::options().read(true).write(true).open(node) else {
+        return false;
+    };
+    Device::new(file).is_ok_and(|device| {
+        device
+            .create_buffer_object::<()>(
+                64,
+                64,
+                Format::Argb8888,
+                BufferObjectFlags::RENDERING | BufferObjectFlags::LINEAR,
+            )
+            .is_ok()
+    })
+}
+
 pub fn render_node() -> Option<std::path::PathBuf> {
     if std::env::var("PILA_HEADLESS_DEVICE").as_deref() == Ok("software") {
         return None;
@@ -1292,6 +1334,10 @@ pub fn read_pixel(file: &std::fs::File, width: i32, x: i32, y: i32) -> [u8; 3] {
 // --- xdg-session-management -----------------------------------------------------
 
 logged!(XdgSessionManagerV1, XdgSessionV1);
+logged!(
+    wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1,
+    wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_v1::XdgToplevelDragV1,
+);
 logged!(WlSeat);
 
 /// A keyboard of a seat bound apart (`Client::keyboard_at_seat_version`):
@@ -1340,6 +1386,7 @@ logged!(
 logged!(
     wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
 );
 logged!(
     wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,

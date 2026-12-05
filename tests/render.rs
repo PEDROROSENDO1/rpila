@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::client::{Decorations, Window};
+use common::client::{damaged_pixel, Decorations, Window};
 use common::protocols::{LayerSpec, Placement, Surf};
 use common::*;
 use std::time::Duration;
@@ -19,6 +19,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 const BAR: i64 = 28;
+/// Width of each title bar button (`decoration::BUTTON_WIDTH`).
+const BUTTON: i64 = 36;
 const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
 const BAR_FOCUSED: [u8; 4] = [47, 49, 54, 255];
 const BAR_UNFOCUSED: [u8; 4] = [38, 39, 43, 255];
@@ -78,6 +80,43 @@ fn hovering_the_close_button_highlights_it() {
         before != after && near(after, [31, 31, 31, 255], 5),
         "{before:?} -> {after:?}"
     );
+}
+
+/// A title bar button held down sinks (a darker background) while the
+/// pointer is on it, and no other button lights up meanwhile.
+#[test]
+fn a_held_title_bar_button_is_lit_only_while_the_pointer_is_on_it() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let (x, y, w, _) = rect(&pila.window("a")["geometry"]);
+    // Corners of the close and minimize buttons, away from their icons.
+    let close = ((x + w - 3) as f64, (y - BAR + 3) as f64);
+    let minimize = ((x + w - 3 * BUTTON + 3) as f64, (y - BAR + 3) as f64);
+    pila.settle();
+    let (close_off, minimize_off) = (
+        pila.pixel(close.0, close.1),
+        pila.pixel(minimize.0, minimize.1),
+    );
+
+    pila.move_to(close.0, close.1);
+    pila.press("left");
+    pila.wait("close held", |s| s["pointer"]["grab"] == "button");
+    pila.settle();
+    let lit = pila.pixel(close.0, close.1);
+    // `close-hover`, darker (`decoration::SUNKEN`).
+    assert!(near(lit, [157, 34, 22, 255], 3), "{close_off:?} -> {lit:?}");
+
+    pila.move_to(minimize.0, minimize.1);
+    pila.settle();
+    assert_eq!(pila.pixel(close.0, close.1), close_off);
+    assert_eq!(pila.pixel(minimize.0, minimize.1), minimize_off);
+
+    pila.move_to(close.0, close.1);
+    pila.settle();
+    assert_eq!(pila.pixel(close.0, close.1), lit);
+    pila.release("left");
 }
 
 /// The defaults: GTK's own windows' corners, 8 px at the top, square at the
@@ -1598,4 +1637,51 @@ fn a_rule_refusing_a_window_its_blur_refuses_its_popups_theirs() {
     set_blur_region(&mut pila, &client, popup, &[(0, 0, 200, 180)]);
     assert_eq!(pila.pixel(636.0, 400.0), CLEAR);
     assert_eq!(pila.state()["blur"]["entries"], 0);
+}
+
+/// `PILA_DEBUG_DAMAGE=1`: a frame tints red what it redraws, and only that.
+#[test]
+fn debug_damage_tints_what_a_frame_redraws() {
+    let mut pila = TestPila::start_with(Options {
+        env: vec![("PILA_DEBUG_DAMAGE".into(), "1".into())],
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client
+        .window("a")
+        .size(300, 200)
+        .color([0xff, 0, 0, 0xff])
+        .create();
+    pila.wait_focus("a");
+    client.roundtrip();
+    pila.settle();
+    let (x, y, ..) = pila.geometry("a");
+    let at = |px: i64, py: i64| ((x + px) as f64, (y + py) as f64);
+    let (cx, cy) = at(200, 150);
+    let px = pila.pixel(cx, cy);
+    assert!(
+        px[0] > 50 && px[2] < 200,
+        "the window just drawn is tinted: {px:?}"
+    );
+
+    // A new buffer with only its top-left corner damaged.
+    client.draw_damaged(window, &[(0, 0, 100, 100)], [0, 0, 0xff]);
+    client.roundtrip();
+    pila.settle();
+    let [r, g, b, _] = damaged_pixel(50, 50);
+    let tinted = |c: u8, tint: f64| (tint + f64::from(c) * 0.75).round() as i64;
+    let expected = [tinted(r, 63.75), tinted(g, 0.0), tinted(b, 0.0)];
+    let (dx, dy) = at(50, 50);
+    let px = pila.pixel(dx, dy);
+    for (got, want) in px.iter().zip(expected) {
+        assert!(
+            (i64::from(*got) - want).abs() <= 2,
+            "the damage is tinted: {px:?}, not {expected:?}"
+        );
+    }
+    assert_eq!(
+        pila.pixel(cx, cy),
+        [0, 0, 255, 255],
+        "the rest isn't any more"
+    );
 }

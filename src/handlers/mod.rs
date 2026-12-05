@@ -14,7 +14,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::{
-        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        protocol::{wl_data_source::WlDataSource, wl_output::WlOutput, wl_surface::WlSurface},
         Resource,
     },
     utils::{Logical, Point, Serial},
@@ -52,6 +52,10 @@ impl SeatHandler for Pila {
     // Stored for the renderer; the backend decides who draws what (nested,
     // the host draws named shapes; see `Backend::cursor_changed`).
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // Hidden while typing or resting: shown when the pointer moves.
+        if self.cursor_hide.keep_while_hidden(&image) {
+            return;
+        }
         // The same named or hidden cursor again (some clients set it on
         // every motion) changes nothing. A surface may come with a new
         // hotspot, which is in its state, not in `image`.
@@ -79,8 +83,17 @@ impl SeatHandler for Pila {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocus>) {
-        // Title bars and shadows show which window has focus.
-        self.queue_redraw();
+        // Resolve the focused window before dropping `KeyboardFocus` (an X11
+        // window may not have its wl_surface associated yet). From `focused`:
+        // Smithay calls this with the keyboard locked, so asking it would
+        // deadlock.
+        let window = focused.and_then(|focus| match focus {
+            KeyboardFocus::Surface(surface) => {
+                let root = self.popup_root(surface).unwrap_or_else(|| surface.clone());
+                self.window_for_surface(&root)
+            }
+            KeyboardFocus::X11(x11) => self.window_for_x11(x11),
+        });
         let focused = focused.and_then(KeyboardFocus::surface);
         // A pointer constraint only holds while its window has keyboard focus.
         self.release_constraint_for_focus(focused.as_ref());
@@ -89,12 +102,23 @@ impl SeatHandler for Pila {
         let client = focused.as_ref().and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
-        // The user is looking at it now (`urgency.rs`). From `focused`: Smithay
-        // calls this with the keyboard locked, so asking it would deadlock.
-        let window = focused
-            .map(|surface| self.popup_root(&surface).unwrap_or(surface))
-            .and_then(|surface| self.window_for_surface(&surface));
-        if let Some(window) = window {
+        // Title bars and shadows show which window has focus: redraw only the
+        // window losing focus and the one gaining it (every output while the
+        // overview is open, which shows the focus highlight across outputs).
+        let previous = std::mem::replace(&mut self.last_focused, window.clone());
+        if self.overview_open() {
+            self.queue_redraw();
+        } else {
+            if let Some(prev) = previous.filter(|prev| Some(prev) != window.as_ref()) {
+                self.queue_redraw_window(&prev);
+            }
+            if let Some(window) = &window {
+                self.queue_redraw_window(window);
+            }
+        }
+        // The user is looking at it now (`urgency.rs`); a window Mod+Tab only
+        // passes over keeps it (`end_switch` clears the pick's).
+        if let Some(window) = window.filter(|_| self.windows.switch.is_none()) {
             self.set_urgent(&window, false);
         }
     }
@@ -193,12 +217,11 @@ impl WaylandDndGrabHandler for Pila {
         serial: Serial,
         type_: GrabType,
     ) {
-        self.dnd_icon = icon.map(|surface| crate::render::DndIcon {
-            surface,
-            offset: (0, 0).into(),
-        });
-        self.queue_redraw();
         let dh = self.display_handle.clone();
+        // A drag's source is a `WlDataSource` here, or Xwayland's.
+        let wayland_source = (&source as &dyn std::any::Any)
+            .downcast_ref::<WlDataSource>()
+            .cloned();
         match type_ {
             GrabType::Pointer => {
                 let Some(pointer) = seat.get_pointer() else {
@@ -209,6 +232,8 @@ impl WaylandDndGrabHandler for Pila {
                 };
                 let grab = DnDGrab::new_pointer(&dh, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
+                self.dnd_serial = Some(serial);
+                self.dnd_source = wayland_source.clone();
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else {
@@ -220,6 +245,22 @@ impl WaylandDndGrabHandler for Pila {
                 let grab = DnDGrab::new_touch(&dh, start, source, seat);
                 touch.set_grab(self, grab, serial);
             }
+        }
+        self.dnd_icon = icon.map(|surface| crate::render::DndIcon {
+            surface,
+            offset: (0, 0).into(),
+        });
+        self.queue_redraw();
+        // An app's window attached to it is carried along (`toplevel_drag.rs`).
+        if let Some(source) = wayland_source {
+            self.toplevel_drag_started(&source);
+        }
+        // The drag starts now, not at the pointer's next move: the window it
+        // left gets its pointer leave and the surface under it the drag's
+        // enter at once. Clients wait for that around a roundtrip, and kitty
+        // cancels a drag that sends nothing by then.
+        if type_ == GrabType::Pointer {
+            self.refresh_pointer_focus();
         }
     }
 }
@@ -241,10 +282,33 @@ impl DndGrabHandler for Pila {
 }
 
 impl Pila {
-    /// A drag ended: its icon goes.
+    /// A drag ended: its icon goes, and a window it carried stays where it is.
     fn end_dnd(&mut self) {
+        self.dnd_source = None;
+        self.toplevel_drag_ended();
         if self.dnd_icon.take().is_some() {
             self.queue_redraw();
+        }
+    }
+}
+
+impl Pila {
+    /// A pointer drag whose source is gone (destroyed, or its app died)
+    /// ends, cancelled: Smithay's grab would go on until the release, the
+    /// target offered data nobody can send. The target hears it leave.
+    pub fn cancel_orphaned_drag(&mut self) {
+        if self
+            .dnd_source
+            .as_ref()
+            .is_none_or(|source| source.is_alive())
+        {
+            return;
+        }
+        tracing::debug!("the drag's source is gone: cancelled");
+        self.dnd_source = None;
+        if let Some(pointer) = self.seat.get_pointer() {
+            let time = smithay::backend::input::InputTime::now();
+            pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
         }
     }
 }

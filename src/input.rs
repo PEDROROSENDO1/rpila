@@ -4,7 +4,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
     },
     desktop::Window,
     input::{
@@ -24,14 +24,51 @@ use smithay::{
 use crate::{
     config::{Action, WheelDirection},
     decoration::{Decoration, TitleBarPart},
+    fill::fill_state,
     grabs::resize_grab::ResizeEdge,
     pointer_constraints::Constraint,
-    state::{fill_state, Hit, ModTap, Pila, Under},
+    scene::{Hit, Under},
+    state::{ModTap, Pila},
 };
 
 // Linux input event codes (linux/input-event-codes.h).
 const BTN_LEFT: u32 = 0x110;
 pub(crate) const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+
+/// A key pressed while a modal panel is shown (`Pila::modal_panel_key`):
+/// the keysym it types, the keymap's latin one, and the modifiers.
+pub(crate) struct ModalKey {
+    pub modified: Keysym,
+    pub raw: Option<Keysym>,
+    pub mods: smithay::input::keyboard::ModifiersState,
+}
+
+/// A left press on a title bar's drag area (`InputState::title_bar_press`).
+pub struct TitleBarPress {
+    window: Window,
+    time: InputTime,
+    location: Point<f64, Logical>,
+}
+
+impl TitleBarPress {
+    /// The longest a double click takes from one press to the next, and how
+    /// far apart they may be, in logical pixels: GTK's defaults.
+    const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+    const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
+
+    /// This press, after `previous`, makes a double click: on the same
+    /// window's title bar, soon enough and close enough.
+    fn doubles(&self, previous: &TitleBarPress) -> bool {
+        // Input times may go back a little (libinput doesn't promise them
+        // monotonic): that's no time at all.
+        let elapsed = self.time.micros().saturating_sub(previous.time.micros());
+        let distance = self.location - previous.location;
+        self.window == previous.window
+            && Duration::from_micros(elapsed) <= Self::DOUBLE_CLICK_TIME
+            && distance.x.hypot(distance.y) <= Self::DOUBLE_CLICK_DISTANCE
+    }
+}
 
 /// See `Pila::motion_watch`.
 #[derive(PartialEq)]
@@ -97,6 +134,20 @@ impl Pila {
                 | InputEvent::GestureHoldBegin { .. }
                 | InputEvent::GestureHoldEnd { .. }
         );
+        // Using the pointer shows a cursor hidden while typing or resting
+        // (`cursor_hide.rs`), before what it does looks at the cursor.
+        if matches!(
+            event,
+            InputEvent::PointerMotion { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. }
+                | InputEvent::GestureSwipeBegin { .. }
+                | InputEvent::GesturePinchBegin { .. }
+                | InputEvent::GestureHoldBegin { .. }
+        ) {
+            self.cursor_pointer_input();
+        }
         // What it redraws (`redraw.rs`): a key or a scroll a client gets is
         // the client's to show (it commits), as is a gesture's update; a key
         // Pila acts on, a click, a swipe step Pila acts on or a gesture's
@@ -136,6 +187,10 @@ impl Pila {
             InputEvent::GesturePinchEnd { event, .. } => self.on_gesture_pinch_end::<I>(event),
             InputEvent::GestureHoldBegin { event, .. } => self.on_gesture_hold_begin::<I>(event),
             InputEvent::GestureHoldEnd { event, .. } => self.on_gesture_hold_end::<I>(event),
+            // A laptop's lid (`output_management::Outputs::lid_closed`).
+            InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
+                self.set_lid_closed(event.state() == SwitchState::On);
+            }
             _ => {}
         }
         if gesture {
@@ -198,10 +253,15 @@ impl Pila {
         // from the physical ones; a physical key brings the configured keymap
         // back.
         let device = event.device();
+        // A program typing on a virtual keyboard mustn't answer Pila's modal
+        // panels (allow its own capture, share the screen with itself): they
+        // take its keys and do nothing with them.
+        let from_program = crate::virtual_keyboard::virtual_device(&device).is_some();
         let source = match crate::virtual_keyboard::virtual_device(&device) {
             Some(device) => device.source(),
             None => {
                 self.restore_configured_keymap();
+                self.release_echoed_modifiers();
                 smithay::input::keyboard::KeyboardSource::MAIN
             }
         };
@@ -211,11 +271,21 @@ impl Pila {
         // the window menu, a binding's repeat to start, a tap's action (run
         // once the client got the release).
         let mut menu_key = None;
+        // Escape during a move or resize (`Pila::cancel_drag`).
+        let mut cancel_drag = false;
+        // Escape or an arrow during Mod+Tab (`switcher.rs`).
+        let mut switch_key = None;
         // A key that hides the shortcuts cheatsheet (`shortcuts_view.rs`).
         let mut hide_shortcuts = false;
+        let mut modal_key = None;
         let mut overview_key = None;
         let mut repeat_next = None;
         let mut tap_action = None;
+        // The binding pressed is a spawn allowed on the lock screen.
+        let mut when_locked = false;
+        // A key pressed for the client, not a modifier alone: typing
+        // (`cursor_hide.rs`).
+        let mut typed = false;
         // `input_from_source`, but while locked a key that isn't Pila's goes
         // to the lock surface even if an input method holds the keyboard: it
         // mustn't see what's typed there (`input_method.rs`).
@@ -259,18 +329,68 @@ impl Pila {
                         )));
                     }
                 }
+                // Locking closes Pila's panels; were one left open, the
+                // lock screen's keys still wouldn't reach it.
+                // A modal panel takes every press while it's shown; a
+                // program's keys (a virtual keyboard) answer none of them.
+                if key_state == KeyState::Pressed && !state.is_locked() && state.modal_panel_open()
+                {
+                    state.input.suppressed_keys.insert(keycode);
+                    modal_key = (!from_program).then(|| ModalKey {
+                        modified: handle.modified_sym(),
+                        raw: handle.raw_latin_sym_or_raw_current_sym(),
+                        mods: *mods,
+                    });
+                    return FilterResult::Intercept(None);
+                }
                 // The window menu takes every press while it's open.
-                if key_state == KeyState::Pressed && state.window_menu.is_some() {
+                if key_state == KeyState::Pressed
+                    && !state.is_locked()
+                    && state.window_menu.is_some()
+                {
                     state.input.suppressed_keys.insert(keycode);
                     menu_key = Some(handle.modified_sym());
                     return FilterResult::Intercept(None);
                 }
-                // While locked, everything goes to the locker; debug builds
-                // keep Quit to escape a nested session. A client inhibiting
-                // shortcuts gets them, but never Quit.
-                let allowed = |state: &Pila, action: &Action| {
-                    (!state.is_locked() || (cfg!(debug_assertions) && *action == Action::Quit))
-                        && (!inhibited || *action == Action::Quit)
+                // During Mod+Tab, Escape cancels it and the arrows step.
+                if key_state == KeyState::Pressed
+                    && !state.is_locked()
+                    && state.windows.switch.is_some()
+                {
+                    let sym = handle.modified_sym();
+                    if matches!(
+                        sym,
+                        Keysym::Escape | Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down
+                    ) {
+                        state.input.suppressed_keys.insert(keycode);
+                        switch_key = Some(sym);
+                        return FilterResult::Intercept(None);
+                    }
+                }
+                // Escape puts a window being moved or resized back.
+                if key_state == KeyState::Pressed
+                    && !state.is_locked()
+                    && handle.modified_sym() == Keysym::Escape
+                    && state.pointer_grab_window().is_some()
+                {
+                    state.input.suppressed_keys.insert(keycode);
+                    cancel_drag = true;
+                    return FilterResult::Intercept(None);
+                }
+                // While locked, everything goes to the locker but what
+                // `pila msg` may run then too (`runs_while_locked`: switching
+                // the layout to type a password) and spawn bindings allowed
+                // there (`allow-when-locked`: volume, brightness; the one
+                // starting a locker that died, `restarts_dead_locker`); debug
+                // builds keep Quit to escape a nested session. A client
+                // inhibiting shortcuts gets them, but never Quit nor the way
+                // out of its inhibitor (`escapes_inhibitor`).
+                let allowed = |state: &Pila, action: &Action, when_locked: bool| {
+                    (!state.is_locked()
+                        || action.runs_while_locked()
+                        || when_locked
+                        || (cfg!(debug_assertions) && action.quits()))
+                        && (!inhibited || action.escapes_inhibitor())
                 };
                 let sym = handle.raw_latin_sym_or_raw_current_sym();
                 match key_state {
@@ -290,9 +410,13 @@ impl Pila {
                     // Any key can be bound (media keys need no Mod), so
                     // every press is looked up.
                     KeyState::Pressed => {
-                        let action = sym
-                            .and_then(|sym| state.config.action_for(sym, mods))
-                            .filter(|action| allowed(state, action));
+                        let action = sym.and_then(|sym| state.config.action_for(sym, mods));
+                        when_locked = sym
+                            .is_some_and(|sym| state.config.runs_when_locked(sym, mods))
+                            || action
+                                .as_ref()
+                                .is_some_and(|action| state.restarts_dead_locker(action));
+                        let action = action.filter(|action| allowed(state, action, when_locked));
                         // The cheatsheet goes with any key but a modifier;
                         // a binding still runs (`show-shortcuts` hides it
                         // itself), any other key goes nowhere else.
@@ -316,13 +440,27 @@ impl Pila {
                         if let Some(action) = action {
                             state.input.suppressed_keys.insert(keycode);
                             if sym.is_some_and(|sym| state.config.repeats(sym, mods)) {
-                                repeat_next = Some((keycode, action.clone()));
+                                repeat_next = Some((keycode, action.clone(), when_locked));
                             }
                             return FilterResult::Intercept(Some(action));
                         }
+                        // An app's global shortcut goes to its session, not
+                        // to the window with the keyboard; Pila's bindings
+                        // came first, and an app inhibiting shortcuts keeps
+                        // them (`app_shortcuts.rs`).
+                        let shortcut = sym
+                            .filter(|_| !inhibited)
+                            .and_then(|sym| state.app_shortcut_for(sym, mods));
+                        if let Some(shortcut) = shortcut {
+                            state.input.suppressed_keys.insert(keycode);
+                            state.app_shortcut_pressed(keycode.raw(), shortcut);
+                            return FilterResult::Intercept(None);
+                        }
                     }
-                    // Don't send the client a release for a press it never saw.
+                    // Don't send the client a release for a press it never saw
+                    // (an app's shortcut's ends with it).
                     KeyState::Released if state.input.suppressed_keys.remove(&keycode) => {
+                        state.app_shortcut_released(keycode.raw());
                         return FilterResult::Intercept(None);
                     }
                     // A modifier released with nothing since its press: its
@@ -338,10 +476,11 @@ impl Pila {
                             .mod_tap
                             .take()
                             .and_then(|tap| state.config.tap_action(tap.sym, &tap.mods))
-                            .filter(|action| allowed(state, action));
+                            .filter(|action| allowed(state, action, false));
                     }
                     _ => {}
                 }
+                typed = key_state == KeyState::Pressed && !handle.modified_sym().is_modifier_key();
                 FilterResult::Forward
             },
         );
@@ -351,6 +490,9 @@ impl Pila {
             Some((FilterResult::Intercept(action), _)) => Some(action),
             Some((FilterResult::Forward, mods_changed)) => {
                 self.forward_key(&keyboard, keycode, key_state, serial, time, mods_changed);
+                if typed {
+                    self.cursor_typed();
+                }
                 None
             }
         };
@@ -360,6 +502,18 @@ impl Pila {
         if let Some(sym) = menu_key {
             self.window_menu_key(sym);
         }
+        match switch_key {
+            Some(Keysym::Escape) => self.cancel_switch(serial),
+            Some(Keysym::Right | Keysym::Down) => self.cycle_focus(true, serial),
+            Some(_) => self.cycle_focus(false, serial),
+            None => {}
+        }
+        if cancel_drag {
+            self.cancel_drag();
+        }
+        if let Some(key) = modal_key {
+            self.modal_panel_key(key);
+        }
         if hide_shortcuts {
             self.hide_shortcuts();
         }
@@ -367,10 +521,10 @@ impl Pila {
             self.overview_key(sym);
         }
         if let Some(action) = action.flatten() {
-            self.run_action(action, serial);
+            self.run_binding(action, serial, when_locked);
         }
-        if let Some((keycode, action)) = repeat_next {
-            self.start_binding_repeat(keycode, action);
+        if let Some((keycode, action, when_locked)) = repeat_next {
+            self.start_binding_repeat(keycode, action, when_locked);
         }
         if let Some(action) = tap_action {
             if action != Action::ShowShortcuts {
@@ -394,7 +548,7 @@ impl Pila {
     /// while its key is held, after the keyboard's repeat delay and at its
     /// rate, as xkb repeats a key for a client. Its release, another key's
     /// press, `release_all_keys` or the lock stop it.
-    fn start_binding_repeat(&mut self, keycode: Keycode, action: Action) {
+    fn start_binding_repeat(&mut self, keycode: Keycode, action: Action, when_locked: bool) {
         self.stop_binding_repeat();
         let kb = &self.config.keyboard;
         // A rate of 0 turns repeat off, as for clients.
@@ -406,9 +560,9 @@ impl Pila {
         let timer = Timer::from_duration(delay);
         let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
             // The checks a press goes through (`on_keyboard`), again.
-            let allowed = !state.is_locked()
+            let allowed = (!state.is_locked() || action.runs_while_locked() || when_locked)
                 && state.window_menu.is_none()
-                && (!state.shortcuts_inhibited() || action == Action::Quit);
+                && (!state.shortcuts_inhibited() || action.escapes_inhibitor());
             if !allowed {
                 state.input.binding_repeat = None;
                 return TimeoutAction::Drop;
@@ -416,7 +570,7 @@ impl Pila {
             // A held key is activity, though it sends nothing more.
             state.input_activity = true;
             state.input.repeat_firing = true;
-            state.run_action(action.clone(), SERIAL_COUNTER.next_serial());
+            state.run_binding(action.clone(), SERIAL_COUNTER.next_serial(), when_locked);
             state.input.repeat_firing = false;
             if std::mem::take(&mut state.input.repeat_stopped) {
                 return TimeoutAction::Drop;
@@ -428,6 +582,16 @@ impl Pila {
                 self.input.binding_repeat = Some(crate::state::BindingRepeat { keycode, timer });
             }
             Err(err) => tracing::warn!(?err, "can't repeat a binding"),
+        }
+    }
+
+    /// A key binding's action. One allowed on the lock screen
+    /// (`allow-when-locked`, a spawn: `Config::runs_when_locked`) runs while
+    /// locked too, which `run_action` refuses to anything else.
+    fn run_binding(&mut self, action: Action, serial: Serial, when_locked: bool) {
+        match action {
+            Action::Spawn(command) if when_locked && self.is_locked() => self.spawn(&command),
+            action => self.run_action(action, serial),
         }
     }
 
@@ -456,6 +620,28 @@ impl Pila {
             .keyboard_shortcuts_inhibitor_for_surface(&surface)
             .is_some_and(|inhibitor| inhibitor.is_active())
             || crate::xwayland::has_keyboard_grab(&self.seat, &surface)
+    }
+
+    /// `toggle-shortcuts-inhibit`: the focused surface's active inhibitor (or
+    /// X11 keyboard grab) stops holding Pila's keys; one that doesn't
+    /// anymore holds them again. A new inhibitor or grab holds them at once.
+    pub(crate) fn toggle_shortcuts_inhibit(&mut self) {
+        let Some(focus) = self.keyboard_focus() else {
+            return;
+        };
+        let surface = self.popup_root(&focus).unwrap_or(focus);
+        if crate::xwayland::toggle_keyboard_grab(&self.seat, &surface) {
+            return;
+        }
+        if let Some(inhibitor) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface) {
+            if inhibitor.is_active() {
+                tracing::debug!("shortcuts inhibitor escaped");
+                inhibitor.inactivate();
+            } else {
+                tracing::debug!("shortcuts inhibitor restored");
+                inhibitor.activate();
+            }
+        }
     }
 
     /// Send a key past Pila's filter on to the keyboard's grab, or to the
@@ -544,7 +730,13 @@ impl Pila {
             .map(|last| location - last)
             .unwrap_or_default();
         self.input.host_pointer = Some(location);
-        self.pointer_motion(location, delta, delta, Event::time(&event));
+        self.pointer_motion(
+            location,
+            Point::default(),
+            delta,
+            delta,
+            Event::time(&event),
+        );
     }
 
     /// Relative motion (libinput): move by the delta, staying on the outputs.
@@ -553,9 +745,11 @@ impl Pila {
             return;
         };
         let current = pointer.current_location();
-        let location = self.clamp_to_outputs(current, current + event.delta());
+        let to = current + event.delta();
+        let location = self.clamp_to_outputs(current, to);
         self.pointer_motion(
             location,
+            to - location,
             event.delta(),
             event.delta_unaccel(),
             Event::time(&event),
@@ -581,11 +775,13 @@ impl Pila {
         ))
     }
 
-    /// Move the pointer to `location` (after relative motion of `delta`),
-    /// honoring the active pointer constraint. Shared by both input paths.
+    /// Move the pointer to `location` (after relative motion of `delta`,
+    /// `pushed` past it where the outputs end), honoring the active pointer
+    /// constraint. Shared by both input paths.
     fn pointer_motion(
         &mut self,
-        location: Point<f64, Logical>,
+        mut location: Point<f64, Logical>,
+        pushed: Point<f64, Logical>,
         delta: Point<f64, Logical>,
         delta_unaccel: Point<f64, Logical>,
         time: InputTime,
@@ -594,6 +790,23 @@ impl Pila {
             return;
         };
 
+        // Left outside the surface whose constraint holds it (its window
+        // shrank away): back inside it first.
+        let before = pointer.current_location();
+        if let Some(inside) = self.pull_into_constraint(before) {
+            let under = self.surface_under(inside);
+            pointer.motion(
+                self,
+                under.map(|(s, at)| (s.into(), at)),
+                &MotionEvent {
+                    location: inside,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            // The motion goes on from there.
+            location = inside + (location - before);
+        }
         // The constraint of the surface the pointer is on now (none during
         // pila's own move/resize grabs).
         let current = pointer.current_location();
@@ -620,21 +833,21 @@ impl Pila {
                 pointer.frame(self);
                 return;
             }
-            // Confined: drop motion that would leave the surface or region.
+            // Confined: motion that would leave the surface or region goes
+            // as far as its edge, and slides along it.
             // (A constraint comes from a surface, `constrained`.)
             Constraint::Confined(region) => {
                 let Some((surface, origin)) = constrained.as_ref() else {
                     pointer.frame(self);
                     return;
                 };
-                let stays = self
-                    .constraint_surface_under(location)
-                    .is_some_and(|(under, _)| under == *surface)
-                    && region.is_none_or(|r| r.contains((location - *origin).to_i32_round()));
-                if !stays {
+                let confined_to =
+                    self.confined_motion(surface, *origin, region.as_ref(), current, location);
+                if confined_to == current {
                     pointer.frame(self);
                     return;
                 }
+                location = confined_to;
             }
             Constraint::None => {}
         }
@@ -650,9 +863,12 @@ impl Pila {
             },
         );
         pointer.frame(self);
+        self.toplevel_drag_motion(location);
         self.shake_cursor_motion(location);
         self.overview_pointer_moved(location);
-        self.hot_corner(location, pointer.is_grabbed());
+        self.color_pick_moved();
+        self.share_picker_moved(location);
+        self.hot_corner(location, pushed, pointer.is_grabbed());
 
         if !pointer.is_grabbed() {
             // Over pila's own decorations no client sets the cursor, so pila does.
@@ -702,6 +918,7 @@ impl Pila {
             return;
         }
         let icon = match self.under(pos) {
+            _ if self.color_pick_open() || self.region_selecting() => CursorIcon::Crosshair,
             Some(Under::Window(_, Hit::Surface(..)) | Under::Layer(..) | Under::Lock(..)) => return,
             Some(Under::Window(_, Hit::Decoration(Decoration::Border(edges)))) => {
                 edges.cursor_icon()
@@ -714,14 +931,41 @@ impl Pila {
         }
     }
 
-    /// A left click on a title bar or resize border. The window has already
-    /// been focused and raised; the client gets no pointer events here.
+    /// Escape during a move or resize: its grab puts the window back where
+    /// and as it was, at the motion sent here, where the pointer is (a grab
+    /// only hears the pointer); the rest of the drag does nothing.
+    fn cancel_drag(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        self.input.cancel_drag = true;
+        let location = pointer.current_location();
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            },
+        );
+        pointer.frame(self);
+        // Not heard (the grab ended meanwhile): nothing to put back.
+        self.input.cancel_drag = false;
+    }
+
+    /// A press on a window's decoration: its title bar or resize border. The
+    /// window has already been focused and raised; the client gets no pointer
+    /// events here. `previous` is the press before it, if that was a left one
+    /// on a title bar's drag area.
     fn on_decoration_press(
         &mut self,
         window: Window,
         decoration: Decoration,
         start_data: PointerGrabStartData<Pila>,
         serial: Serial,
+        time: InputTime,
+        previous: Option<TitleBarPress>,
     ) {
         // A right click on a title bar opens the window menu where it is.
         if start_data.button == BTN_RIGHT && matches!(decoration, Decoration::TitleBar(_)) {
@@ -734,14 +978,74 @@ impl Pila {
             return;
         }
         match decoration {
-            Decoration::TitleBar(TitleBarPart::Drag) => self.begin_move(window, start_data, serial),
-            Decoration::TitleBar(TitleBarPart::Maximize) => {
-                let (maximized, fullscreen) = fill_state(&window);
-                self.set_fill_state(&window, !maximized, fullscreen);
+            Decoration::TitleBar(TitleBarPart::Drag) => {
+                let press = TitleBarPress {
+                    window: window.clone(),
+                    time,
+                    location: start_data.location,
+                };
+                // The second press of a double click maximizes or restores,
+                // and starts no drag.
+                if previous.is_some_and(|previous| press.doubles(&previous)) {
+                    self.title_button_clicked(&window, TitleBarPart::Maximize);
+                } else {
+                    self.input.title_bar_press = Some(press);
+                    self.begin_move(window, start_data, serial);
+                }
             }
-            Decoration::TitleBar(TitleBarPart::Close) => crate::state::close_window(&window),
-            Decoration::TitleBar(TitleBarPart::Minimize) => self.minimize_window(&window),
+            // A button acts on the release, if it's still on it.
+            Decoration::TitleBar(part) => self.hold_title_button(window, part, start_data, serial),
             Decoration::Border(edges) => self.begin_resize(window, edges, start_data, serial),
+        }
+    }
+
+    /// A title bar button pressed: held until the button that pressed it is
+    /// let go (`grabs::TitleButtonGrab`).
+    fn hold_title_button(
+        &mut self,
+        window: Window,
+        part: TitleBarPart,
+        start_data: PointerGrabStartData<Pila>,
+        serial: Serial,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        self.input.held_title_button = Some((window.clone(), part));
+        self.queue_redraw_window(&window);
+        let grab = crate::grabs::TitleButtonGrab {
+            start_data,
+            window,
+            part,
+            pressed: false,
+        };
+        pointer.set_grab(self, grab, serial, smithay::input::pointer::Focus::Clear);
+        // After set_grab: clearing the focus resets the cursor.
+        self.set_cursor(CursorImageStatus::default_named());
+    }
+
+    /// The title bar button of a window at `pos`, if one is there.
+    pub(crate) fn title_button_at(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(Window, TitleBarPart)> {
+        self.title_bar_part_at(pos)
+            .filter(|(_, part)| *part != TitleBarPart::Drag)
+    }
+
+    /// A title bar button clicked: let go over it.
+    pub(crate) fn title_button_clicked(&mut self, window: &Window, part: TitleBarPart) {
+        if self.is_locked() {
+            return;
+        }
+        match part {
+            TitleBarPart::Maximize => {
+                let (maximized, fullscreen) = fill_state(window);
+                self.set_fill_state(window, !maximized, fullscreen);
+            }
+            TitleBarPart::Close => self.request_close(window),
+            TitleBarPart::Minimize => self.minimize_window(window),
+            TitleBarPart::Drag => {}
         }
     }
 
@@ -764,12 +1068,29 @@ impl Pila {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // The release of the press that closed the window menu, before that
+        // press is replayed: it follows it.
+        if button_state == ButtonState::Released && button == BTN_RIGHT {
+            if let Some(released) = &mut self.input.menu_press_replay {
+                *released = true;
+                return;
+            }
+        }
         // The release of a press the overview took on a window picks or
         // drops it, and goes nowhere else.
         if button_state == ButtonState::Released
             && self.overview_release(pointer.current_location(), button)
         {
             self.input.suppressed_buttons.remove(&button);
+            return;
+        }
+        // The release of a press the share picker took: a region dragged
+        // is let go.
+        if button_state == ButtonState::Released
+            && self.share_picker_open()
+            && self.input.suppressed_buttons.remove(&button)
+        {
+            self.share_picker_release();
             return;
         }
         // A click that wakes the monitors does only that, release included.
@@ -797,6 +1118,20 @@ impl Pila {
                 client,
                 at: std::time::Instant::now(),
             });
+        }
+        // Any press but the next one on a title bar breaks a double click.
+        let previous_title_bar_press = match button_state {
+            ButtonState::Pressed => self.input.title_bar_press.take(),
+            ButtonState::Released => None,
+        };
+        // Locking closes Pila's panels; were one left open, clicks on the
+        // lock screen still wouldn't reach it.
+        // A modal panel takes every press, and its release (the color
+        // picker's first picks the color under the pointer).
+        if button_state == ButtonState::Pressed && !self.is_locked() && self.modal_panel_open() {
+            self.input.suppressed_buttons.insert(button);
+            self.modal_panel_press(pointer.current_location());
+            return;
         }
         // A click hides the shortcuts cheatsheet: on it, it does nothing else
         // (its release neither).
@@ -849,24 +1184,41 @@ impl Pila {
                         self.focus_window(None, serial);
                     }
                 }
+                // A middle click on a title bar lowers the window, without
+                // focusing it first.
+                Some(Under::Window(window, Hit::Decoration(Decoration::TitleBar(_))))
+                    if button == BTN_MIDDLE
+                        && !self.config.mod_key.is_pressed(&keyboard.modifier_state()) =>
+                {
+                    self.lower_family(&window);
+                }
                 Some(Under::Window(window, hit)) => {
                     // Click to focus and raise.
                     self.focus_window(Some(window.clone()), serial);
 
                     // Mod+Left drag moves, Mod+Right drag resizes. The grab is
                     // installed before the press is delivered, so the client
-                    // never sees this click.
+                    // never sees this click. Not while the window inhibits
+                    // shortcuts: Mod+click is the client's then (a virtual
+                    // machine's Alt+click).
                     let mods = keyboard.modifier_state();
+                    let mod_drag =
+                        self.config.mod_key.is_pressed(&mods) && !self.shortcuts_inhibited();
                     let start_data = PointerGrabStartData {
                         focus: None,
                         button,
                         location,
                     };
-                    if let (false, Hit::Decoration(decoration)) =
-                        (self.config.mod_key.is_pressed(&mods), &hit)
-                    {
-                        self.on_decoration_press(window, *decoration, start_data, serial);
-                    } else if self.config.mod_key.is_pressed(&mods) {
+                    if let (false, Hit::Decoration(decoration)) = (mod_drag, &hit) {
+                        self.on_decoration_press(
+                            window,
+                            *decoration,
+                            start_data,
+                            serial,
+                            time,
+                            previous_title_bar_press,
+                        );
+                    } else if mod_drag {
                         match button {
                             BTN_LEFT => self.begin_move(window, start_data, serial),
                             BTN_RIGHT => {
@@ -921,11 +1273,30 @@ impl Pila {
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
+        // A modal panel takes the wheel, as it takes clicks: in notches (a
+        // wheel's, or 15 px of a touchpad's scroll each).
+        if !self.is_locked() && self.modal_panel_open() {
+            let notches = event
+                .amount_v120(Axis::Vertical)
+                .map(|v| v / 120.0)
+                .or_else(|| event.amount(Axis::Vertical).map(|v| v / 15.0))
+                .unwrap_or(0.0);
+            self.modal_panel_scroll(notches);
+            return;
+        }
 
+        // `scroll-factor`, on what apps get: not on a wheel binding's notches.
+        let factor = self.config.input.scroll_factor(source);
         let amount = |axis| {
+            factor
+                * event
+                    .amount(axis)
+                    .unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0)
+        };
+        let v120 = |axis| {
             event
-                .amount(axis)
-                .unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0)
+                .amount_v120(axis)
+                .map(|discrete| (discrete * factor).round() as i32)
         };
         let [bound_horizontal, bound_vertical] = self.wheel_bindings::<I>(&event);
         let horizontal = if bound_horizontal {
@@ -945,14 +1316,14 @@ impl Pila {
         let mut frame = AxisFrame::new(event.time()).source(source);
         if horizontal != 0.0 {
             frame = frame.value(Axis::Horizontal, horizontal);
-            if let Some(discrete) = event.amount_v120(Axis::Horizontal) {
-                frame = frame.v120(Axis::Horizontal, discrete as i32);
+            if let Some(discrete) = v120(Axis::Horizontal) {
+                frame = frame.v120(Axis::Horizontal, discrete);
             }
         }
         if vertical != 0.0 {
             frame = frame.value(Axis::Vertical, vertical);
-            if let Some(discrete) = event.amount_v120(Axis::Vertical) {
-                frame = frame.v120(Axis::Vertical, discrete as i32);
+            if let Some(discrete) = v120(Axis::Vertical) {
+                frame = frame.v120(Axis::Vertical, discrete);
             }
         }
         if source == AxisSource::Finger {

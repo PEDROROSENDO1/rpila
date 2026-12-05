@@ -145,6 +145,14 @@ impl Pila {
         self.request_redraw_as(output, Content::Sure);
     }
 
+    /// `queue_redraw_output` for the output named `name`, if it's there.
+    pub(crate) fn queue_redraw_named_output(&mut self, name: &str) {
+        let output = self.space.outputs().find(|o| o.name() == name).cloned();
+        if let Some(output) = output {
+            self.queue_redraw_output(&output);
+        }
+    }
+
     /// Ask for a redraw of `output`, bringing `content`.
     pub fn request_redraw_as(&mut self, output: &Output, content: Content) {
         if let Some(deferred) = &mut self.deferred_redraws {
@@ -175,9 +183,14 @@ impl Pila {
     /// Map `window` at `loc` (or move it there, or raise it with
     /// `activate`), redrawing where it was and where it is: every change to
     /// the `Space`'s windows goes through these, so none forgets its redraw.
+    /// It ends on top (Smithay's `map_element` raises it), in X's stacking
+    /// order too.
     pub fn map_window(&mut self, window: Window, loc: Point<i32, Logical>, activate: bool) {
         self.queue_redraw_window(&window);
         self.space.map_element(window.clone(), loc, activate);
+        self.x11_window_raised(&window);
+        self.hidden_frames_dirty = true;
+        self.pointer_focus_stale |= !crate::pointer_focus::resizing(&window);
         self.queue_redraw_window(&window);
     }
 
@@ -186,6 +199,7 @@ impl Pila {
     pub fn move_window(&mut self, window: &Window, loc: Point<i32, Logical>) {
         self.queue_redraw_window(window);
         self.space.relocate_element(window, loc);
+        self.pointer_focus_stale |= !crate::pointer_focus::resizing(window);
         self.queue_redraw_window(window);
     }
 
@@ -193,11 +207,15 @@ impl Pila {
     pub fn unmap_window(&mut self, window: &Window) {
         self.queue_redraw_window(window);
         self.space.unmap_elem(window);
+        self.pointer_focus_stale = true;
     }
 
-    /// Raise `window` in the `Space`, redrawing where it is.
+    /// Raise `window` in the `Space`, and in X's stacking order (an X11
+    /// window), redrawing where it is.
     pub fn raise_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
+        self.x11_window_raised(window);
+        self.pointer_focus_stale = true;
         self.queue_redraw_window(window);
     }
 
@@ -265,19 +283,23 @@ impl Pila {
 
     /// Everything Pila may draw of a mapped `window`, global: its surfaces
     /// and popups, title bar and shadow (whether it has one or not: a little
-    /// more is redrawn than needed, never less). A maximized or fullscreen
-    /// window never has a shadow (`scene_window`), and reaches its output's
+    /// more is redrawn than needed, never less). A window that fills its
+    /// output (`Pila::fills_output`) has no shadow and reaches the output's
     /// edges: with room for one, each of its frames would redraw the outputs
     /// next to it (a change of that state redraws them all,
-    /// `set_fill_state_on`). `None` off the `Space`.
+    /// `set_fill_state_on`). Maximized inside `gaps` it has its shadow, which
+    /// may reach the next output. `None` off the `Space`.
     pub fn window_visual_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let mut rect = self.space.element_bbox(window)?;
         let loc = self.space.element_location(window)?;
         if let Some(bar) = crate::decoration::title_bar_rect(window, loc) {
             rect = rect.merge(bar);
         }
-        let (maximized, fullscreen) = crate::state::fill_state(window);
-        if maximized || fullscreen {
+        if self.fills_output(window) {
+            // With the black around a fullscreen one smaller than its output.
+            if let Some(black) = self.fullscreen_backdrop(window) {
+                rect = rect.merge(black);
+            }
             return Some(rect);
         }
         Some(grown(rect, self.shadow_margin()))
@@ -320,12 +342,8 @@ impl Pila {
         if let Some((output, _)) = self.layer_for_surface(&root) {
             return Some(vec![output]);
         }
-        let lock_output = self.space.outputs().find(|output| {
-            self.lock_surface(output)
-                .is_some_and(|lock| *lock.wl_surface() == root)
-        });
-        if let Some(output) = lock_output {
-            return Some(vec![output.clone()]);
+        if let Some(output) = self.lock_surface_output(&root) {
+            return Some(vec![output]);
         }
         // An input method's candidate window with no text field to show at
         // (`input_method.rs`): nowhere, whatever it draws meanwhile.
@@ -338,20 +356,27 @@ impl Pila {
     }
 
     /// Whether a commit of `surface` (or of its subsurfaces, applied with it)
-    /// brought a buffer since the last time this was asked; forgets it.
-    pub fn commit_brings_content(&self, surface: &WlSurface) -> bool {
+    /// brought a buffer since the last time this was asked; forgets it. Also
+    /// notes when any surface in the tree is hidden with frame callbacks
+    /// waiting (`schedule_hidden_frames`).
+    pub fn commit_brings_content(&mut self, surface: &WlSurface) -> bool {
         let mut content = false;
+        let mut hidden_waiting = self.hidden_frames_dirty;
         with_surface_tree_downward(
             surface,
             (),
             |_, _, _| TraversalAction::DoChildren(()),
-            |_, states, _| {
+            |s, states, _| {
                 if let Some(mark) = states.data_map.get::<BringsContent>() {
                     content |= mark.0.replace(false);
+                }
+                if !hidden_waiting && crate::frame::hidden_and_waiting(s, states) {
+                    hidden_waiting = true;
                 }
             },
             |_, _, _| true,
         );
+        self.hidden_frames_dirty = hidden_waiting;
         content
     }
 
@@ -364,22 +389,29 @@ impl Pila {
         } else {
             Content::Maybe
         };
-        let (Some(mut outputs), Some(after)) = (before, self.surface_outputs(surface)) else {
-            tracing::trace!(target: "pila::frames", "commit of an unknown surface: every output");
-            let outputs: Vec<Output> = self.space.outputs().cloned().collect();
-            for output in outputs {
-                self.request_redraw_as(&output, content);
+        let mut outputs = match (before, self.surface_outputs(surface)) {
+            (Some(mut before), Some(after)) => {
+                for output in after {
+                    if !before.contains(&output) {
+                        before.push(output);
+                    }
+                }
+                before
             }
-            return;
+            // Unknown before (no role yet, so drawn nowhere), now placed: only
+            // where it shows now.
+            (None, Some(after)) => after,
+            // Unknown before and after (no role yet): drawn nowhere.
+            (None, None) => return,
+            // Known before, unknown now: fall back to every output.
+            (Some(_), None) => {
+                tracing::trace!(target: "pila::frames", "commit of an unknown surface: every output");
+                self.space.outputs().cloned().collect()
+            }
         };
-        for output in after {
-            if !outputs.contains(&output) {
-                outputs.push(output);
-            }
-        }
         // Shown nowhere, it may still be captured (`after_frames`).
         self.capture_due |= outputs.is_empty();
-        for output in outputs {
+        for output in outputs.drain(..) {
             self.request_redraw_as(&output, content);
         }
     }

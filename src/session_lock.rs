@@ -5,7 +5,8 @@
 //! pointer, keyboard focus stays on a lock surface, popup and move/resize
 //! grabs are refused, and keybindings don't run (except Quit in debug builds,
 //! so a nested session can always be escaped). If the locker dies, the session
-//! stays locked; another locker may then take over the lock.
+//! stays locked; another locker may then take over the lock, and a spawn
+//! binding of the program that held it may start one (`restarts_dead_locker`).
 //!
 //! Locking is confirmed to the client (`SessionLocker::lock`) only after a
 //! locked frame has been rendered (`Pila::confirm_lock`, from the backend).
@@ -23,7 +24,7 @@ use smithay::{
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
         wayland_server::{
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
-            Resource,
+            Client, Resource,
         },
     },
     utils::{Logical, Point, Serial, SERIAL_COUNTER},
@@ -44,6 +45,7 @@ pub enum LockState {
     Locked,
 }
 
+/// Its default (no lock, no surfaces) while unlocked: `unlock` resets it.
 #[derive(Default)]
 pub struct SessionLock {
     pub state: LockState,
@@ -53,11 +55,48 @@ pub struct SessionLock {
     surfaces: Vec<(Output, LockSurface)>,
     /// A refusal was logged during this lock (`refused_while_locked`).
     refusal_logged: bool,
+    /// The client holding the lock, whose program (`ClientState::executable`,
+    /// read when it locked) a binding may start again once it's dead.
+    holder: Option<Client>,
 }
 
 impl Pila {
     pub fn is_locked(&self) -> bool {
         !matches!(self.session_lock.state, LockState::Unlocked)
+    }
+
+    /// Whether `action` starts again the program whose lock is left with no
+    /// client (a locker that crashed): a spawn binding whose command runs that
+    /// program, by its executable's name (`swaylock -f` for swaylock). Only
+    /// this one runs then, besides `allow-when-locked`; with the locker
+    /// alive, it's refused as any other (a second lock would be anyway).
+    pub fn restarts_dead_locker(&self, action: &crate::config::Action) -> bool {
+        let crate::config::Action::Spawn(command) = action else {
+            return false;
+        };
+        let alive = self
+            .session_lock
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.is_alive());
+        if !matches!(self.session_lock.state, LockState::Locked) || alive {
+            return false;
+        }
+        let Some(executable) = self
+            .session_lock
+            .holder
+            .as_ref()
+            .and_then(|c| c.get_data::<crate::clients::ClientState>())
+            .and_then(|s| s.executable.get().cloned().flatten())
+        else {
+            return false;
+        };
+        let program = crate::permissions::program_name(&executable);
+        command
+            .split_whitespace()
+            .next()
+            .and_then(|first| std::path::Path::new(first).file_name())
+            .is_some_and(|name| name == program)
     }
 
     /// Locking, but not confirmed yet: the next frame must be drawn in full.
@@ -85,19 +124,26 @@ impl Pila {
         if !self.is_locked() || surface.is_some_and(|s| self.is_lock_surface(s)) {
             return false;
         }
-        if !std::mem::replace(&mut self.session_lock.refusal_logged, true) {
-            warn!(
-                what,
-                backtrace = %std::backtrace::Backtrace::force_capture(),
-                "{what} refused while locked"
-            );
-        }
+        self.log_refusal(what);
         debug_assert!(
             false,
             "{what} refused while locked: something tried to give it to a client \
              other than the locker's (see the backtrace)"
         );
         true
+    }
+
+    /// Log a refusal (`refused_while_locked`) with its backtrace, the first
+    /// of the lock only: a path that tries on every event would fill the log.
+    fn log_refusal(&mut self, what: &str) {
+        if std::mem::replace(&mut self.session_lock.refusal_logged, true) {
+            return;
+        }
+        warn!(
+            what,
+            backtrace = %std::backtrace::Backtrace::force_capture(),
+            "{what} refused while locked"
+        );
     }
 
     /// The lock surface for `output`, if the locker made one.
@@ -107,6 +153,16 @@ impl Pila {
             .iter()
             .find(|(o, s)| o == output && s.alive())
             .map(|(_, s)| s)
+    }
+
+    /// The output `surface` is a lock surface for, even while it's being
+    /// destroyed (`Pila::surface_outputs`).
+    pub fn lock_surface_output(&self, surface: &WlSurface) -> Option<Output> {
+        self.session_lock
+            .surfaces
+            .iter()
+            .find(|(_, lock)| *lock.wl_surface() == *surface)
+            .map(|(output, _)| output.clone())
     }
 
     /// While locked: the (sub)surface of the lock surface under `pos`, with
@@ -162,9 +218,28 @@ impl Pila {
     /// Forget the lock surface of an output that went away. The session stays
     /// locked; the remaining outputs keep theirs.
     pub fn drop_lock_surface(&mut self, output: &Output) {
-        self.session_lock
+        // A button held on it: the click's grab would keep sending the
+        // pointer there, no longer one of the lock's. Ended while it still
+        // is (ending it sends one last motion where it was).
+        let dropped: Vec<WlSurface> = self
+            .session_lock
             .surfaces
-            .retain(|(o, surface)| o != output && surface.alive());
+            .iter()
+            .filter(|(o, _)| o == output)
+            .map(|(_, lock)| lock.wl_surface().clone())
+            .collect();
+        if let Some(pointer) = self.seat.get_pointer().filter(|p| p.is_grabbed()) {
+            let on_it = pointer.current_focus().is_some_and(|focus| {
+                focus
+                    .surface()
+                    .is_some_and(|s| dropped.contains(&crate::redraw::root_surface(s)))
+            });
+            if on_it {
+                let time = smithay::backend::input::InputTime::now();
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            }
+        }
+        self.session_lock.surfaces.retain(|(o, _)| o != output);
         if self.is_locked() {
             self.focus_lock_surface(SERIAL_COUNTER.next_serial());
         }
@@ -191,7 +266,8 @@ impl Pila {
             .surfaces
             .iter()
             .any(|(_, s)| s.wl_surface() == surface);
-        if !self.is_locked() || !is_lock_surface {
+        // There are lock surfaces only while locked (`SessionLock`).
+        if !is_lock_surface {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
@@ -211,7 +287,11 @@ impl Pila {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let location = pointer.current_location();
+        // A confined pointer whose surface shrank away from it (a game left
+        // fullscreen) goes back into it rather than leaving it, which would
+        // let the constraint go (`pull_into_constraint`).
+        let current = pointer.current_location();
+        let location = self.pull_into_constraint(current).unwrap_or(current);
         let under = self.surface_under(location);
         pointer.motion(
             self,
@@ -232,9 +312,24 @@ impl SessionLockHandler for Pila {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // Nothing is shared without the user's say, and nothing is asked
+        // while locked: the requests waiting go first, or cancelling the
+        // picker shown would show the next one (the session isn't locked
+        // yet), unseen but taking the keys typed on the lock screen.
+        for ask in self.screencast.waiting.drain(..) {
+            ask.cancel();
+        }
+        self.cancel_share_picker();
+        self.cancel_color_pick();
+        self.cancel_app_shortcuts();
+        self.cancel_capture_permissions();
+        self.cancel_quit_dialog();
         self.close_window_menu();
         self.hide_shortcuts();
         self.close_overview();
+        // A Mod+Tab in progress ends as if Mod were let go, its switcher
+        // with it.
+        self.end_switch();
         let held = self
             .session_lock
             .lock
@@ -257,6 +352,11 @@ impl SessionLockHandler for Pila {
 
         let already_locked = matches!(self.session_lock.state, LockState::Locked);
         self.session_lock.lock = Some(confirmation.ext_session_lock().clone());
+        self.session_lock.holder = confirmation.ext_session_lock().client();
+        if let Some(holder) = self.session_lock.holder.clone() {
+            // Its program, for `restarts_dead_locker`.
+            self.read_client_executable(&holder);
+        }
         self.session_lock.surfaces.clear();
         self.session_lock.state = if already_locked {
             // A new locker taking over from one that died: nothing but black
@@ -287,9 +387,10 @@ impl SessionLockHandler for Pila {
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         // Only the lock in force may cover the screen (Smithay already skips
-        // locks that were refused; several may be in flight).
+        // locks that were refused; several may be in flight). There is one
+        // only while locked (`SessionLock`).
         let ours = self.session_lock.lock.as_ref() == Some(surface.ext_session_lock());
-        if !self.is_locked() || !ours {
+        if !ours {
             warn!("ignoring a lock surface of a lock that isn't in force");
             return;
         }
@@ -303,9 +404,7 @@ impl SessionLockHandler for Pila {
                 state.size = Some((geo.size.w as u32, geo.size.h as u32).into());
             });
         }
-        self.session_lock
-            .surfaces
-            .retain(|(o, s)| o != &output && s.alive());
+        self.session_lock.surfaces.retain(|(o, _)| o != &output);
         self.session_lock.surfaces.push((output, surface));
         self.focus_lock_surface(SERIAL_COUNTER.next_serial());
         self.refresh_pointer_focus();

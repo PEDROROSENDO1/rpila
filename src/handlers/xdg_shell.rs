@@ -29,12 +29,13 @@ use tracing::{debug, warn};
 
 use smithay::output::Output;
 
-use crate::{
-    state::{fill_state, has_buffer},
-    Pila,
-};
+use crate::{fill::fill_state, state::has_buffer, Pila};
 
 impl XdgShellHandler for Pila {
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.shell_client_answered(&client);
+    }
+
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.protocols.xdg_shell
     }
@@ -49,6 +50,11 @@ impl XdgShellHandler for Pila {
         // Tell the client how much room it has before it picks a size.
         let pointer_location = self.pointer_location();
         if let Some(output_geo) = self.usable_geometry_at(pointer_location) {
+            smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
+                states
+                    .data_map
+                    .insert_if_missing_threadsafe(|| UsableBounds(output_geo.size));
+            });
             surface.with_pending_state(|state| {
                 state.bounds = Some(output_geo.size);
             });
@@ -69,29 +75,40 @@ impl XdgShellHandler for Pila {
 
         let was_focused = self.keyboard_focus().as_ref() == Some(wl_surface);
 
+        let mut parent = None;
         if let Some(window) = self.window_for_surface(wl_surface) {
+            parent = self.closing_parent(&window);
             self.forget_window(&window);
             self.animate_close(&window);
             self.unmap_window(&window);
         }
         if was_focused {
-            self.focus_recent_window();
+            self.focus_after_closing(parent);
         }
+        // Its menu's grab ends with it, though the app may keep the menu's
+        // objects (it destroys its surface after this request): seen to
+        // after them, as when a menu goes.
+        self.loop_handle
+            .insert_idle(|state| state.end_finished_popup_grab());
     }
 
     // A rule may match the new title or app id (`rules.rs`); the title bar
     // shows the title.
+    // A title or app id applies as it's set, not at a commit: a window off
+    // the screen may not commit for a while.
     fn title_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.queue_redraw_window(&window);
             self.rules_maybe_changed(&window);
         }
+        self.update_foreign_toplevel(surface.wl_surface());
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.rules_maybe_changed(&window);
         }
+        self.update_foreign_toplevel(surface.wl_surface());
     }
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
@@ -152,7 +169,8 @@ impl XdgShellHandler for Pila {
             return;
         };
         // While the press holds, or just after its release (`recent_press`).
-        let Some(start_data) = check_grab(&seat, surface.wl_surface(), serial)
+        let Some(start_data) = self
+            .check_grab(&seat, surface.wl_surface(), serial)
             .or_else(|| self.recent_press(surface.wl_surface(), serial))
         else {
             return;
@@ -170,16 +188,9 @@ impl XdgShellHandler for Pila {
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        let Some(seat) = Seat::from_resource(&seat) else {
-            return;
-        };
-        let Some(start_data) = check_grab(&seat, surface.wl_surface(), serial) else {
-            return;
-        };
-        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
-            return;
-        };
-        self.begin_move(window, start_data, serial);
+        if let Some((window, start_data)) = self.grab_request(&surface, &seat, serial) {
+            self.begin_client_move(window, start_data, serial);
+        }
     }
 
     fn resize_request(
@@ -189,16 +200,9 @@ impl XdgShellHandler for Pila {
         serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        let Some(seat) = Seat::from_resource(&seat) else {
-            return;
-        };
-        let Some(start_data) = check_grab(&seat, surface.wl_surface(), serial) else {
-            return;
-        };
-        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
-            return;
-        };
-        self.begin_resize(window, edges.into(), start_data, serial);
+        if let Some((window, start_data)) = self.grab_request(&surface, &seat, serial) {
+            self.begin_resize(window, edges.into(), start_data, serial);
+        }
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
@@ -247,12 +251,41 @@ impl XdgShellHandler for Pila {
         if self.is_locked() {
             return;
         }
-        let kind = PopupKind::Xdg(surface);
+        let kind = PopupKind::Xdg(surface.clone());
         let Some(root) = find_popup_root_surface(&kind).ok().filter(|root| {
             self.window_for_surface(root).is_some() || self.layer_for_surface(root).is_some()
         }) else {
             return;
         };
+        // A window that shows nowhere (minimized, on another workspace)
+        // takes no input: its menu is dismissed, not given a grab nobody
+        // could end by clicking outside it.
+        if self
+            .window_for_surface(&root)
+            .is_some_and(|window| self.space.element_location(&window).is_none())
+        {
+            debug!("popup grab of a window not shown: dismissed");
+            surface.send_popup_done();
+            return;
+        }
+        // Another app's menu holds the input: this app has had none since,
+        // so its grab answers no fresh press. Its menu is dismissed (the
+        // topmost-popup rule, a protocol error, is about an app's own menus).
+        let other_app_menu = self
+            .input
+            .menu_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())
+            .and_then(|grab| grab.current_grab())
+            .and_then(|focus| {
+                smithay::wayland::seat::WaylandFocus::wl_surface(&focus).and_then(|s| s.client())
+            })
+            .is_some_and(|client| surface.wl_surface().client().as_ref() != Some(&client));
+        if other_app_menu {
+            debug!("popup grab while another app's menu has one: dismissed");
+            surface.send_popup_done();
+            return;
+        }
         let mut grab = match self.popups.grab_popup(root.into(), kind, &seat, serial) {
             Ok(grab) => grab,
             Err(err) => {
@@ -297,14 +330,17 @@ impl XdgShellHandler for Pila {
             let grab = crate::grabs::MenuPointerGrab::new(PopupPointerGrab::new(&grab));
             pointer.set_grab(self, grab, serial, Focus::Keep);
         }
+        self.input.menu_grab = Some(grab);
     }
 }
 
 // zxdg_decoration_manager_v1
 //
 // pila draws title bars (see `decoration.rs`), so it prefers server-side
-// decorations but honors a client that asks to draw its own. Clients that
-// never bind xdg-decoration (e.g. GTK) always draw their own.
+// decorations but honors a client that asks to draw its own, unless a rule
+// puts pila's title bar on it (`title-bar = true`). Clients that never bind
+// xdg-decoration (e.g. GTK) draw their own, and get pila's above it only by
+// that rule.
 
 impl XdgDecorationHandler for Pila {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
@@ -313,10 +349,20 @@ impl XdgDecorationHandler for Pila {
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_requested_mode(&toplevel, Some(mode));
+        let forced = self
+            .window_for_surface(toplevel.wl_surface())
+            .is_some_and(|window| crate::decoration::bar_forced(&window));
+        let mode = if forced {
+            DecorationMode::ServerSide
+        } else {
+            mode
+        };
         set_decoration_mode(&toplevel, mode);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        set_requested_mode(&toplevel, None);
         set_decoration_mode(&toplevel, DecorationMode::ServerSide);
     }
 
@@ -339,8 +385,19 @@ impl XdgDecorationHandler for Pila {
 struct ChosenDecoration(std::sync::Mutex<Option<DecorationMode>>);
 
 fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
+    // With Pila's title bar, the room under it.
+    let usable = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states.data_map.get::<UsableBounds>().map(|b| b.0)
+    });
+    let bar = match mode {
+        DecorationMode::ServerSide => crate::decoration::TITLE_BAR_HEIGHT,
+        _ => 0,
+    };
     toplevel.with_pending_state(|state| {
         state.decoration_mode = Some(mode);
+        if let Some(usable) = usable {
+            state.bounds = Some((usable.w, (usable.h - bar).max(1)).into());
+        }
     });
     smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
         *states
@@ -352,6 +409,56 @@ fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
     // The protocol requires a configure in response, even if the mode is unchanged.
     if toplevel.is_initial_configure_sent() {
         toplevel.send_configure();
+    }
+}
+
+/// The usable area a toplevel was told it has when it was created (its
+/// configure's bounds), less Pila's title bar once it draws one
+/// (`set_decoration_mode`).
+struct UsableBounds(smithay::utils::Size<i32, smithay::utils::Logical>);
+
+/// The mode a client last asked for (`request_mode`; None once it unsets it),
+/// to go back to when a rule that overrode it (`title-bar = true`) goes.
+struct RequestedDecoration(std::sync::Mutex<Option<DecorationMode>>);
+
+fn set_requested_mode(toplevel: &ToplevelSurface, mode: Option<DecorationMode>) {
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        *states
+            .data_map
+            .get_or_insert_threadsafe(|| RequestedDecoration(std::sync::Mutex::new(None)))
+            .0
+            .locked() = mode;
+    });
+}
+
+impl Pila {
+    /// Tell a window that binds xdg-decoration the mode its rules want: a
+    /// rule's title bar (`title-bar = true`) is server-side whatever it asked
+    /// for; without one, what it asked for (server-side if nothing). Before
+    /// its initial configure (`apply_initial_rules`: a request comes before
+    /// its rules are known) and when its rules change.
+    pub(crate) fn apply_title_bar_rule(&mut self, window: &Window) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        // None: no decoration object, the rule acts on pila's side alone.
+        let Some(current) = toplevel.with_pending_state(|state| state.decoration_mode) else {
+            return;
+        };
+        let wanted = if crate::decoration::bar_forced(window) {
+            DecorationMode::ServerSide
+        } else {
+            smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<RequestedDecoration>()
+                    .and_then(|requested| *requested.0.locked())
+            })
+            .unwrap_or(DecorationMode::ServerSide)
+        };
+        if current != wanted {
+            set_decoration_mode(toplevel, wanted);
+        }
     }
 }
 
@@ -373,21 +480,41 @@ fn restore_decoration_mode(toplevel: &ToplevelSurface) {
 
 /// Only start a client-requested move/resize if the client really holds a
 /// pointer button press on that surface.
-fn check_grab(
-    seat: &Seat<Pila>,
-    surface: &WlSurface,
-    serial: Serial,
-) -> Option<PointerGrabStartData<Pila>> {
-    let pointer = seat.get_pointer()?;
-    if !pointer.has_grab(serial) {
-        return None;
+impl Pila {
+    /// The window of a move or resize `surface` asks for, and the press it
+    /// starts from, if `serial` is that of a press `seat` holds now.
+    fn grab_request(
+        &self,
+        surface: &ToplevelSurface,
+        seat: &wl_seat::WlSeat,
+        serial: Serial,
+    ) -> Option<(Window, PointerGrabStartData<Pila>)> {
+        let seat = Seat::from_resource(seat)?;
+        let start_data = self.check_grab(&seat, surface.wl_surface(), serial)?;
+        let window = self.window_for_surface(surface.wl_surface())?;
+        Some((window, start_data))
     }
-    let start_data = pointer.grab_start_data()?;
-    let (focus, _) = start_data.focus.as_ref()?;
-    if !focus.surface()?.id().same_client_as(&surface.id()) {
-        return None;
+
+    /// The press `seat` holds now with `serial` on `surface`'s client. Not a
+    /// drag's: its press is the drag's, which GTK still asks to move with
+    /// (GTK issue 7113).
+    fn check_grab(
+        &self,
+        seat: &Seat<Pila>,
+        surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<PointerGrabStartData<Pila>> {
+        let pointer = seat.get_pointer()?;
+        if !pointer.has_grab(serial) || self.dnd_serial == Some(serial) {
+            return None;
+        }
+        let start_data = pointer.grab_start_data()?;
+        let (focus, _) = start_data.focus.as_ref()?;
+        if !focus.surface()?.id().same_client_as(&surface.id()) {
+            return None;
+        }
+        Some(start_data)
     }
-    Some(start_data)
 }
 
 impl Pila {
@@ -474,16 +601,16 @@ impl Pila {
         let app_id = crate::foreign_toplevel::app_id(&window);
         debug!(app_id, "window unmapped by its client");
         let was_focused = self.focused_window().as_ref() == Some(&window);
+        let parent = self.closing_parent(&window);
         self.forget_window(&window);
         self.unmap_window(&window);
         self.windows
             .unmapped
             .push(Window::new_wayland_window(toplevel));
         if was_focused {
-            self.focus_recent_window();
+            self.focus_after_closing(parent);
         }
         self.refresh_pointer_focus();
-        self.queue_redraw();
         true
     }
 
@@ -511,8 +638,10 @@ impl Pila {
         }
     }
 
-    /// Keep a popup inside its parent's output. The parent is a window or a
-    /// layer surface.
+    /// Keep a popup inside the output it opens on: for a window's, the one
+    /// its anchor point is on (a window may be across two), else the one
+    /// the window is mostly on, clear of panels' exclusive zones unless the
+    /// window is fullscreen; for a layer surface's, all of the layer's.
     pub fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
@@ -522,7 +651,24 @@ impl Pila {
             let Some(window_geo) = self.space.element_geometry(&window) else {
                 return;
             };
-            let Some(output_geo) = self.output_geometry_at(window_geo.loc.to_f64()) else {
+            let anchor = window_geo.loc
+                + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()))
+                + popup.with_pending_state(|state| state.positioner.get_anchor_point());
+            // Clear of panels' exclusive zones (a bottom bar on the Top layer
+            // covers windows), but for a fullscreen window, which covers them.
+            let usable = !fill_state(&window).1;
+            let on_anchor = self
+                .space
+                .outputs()
+                .find(|output| {
+                    self.space
+                        .output_geometry(output)
+                        .is_some_and(|geo| geo.contains(anchor))
+                })
+                .and_then(|output| self.output_area(output, usable));
+            let Some(output_geo) =
+                on_anchor.or_else(|| self.output_geometry_for_window(&window, usable))
+            else {
                 return;
             };
             (window_geo.loc, output_geo)

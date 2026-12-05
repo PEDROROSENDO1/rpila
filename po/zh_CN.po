@@ -1,0 +1,403 @@
+# Simplified Chinese translation of Pila's own text.
+# Machine-made first, reviewed in context by ffs-akl (discussion #19).
+# Merge a new template in with: msgmerge -U po/zh_CN.po po/pila.pot
+msgid ""
+msgstr ""
+"Project-Id-Version: pila\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: src/shortcuts_view.rs
+msgid "A few keys to get going"
+msgstr "几个按键，帮你上手"
+
+#: src/shortcuts_view.rs
+msgid "All the shortcuts"
+msgstr "全部快捷键"
+
+#: src/permissions.rs
+msgid "Allow"
+msgstr "允许"
+
+#: src/permissions.rs
+msgid "Allow an unknown program to capture your screen?"
+msgstr "允许未知程序捕获你的屏幕？"
+
+#: src/permissions.rs
+msgid "Allow {program} to capture your screen?"
+msgstr "允许 {program} 捕获你的屏幕？"
+
+#: src/permissions.rs
+msgid "Allowed until you log out. To always allow it, add a [[permission]] rule."
+msgstr "在你注销前一直允许。若要始终允许，请添加一条 [[permission]] 规则。"
+
+#: src/window_menu.rs
+msgid "Always on top"
+msgstr "始终置顶"
+
+#: src/share_picker.rs
+msgid "An app asks for a screenshot"
+msgstr "有应用请求截图"
+
+#: src/app_shortcuts.rs
+msgid "An app asks for shortcuts"
+msgstr "有应用请求快捷键"
+
+#: src/share_picker.rs
+msgid "An app asks to share a screen"
+msgstr "有应用请求共享屏幕"
+
+#: src/share_picker.rs
+msgid "An app asks to share a screen or a window"
+msgstr "有应用请求共享屏幕或窗口"
+
+#: src/share_picker.rs
+msgid "An app asks to share a window"
+msgstr "有应用请求共享窗口"
+
+#: src/app_shortcuts.rs src/quit_dialog.rs src/share_picker.rs
+msgid "Cancel"
+msgstr "取消"
+
+#: src/tray.rs
+msgid "Capturing the screen"
+msgstr "正在捕获屏幕"
+
+#: src/color_pick.rs
+msgid "Click to pick a color"
+msgstr "点击以拾取颜色"
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Close"
+msgstr "关闭"
+
+#: src/shortcuts_view.rs
+msgid "Close a window"
+msgstr "关闭窗口"
+
+#: src/config_reload.rs
+msgid "Config not reloaded"
+msgstr "配置未重新加载"
+
+#: src/config_reload.rs
+msgid "Config reloaded"
+msgstr "配置已重新加载"
+
+#: src/config_reload.rs
+msgid "Config reloaded with a warning"
+msgstr "配置已重新加载，但有警告"
+
+#: src/main.rs
+msgid "Config warning"
+msgstr "配置警告"
+
+#: src/permissions.rs
+msgid "Deny"
+msgstr "拒绝"
+
+#: src/share_region.rs
+msgid "Drag over what to share"
+msgstr "拖动选择要共享的内容"
+
+#: src/share_region.rs
+msgid "Drag over what to take"
+msgstr "拖动选择要截取的内容"
+
+#: src/quit_dialog.rs
+msgid "Every window will close."
+msgstr "所有窗口都将关闭。"
+
+#: src/permissions.rs
+msgid "Executable path unavailable"
+msgstr "无法获取可执行文件路径"
+
+#: src/window_menu.rs
+msgid "Force close"
+msgstr "强制关闭"
+
+#: src/shortcuts_view.rs
+msgid "Fullscreen"
+msgstr "全屏"
+
+#: src/shortcuts_view.rs
+msgid "Go to one"
+msgstr "切换到某个工作区"
+
+#: src/missing_program.rs
+msgid "Install it (package {package}), or change the command that needs it in the configuration: “{command}”"
+msgstr "请安装它（软件包 {package}），或在配置中修改需要它的命令：“{command}”"
+
+#: src/missing_program.rs
+msgid "Install it, or change the command that needs it in the configuration: “{command}”"
+msgstr "请安装它，或在配置中修改需要它的命令：“{command}”"
+
+#: src/main.rs
+msgid "Invalid config, using the defaults"
+msgstr "配置无效，正在使用默认设置"
+
+#: src/permissions.rs
+msgid "It will be able to see everything on your screen, and any window."
+msgstr "它将能看到你屏幕上的一切，以及任何窗口。"
+
+#: src/share_picker.rs
+msgid "It will get a picture of what you pick, without the pointer."
+msgstr "它将获得所选内容的图像，不含指针。"
+
+#: src/share_picker.rs
+msgid "It will see everything in what you pick until it stops sharing."
+msgstr "在停止共享之前，它能看到所选内容中的一切。"
+
+#: src/share_picker.rs
+msgid "It will see everything the screen shows until it stops sharing."
+msgstr "在停止共享之前，它能看到屏幕上显示的一切。"
+
+#: src/config_reload.rs
+msgid "Keyboard config not applied"
+msgstr "键盘配置未应用"
+
+#: src/state.rs
+msgid "Keyboard layout not found"
+msgstr "未找到键盘布局"
+
+#: src/shortcuts_view.rs
+msgid "Launcher"
+msgstr "启动器"
+
+#: src/shortcuts_view.rs
+msgid "Lock the screen"
+msgstr "锁定屏幕"
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Maximize"
+msgstr "最大化"
+
+#: src/shortcuts_view.rs src/window_menu.rs
+msgid "Minimize"
+msgstr "最小化"
+
+#: src/shortcuts_view.rs
+msgid "Mouse"
+msgstr "鼠标"
+
+#: src/shortcuts_view.rs
+msgid "Move a window"
+msgstr "移动窗口"
+
+#: src/shortcuts_view.rs
+msgid "Move the window there"
+msgstr "将窗口移到该工作区"
+
+#: src/app_shortcuts.rs
+msgid "Not set"
+msgstr "未设置"
+
+#: src/window_menu.rs
+msgid "On all workspaces"
+msgstr "在所有工作区显示"
+
+#: src/shortcuts_view.rs
+msgid "Open a terminal"
+msgstr "打开终端"
+
+#: src/shortcuts_view.rs
+msgid "Open the launcher"
+msgstr "打开启动器"
+
+#: src/shortcuts_view.rs
+msgid "Overview"
+msgstr "概览"
+
+#: src/quit_dialog.rs src/shortcuts_view.rs
+msgid "Quit"
+msgstr "退出"
+
+#: src/shortcuts_view.rs
+msgid "Quit Pila"
+msgstr "退出 Pila"
+
+#: src/quit_dialog.rs
+msgid "Quit Pila?"
+msgstr "退出 Pila？"
+
+#: src/share_picker.rs
+msgid "All screens"
+msgstr "所有屏幕"
+
+#: src/share_picker.rs
+msgid "Region"
+msgstr "区域"
+
+#: src/share_picker.rs
+msgid "Remember: share this with the app again without asking"
+msgstr "记住：以后与该应用共享此内容时不再询问"
+
+#: src/share_picker.rs
+msgid "Remember: share this with {app} again without asking"
+msgstr "记住：以后与 {app} 共享此内容时不再询问"
+
+#: src/shortcuts_view.rs
+msgid "Resize it"
+msgstr "调整窗口大小"
+
+#: src/window_menu.rs
+msgid "Restore"
+msgstr "还原"
+
+#: src/app_shortcuts.rs
+msgid "Save"
+msgstr "保存"
+
+#: src/tray.rs
+msgid "Screen capture"
+msgstr "屏幕捕获"
+
+#: src/share_picker.rs
+msgid "Screens"
+msgstr "屏幕"
+
+#: src/shortcuts_view.rs
+msgid "Settings: {path}"
+msgstr "设置：{path}"
+
+#: src/share_picker.rs
+msgid "Share"
+msgstr "共享"
+
+#: src/share_picker.rs
+msgid "Share a screen with {app}"
+msgstr "与 {app} 共享屏幕"
+
+#: src/share_picker.rs
+msgid "Share a window with {app}"
+msgstr "与 {app} 共享窗口"
+
+#: src/share_picker.rs
+msgid "Share with {app}"
+msgstr "与 {app} 共享"
+
+#: src/shortcuts_view.rs
+msgid "Shortcuts"
+msgstr "快捷键"
+
+#: src/app_shortcuts.rs
+msgid "Shortcuts for {app}"
+msgstr "{app} 的快捷键"
+
+#: src/shortcuts_view.rs
+msgid "Show the desktop"
+msgstr "显示桌面"
+
+#: src/shortcuts_view.rs
+msgid "Snap to halves"
+msgstr "贴靠到半屏"
+
+#: src/tray.rs
+msgid "Stop {capture}"
+msgstr "停止 {capture}"
+
+#: src/shortcuts_view.rs
+msgid "Switch windows"
+msgstr "切换窗口"
+
+#: src/share_picker.rs
+msgid "Take"
+msgstr "截取"
+
+#: src/share_picker.rs
+msgid "Take a screenshot for {app}"
+msgstr "为 {app} 截图"
+
+#: src/shortcuts_view.rs
+msgid "Terminal"
+msgstr "终端"
+
+#: src/app_shortcuts.rs
+msgid "They work whichever window has the keyboard. Pick one and press its keys."
+msgstr "无论键盘焦点在哪个窗口，它们都有效。选择一项，然后按下按键。"
+
+#: src/shortcuts_view.rs
+msgid "Welcome to Pila"
+msgstr "欢迎使用 Pila"
+
+#: src/share_picker.rs src/shortcuts_view.rs
+msgid "Windows"
+msgstr "窗口"
+
+#: src/shortcuts_view.rs
+msgid "Workspaces"
+msgstr "工作区"
+
+#: src/app_shortcuts.rs
+msgid "another app"
+msgstr "另一个应用"
+
+#: src/shortcuts_view.rs
+msgid "drag"
+msgstr "拖动"
+
+#: src/capture_indicator.rs
+msgid "region of {output} {geometry}"
+msgstr "{output} 的区域 {geometry}"
+
+#: src/shortcuts_view.rs
+msgid "right drag"
+msgstr "右键拖动"
+
+#: src/capture_indicator.rs
+msgid "screen {output}"
+msgstr "屏幕 {output}"
+
+#: src/shortcuts_view.rs
+msgid "wheel ←"
+msgstr "滚轮 ←"
+
+#: src/shortcuts_view.rs
+msgid "wheel ↑"
+msgstr "滚轮 ↑"
+
+#: src/shortcuts_view.rs
+msgid "wheel →"
+msgstr "滚轮 →"
+
+#: src/shortcuts_view.rs
+msgid "wheel ↓"
+msgstr "滚轮 ↓"
+
+#: src/capture_indicator.rs
+msgid "window {app_id}"
+msgstr "窗口 {app_id}"
+
+#: src/capture_indicator.rs
+msgid "{app} ({what}, {protocol})"
+msgstr "{app}（{what}，{protocol}）"
+
+#: src/state.rs
+msgid "{keymap}: using the default keymap. Check [keyboard] in the config."
+msgstr "{keymap}：正在使用默认键盘映射。请检查配置中的 [keyboard]。"
+
+#: src/config_reload.rs
+msgid "{keymap}: xkbcommon doesn't know it; keeping the current keymap."
+msgstr "{keymap}：xkbcommon 无法识别；保留当前键盘映射。"
+
+#: src/app_shortcuts.rs
+msgid "{keys} is {owner}'s"
+msgstr "{keys} 已被 {owner} 占用"
+
+#: src/shortcuts_view.rs
+msgid "{key} (tap)"
+msgstr "{key}（轻按）"
+
+#: src/missing_program.rs
+msgid "{program} isn't installed"
+msgstr "未安装 {program}"
+
+#: src/share_region.rs
+msgid "{size}: let go to share it"
+msgstr "{size}：松开即可共享"
+
+#: src/share_region.rs
+msgid "{size}: let go to take it"
+msgstr "{size}：松开即可截取"

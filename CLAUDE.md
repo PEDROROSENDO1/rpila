@@ -10,9 +10,10 @@ cosmic-comp does: 0.7.0, the last release, is from June 2025; for now from Pila'
 `igalmarino/smithay`, branch `pila`: a rev of Smithay's plus the fixes `Cargo.toml` lists).
 
 Two more files go with this one: `tests/CLAUDE.md` (how the integration tests work) and
-`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video); read the one for the
-directory before working in `tests/` or `scripts/`. Releases and packaging are in the
-`release` skill (`.claude/skills/release`).
+`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video, `scripts/install`);
+read the one for the directory before working in `tests/` or `scripts/`. Releases and packaging are in the
+`release` skill (`.claude/skills/release`). `AGENTS.md` inlines this file for other agents
+(Antigravity, which cuts a rule file past 24,000 bytes: `docs_names` checks it fits).
 
 ## Environment
 
@@ -26,8 +27,8 @@ directory before working in `tests/` or `scripts/`. Releases and packaging are i
   the container was entered from: on Pila a wp-security-context socket, so privileged
   protocols are hidden here too; on GNOME a hard link to the session's socket); the compositor
   creates its own socket in `$XDG_RUNTIME_DIR` and clients launched from it connect there.
-  The nested window's app id is `pila`: the user's host config opens it on eDP-1, unfocused
-  (`open-on-output`, `open-focused = false`), away from the work on DP-1.
+  The nested window's app id is `pila`: the user's host config opens it on eDP-1, unfocused,
+  away from the work on DP-1.
 - The user drives the container from the host with `scripts/dev` (`up`, `shell`, `claude`,
   `cargo ...`, `rebuild` after a Dockerfile change; see CONTRIBUTING.md); any `scripts/dev`
   command run from a session makes its Wayland socket again. Logging out and back in leaves
@@ -47,8 +48,8 @@ directory before working in `tests/` or `scripts/`. Releases and packaging are i
 cargo build
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                      # cargo test <name_substring> for one test
-timeout 10 cargo run            # nested smoke test; never leave it running
+cargo test            # cargo test <name_substring> for one test
+timeout 10 cargo run  # nested smoke test; never leave it running
 ```
 
 - Pila ships no desktop programs of its own (no bar, launcher, on-screen display or
@@ -58,29 +59,32 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   swaybg for the wallpaper, which Pila draws as a PNG in `[colors]`: `wallpaper.rs`). Where
   a packaged tool does a job well, Pila uses it rather than growing the feature; what only a
   compositor can do, Pila draws: title bars, the window switcher's live previews and the overview
-  (`switcher_view.rs`).
+  (`switcher_view.rs`, `overview.rs`).
   Programs an older install left are in `scripts/install-paths`' `removed_files`.
 
 - CI (`.github/workflows/ci.yml`, every push to `main` and every PR) runs `cargo fmt --check`,
-  then clippy, a release build and the tests with `--locked` (a `Cargo.lock` out of date
-  with `Cargo.toml` fails there, not locally), does a staged install and runs
-  `shellcheck --severity=warning --external-sources` on the scripts (and parses the Python
-  ones): run that after editing one. The other workflows are in `.github/workflows/` (the
-  package ones in the `release` skill); `aur.yml` publishes only once approved: a release's
-  `pkgver` commit by Claude, any other change by the user.
+  then clippy, a release build and the tests (`cargo nextest`, in two halves on two runners;
+  `cargo test` locally runs the same) with `--locked` (a `Cargo.lock` out of date with
+  `Cargo.toml` fails there, not locally), does a staged install, builds the AUR package, runs
+  `scripts/apps` and `shellcheck --severity=warning --external-sources` on the scripts (and
+  parses the Python ones): run that after editing one. The other workflows are in
+  `.github/workflows/` (fuzzing and vkms weekly; the package ones in the `release` skill);
+  `aur.yml` publishes only once approved: a release's `pkgver` commit by Claude, any other
+  change by the user.
 - Every feature gets integration tests (`tests/*.rs`; how they work is in `tests/CLAUDE.md`)
   and a new test goes into `tests/FEATURES.md`; only bare-metal paths (`udev/`), real frame
   times (`scripts/check`) and looks stay with the user. `scripts/coverage [--html]` reports line
   coverage per file, a guide to what the tests miss.
+- A feature that hides or refuses something (captures, lock) gets from its first commit a test
+  sweeping every path it must hold on, seen to fail with each part broken on purpose.
 - Fixing a bug: first write a test that reproduces it and see it fail, then fix it; the test
   stays in the suite to verify the fix and keep the bug from coming back. If a bug can't be
   tested automatically (bare metal, looks), say so and why.
-- Run nested: `cargo run` opens a window on the host desktop and blocks. Don't leave it
-  running in the foreground; use `timeout 10 cargo run` for smoke tests or ask the user.
+- Run nested: `cargo run` opens a window on the host desktop and blocks (see above).
   `cargo run -- -c '<cmd>'` runs `<cmd>` at startup instead of `autostart` (default: the
   `autostart` list in `config.example.toml`; no terminal starts by itself).
-- Config: `config.example.toml` (copy to `~/.config/pila/config.toml`, or `--config`);
-  `pila --check-config [--config FILE]` validates a file as Pila reads it, plus the
+- Config: `config.example.toml` (written to `~/.config/pila/config.toml` if missing, or
+  `--config`); `pila --check-config [--config FILE]` validates a file as Pila reads it, plus the
   keymap (`config::check_keymap`), and exits 0/1 (`main::run_config_check`).
   Env overrides: `USAGE` in `main.rs`. Alt is the default because GNOME grabs Super while
   nested.
@@ -93,7 +97,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   `notify-send` (notifications), `swaylock` (session lock), `wl-copy`/`wl-paste`
   (ext-data-control), `grim` + `slurp` (screenshots: ext-image-copy-capture), `wtype`
   (virtual keyboard), `wlr-randr` (output management), `wlopm` (output power), `wlsunset`
-  (gamma); `kitty` (the default terminal);
+  (gamma); `kitty` (the default terminal); `noctalia` (a whole shell: `resources/noctalia.toml`);
   `fcitx5` with Rime's pinyin (input-method-v2; GTK 4, foot and kitty reach it through
   text-input-v3). X11 (via Xwayland): `xterm`, `xeyes`, `xdpyinfo`.
 - Bare-metal smoke and performance run: `scripts/check --nested` (release build, log in
@@ -104,7 +108,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   maximizes and snaps real apps' windows with real input on a sealed headless Pila and checks
   they follow the pointer and leave no grab; `fcitx5-foot` and `fcitx5-gtk4` type Chinese
   through fcitx5 into a terminal and a GTK text field (`scripts/CLAUDE.md`): after changing
-  grabs, decorations, fill states, input or input methods, and before a release.
+  grabs, decorations, fill states, input or input methods (CI runs it on every push too).
 - Demo video: `scripts/demo-video` records captioned scenes on a sealed headless Pila into
   `pila-demo.mp4`, `pila-demo-short.mp4` (not committed) and the README's animated
   `docs/demo.webp` (`--shots` to check the scenes quickly; `scripts/CLAUDE.md`); show them to
@@ -120,7 +124,7 @@ timeout 10 cargo run            # nested smoke test; never leave it running
   Taking a change into the session means logging out and back in, which ends this
   Claude session; the user does it.
 - Packages (Arch, Debian/Fedora, Nix, and each one's `pila-desktop` metapackage of the
-  default tools, whose lists change together): a file added to `scripts/install`'s
+  default tools, whose lists change together): a file added to `scripts/install-paths`'
   `install_files`, a newly linked library or a changed default tool also goes in them, so
   read the `release` skill first (it covers packaging as well as releases).
 - TTY runs (the user, on the host): `scripts/tty [config]` runs the release build
@@ -141,7 +145,7 @@ Everything in the repository is in English: code, identifiers, comments, docs, l
 messages, test names, config examples and commit messages, even when the conversation
 isn't.
 
-**Naming:** the project is "Pila" in prose. Write `pila` (in code style) for the command,
+**Naming:** the project is "Pila" in prose. Write `pila` for the command,
 crate, packages, paths, environment variables and anything users type.
 
 ## Distro policy
@@ -173,7 +177,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
   (see Commands). What each logged number means: the `frame-stats` skill.
 - **Rules:**
   - Nothing blocks the event loop: I/O, D-Bus and font loading go to threads or run in the
-    background, like `text.rs` and `export_environment`.
+    background, like `text.rs` and `export_environment`; but for the render where KMS can't
+    take its fence (`udev/draw.rs::wait_for_render`).
   - Work is proportional to damage; expensive paths (offscreen textures, blur, captures) run
     only while they're needed.
   - Frames are paced by vblank (udev) or the host's frame callbacks (nested), never by
@@ -182,7 +187,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     - the once-a-second wakes for hidden surfaces (`schedule_hidden_frames`,
       `commit_pacing.rs`);
     - the wake for a timestamp a client asked for;
-    - the frame callbacks a captured hidden window gets at its capture client's rate;
+    - the frame callbacks a captured hidden window gets at its capture client's rate, and a
+      portal share's frame held back, sent when due (`Pila::retry_cast`);
     - on bare metal, the wait of an output that just redrew with nothing new, until half a
       period before its next vblank (`udev/draw.rs::idle_wait`). A client committing no new
       picture (no buffer, or one without damage) in a loop of frame callbacks or fifo
@@ -190,6 +196,13 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
       never waits, and a client's new picture waits once (`redraw::Content`, `idle_streak`);
     - on bare metal, the wait of a frame held to be drawn its margin before the vblank
       (`udev/render_late.rs`: the vblank paces it, the timer only places it in the period).
+    - nested, the wait for the window's size to settle before making room for uploads
+      (`winit.rs`, `RESIZE_SETTLE`).
+    - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`);
+    - an app's 5 s to answer a ping, a hidden window's 3 s before it's suspended
+      (`not_responding.rs`, `suspend.rs`);
+    - the cursor hidden after `[cursor] hide-after-inactive-ms` without pointer input
+      (`cursor_hide.rs`).
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).
     Idle callbacks inserted outside an event source come with a `Pila::wake` ping (see
     "Architecture").
@@ -197,14 +210,15 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     `render::warm_up` when a renderer is created (shaders, an offscreen texture, a draw of
     each kind a window needs); `text::init` shapes and rasterizes common characters on its
     thread before publishing the fonts; a workspace slide's output-sized textures are made
-    ahead and kept (`workspace_slide.rs`).
+    ahead and kept (`workspace_slide.rs`); the buffers large shm copies go through, as
+    outputs are set up, for a whole-screen buffer at the scale clients draw
+    (`Pila::reserve_uploads`; a larger upload, a window across outputs, grows them, by doubling).
 
 ## Protocol policy
 
 Pila prefers **standard protocols**: Wayland core and the official `wayland-protocols`
 (stable, staging, and unstable where nothing newer exists). Where both exist, prefer the
-`ext-`/staging protocol over an older unstable or vendor one (e.g. `ext-data-control`, not
-`zwlr_data_control`). A standard protocol that Smithay doesn't implement (e.g.
+`ext-`/staging protocol over an older unstable or vendor one. A standard protocol that Smithay doesn't implement (e.g.
 `ext-workspace`) is implemented in Pila on the bindings from the
 `wayland-protocols` crate, not swapped for a vendor one. (One temporary exception:
 xdg-session-management's XML is in that crate's release but no module yet, so
@@ -218,14 +232,16 @@ shells such as waybar): `wlr-layer-shell`, `wlr-screencopy`, `wlr-foreign-toplev
 `wlr-gamma-control`, `wlr-output-management`, `wlr-output-power-management` and
 `virtual-keyboard-unstable-v1`; and `input-method-unstable-v2`, which input methods (fcitx5)
 need, until its successor (`xx-input-method`, experimental) lands. Other vendor protocols (KDE,
-GNOME, Hyprland, …) are not added, even if Smithay implements them. Features with no protocol
+GNOME, Hyprland, …) are not added, even if Smithay implements them. That's for Wayland: on D-Bus,
+Pila serves the desktop's de facto interfaces where no standard exists (`org.freedesktop.ScreenSaver`;
+StatusNotifierItem and dbusmenu for the capture tray icon, `tray.rs`). Features with no protocol
 at all go through Pila's own config/IPC.
 
 Privileged protocols are hidden from sandboxed apps: a client that connected through
-wp-security-context (Flatpak) fails `state::is_privileged` (`ClientState::security_context`;
+wp-security-context (Flatpak) fails `clients::is_privileged` (`ClientState::security_context`;
 Xwayland counts as privileged). Smithay globals take it as their filter (those Smithay
 gives none, keyboard-shortcuts-inhibit and ext-idle-notify, are made again hidden with
-`state::hide_from_sandboxes`), Pila's own as `GlobalDispatch::can_view` (grep those for
+`clients::hide_from_sandboxes`), Pila's own as `GlobalDispatch::can_view` (grep those for
 the list; xwayland-keyboard-grab is shown to Xwayland alone, by Smithay). A new
 global that exposes or controls other clients, input or outputs must get it too.
 
@@ -236,8 +252,9 @@ The crate is a library (`src/lib.rs`: every module and `Pila`) plus the `pila` c
 (`fuzz/`, a nightly workspace of its own) call the library, so code they reach stays in it.
 
 One state struct, `Pila` (`src/state.rs`), implements every Smithay handler trait and is
-the calloop event loop's data. Core window management lives in `state.rs`; each feature
-beyond it has its own module, and `render.rs`, `frame.rs` and `post_render` are shared by
+the calloop event loop's data. `state.rs` keeps focus, grabs and actions; window management
+is split by concern (`placement.rs`, `fill.rs`, `scene.rs`, `stacking.rs`, `redraw.rs`), each
+feature has its own module, and `render.rs`, `frame.rs` and `post_render` are shared by
 every backend.
 
 **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes every flow and invariant, a
@@ -262,12 +279,12 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   surface while locked, and `Pila::under` hits nothing else; a new path that tries panics in
   debug builds ("refused while locked"). A new path still refuses what it shouldn't do while
   locked (`is_locked()`) on its own; a new kind of action goes into `Action::examples`
-  (`config.rs`), which the lock test runs, and its name into `NAMED_ACTIONS` (or
+  (`config/bindings.rs`), which the lock test runs, and its name into `NAMED_ACTIONS` (or
   `ACTIONS_WITH_ARGUMENT`), which parsing and its error message read and a test checks
   `config.example.toml` lists.
 - **Input:** a new input path goes through `process_input_event` (or sets
   `input_activity`) to count as activity, and hit testing through `Pila::under`, which
-  must agree with the order `Pila::scene` renders.
+  must agree with the order `Pila::scene` renders (both in `scene.rs`).
 - **X11:** `window.toplevel()` may be `None`: use `wl_surface()`, `fill_state`,
   `close_window` and `focus_target`, and branch on `x11_surface()`. Moving a managed X11
   window must tell X (`x11_window_moved`); compare focus through `Pila::keyboard_focus()`.
@@ -286,7 +303,11 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
 - **Backends:** code outside them uses `Backend`'s methods rather than matching on it.
 - **Panics end the session:** past startup no `unwrap`/`expect` but on a local invariant the
   message states; `.locked()` (`sync.rs`) for a mutex, `get_or_insert` for user data, else
-  `let`-`else`, logging what means something went wrong.
+  `let`-`else`, logging what means something went wrong. Clippy enforces it (`unwrap_used`,
+  `expect_used`; tests are free to): such an `expect` carries `#[expect(clippy::expect_used,
+  reason = "...")]`.
+- **Text:** what Pila shows goes through `i18n::tr`/`tr_with`, as whole sentences; then
+  `PILA_UPDATE_POT=1 cargo test --lib i18n` writes `po/pila.pot` (`i18n.rs`).
 - **Settings:** a new one is read when used or re-applied in `apply_config`. Its default is
   written in `config.example.toml` alone, as an active line (examples stay commented out, and
   come before it: `the_examples_come_before_the_value_they_would_replace`): the
@@ -297,9 +318,8 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   and the man page `docs/pila.1` (tests check that both list every default binding, and the
   man page every flag and variable of `USAGE`). A feature users see gets its place in the
   manual.
-  Config keys, actions and `pila msg` fields are only added to: a rename keeps the old name
-  (serde `alias`), and `tests/fixtures/every-key.toml` and `tests/compat.rs`' field lists
-  only grow (CONTRIBUTING.md, "Compatibility").
+  Config keys, actions and `pila msg` fields may be renamed or removed, each with a `(breaking)`
+  entry in `CHANGELOG.md` (CONTRIBUTING.md, "Compatibility").
 
 ## Reference code
 

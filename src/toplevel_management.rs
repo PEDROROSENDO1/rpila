@@ -31,8 +31,8 @@ use smithay::{
 use tracing::debug;
 
 use crate::{
+    fill::fill_state,
     foreign_toplevel::{identifier, title_and_app_id},
-    state::{close_window, fill_state},
     Pila,
 };
 
@@ -180,6 +180,9 @@ impl ToplevelManagement {
 impl Pila {
     /// A window's state as listeners see it; `None` before it's listed.
     fn toplevel_info(&self, window: &Window, focused: bool) -> Option<Info> {
+        if crate::xwayland::skips_taskbar(window) {
+            return None;
+        }
         let identifier = identifier(window)?;
         let (title, app_id) = title_and_app_id(window);
         let (maximized, fullscreen) = fill_state(window);
@@ -287,7 +290,7 @@ impl Pila {
         } else {
             self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
         }
-        self.queue_redraw();
+        self.queue_redraw_window(window);
     }
 }
 
@@ -310,7 +313,7 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for Pila {
         state.refresh_toplevels();
     }
 
-    crate::state::privileged_global!();
+    crate::clients::privileged_global!();
 }
 
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Pila {
@@ -353,9 +356,14 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, String> for Pila {
         debug!(?request, identifier, "toplevel management request");
         match request {
             handle::Request::Activate { .. } => state.activate_toplevel(&window),
-            handle::Request::Close => close_window(&window),
+            handle::Request::Close => state.request_close(&window),
             handle::Request::SetMinimized => state.minimize_window(&window),
-            handle::Request::UnsetMinimized => state.show_window(&window),
+            // Restored as when activated: on its own workspace, shown, with
+            // the focus, as an X11 unminimize or `pila msg focus` does.
+            handle::Request::UnsetMinimized if state.is_minimized(&window) => {
+                state.activate_toplevel(&window);
+            }
+            handle::Request::UnsetMinimized => {}
             handle::Request::SetMaximized => {
                 let (_, fullscreen) = fill_state(&window);
                 state.request_fill_state(&window, true, fullscreen);

@@ -12,6 +12,7 @@ use smithay::{
                 RenderElementStates, RenderingReason, UnderlyingStorage,
             },
             gles::GlesTarget,
+            utils::CommitCounter,
             PresentationMode,
         },
     },
@@ -20,6 +21,8 @@ use smithay::{
 
 use crate::capture::{copy_frame, Source};
 use crate::frame_stats::GpuFrame;
+
+use super::recovery::{self, Fault};
 
 /// The idle callback queued by `UdevData::queue_redraw`.
 pub(super) fn render_all(state: &mut Pila) {
@@ -52,6 +55,7 @@ pub(super) fn render_all(state: &mut Pila) {
 /// Draw one output, unless it has a frame in flight (then it's drawn at the
 /// next vblank) or nothing changed. `at_vblank`: called right after one, so
 /// the frame is due at the next (`frame_stats.rs`).
+#[profiling::function]
 pub(super) fn render_output(state: &mut Pila, id: OutputId, at_vblank: bool) {
     let Some(ready) = prepare(state, id) else {
         return;
@@ -83,7 +87,7 @@ fn dmabuf_format(element: &PilaRenderElement, renderer: &mut GlesRenderer) -> Op
         UnderlyingStorage::Wayland(buffer) => smithay::wayland::dmabuf::get_dmabuf(buffer)
             .ok()
             .map(|dmabuf| dmabuf.format()),
-        UnderlyingStorage::Memory(_) => None,
+        UnderlyingStorage::Memory(_) | UnderlyingStorage::SolidColor(_) => None,
     }
 }
 
@@ -108,6 +112,26 @@ fn refused_scanout(
     })
 }
 
+/// The client's buffer of a direct scanout frame whose commit failed
+/// (`CrtcState::failed_scanout`): its element, and the element's commit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FailedScanout {
+    id: Id,
+    commit: CommitCounter,
+}
+
+/// Whether the buffer of a direct scanout frame whose commit failed is still
+/// what its element shows among `elements` (each one's id and commit): the
+/// output's frames stay composited until it isn't (the client attached
+/// another, or the element is gone), as Smithay would try it again, failing
+/// again, unless the kernel said EINVAL (not on ENOSPC or ENOMEM, say).
+fn scanout_still_failed<'a>(
+    failed: &FailedScanout,
+    mut elements: impl Iterator<Item = (&'a Id, CommitCounter)>,
+) -> bool {
+    elements.any(|(id, commit)| *id == failed.id && commit == failed.commit)
+}
+
 /// An output about to be drawn (`prepare`).
 pub(super) struct Ready {
     id: OutputId,
@@ -120,6 +144,29 @@ pub(super) struct Ready {
     cpu: Duration,
 }
 
+/// How long a commit's vblank may take before it's said to be lost: many
+/// refreshes, even at the slowest rate a VRR monitor goes down to.
+const FLIP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A redraw is asked for while a commit is in flight: if its vblank is long
+/// overdue, the kernel driver lost it, and the output stays frozen (no
+/// frame is drawn until it comes). Said once a commit; nothing can be done.
+fn flip_overdue(output: &smithay::output::Output, crtc: &mut super::CrtcState) {
+    let Some(since) = crtc.pending_since else {
+        return;
+    };
+    if crtc.overdue_logged || since.elapsed() < FLIP_TIMEOUT {
+        return;
+    }
+    crtc.overdue_logged = true;
+    warn!(
+        name = output.name(),
+        waited_ms = since.elapsed().as_millis() as u64,
+        gamma = crtc.gamma_in_flight,
+        "page flip timed out: the output stays frozen (a kernel driver bug)"
+    );
+}
+
 /// Whether `id` is to be drawn now (nothing in flight, something asked for,
 /// not held back: see `render_output`); if so, its commit timers applied, so
 /// the scene built next has what they unblocked.
@@ -130,44 +177,38 @@ fn prepare(state: &mut Pila, id: OutputId) -> Option<Ready> {
             return None;
         }
     }
-    // An output that had nothing new to show just now waits its turn
-    // (`idle_wait`), unless what's asked surely shows or a lock waits.
     let now: Duration = state.clock.now().into();
     let lock_pending = state.lock_pending();
-    if let Some(Backend::Udev(data)) = &mut state.backend {
-        let wait = data.outputs.get(&id).and_then(|surface| {
-            let wait = idle_wait(
-                surface.idle_until,
-                now,
-                surface.redraw_content,
-                surface.idle_streak,
-                surface.frame_pending,
-                lock_pending,
-            );
-            wait.filter(|_| surface.redraw_needed)
-        });
-        if let Some(delay) = wait {
-            if let Some(request) = data
-                .outputs
-                .get_mut(&id)
-                .and_then(|surface| surface.request.as_mut())
-            {
-                request.held = true;
-            }
-            data.schedule_idle_redraw(id, delay);
-            return None;
-        }
-    }
-    let Some(Backend::Udev(data)) = &state.backend else {
+    let Some(Backend::Udev(data)) = &mut state.backend else {
         return None;
     };
-    let surface = data.outputs.get(&id)?;
-    if surface.frame_pending
-        || !surface.redraw_needed
+    let active = data.session.is_active();
+    let surface = data.outputs.get_mut(&id)?;
+    let content = surface.redraw?;
+    if surface.crtc_state.frame_pending {
+        flip_overdue(&surface.output, &mut surface.crtc_state);
+    }
+    if surface.crtc_state.frame_pending
         || surface.drm_output.is_none()
-        || !data.session.is_active()
-        || surface.recovery.blocks_render()
+        || !active
+        || surface.crtc_state.recovery.blocks_render()
     {
+        return None;
+    }
+    // An output that had nothing new to show just now waits its turn
+    // (`idle_wait`), unless what's asked surely shows or a lock waits.
+    let wait = idle_wait(
+        surface.crtc_state.idle_until,
+        now,
+        content,
+        surface.crtc_state.idle_streak,
+        lock_pending,
+    );
+    if let Some(delay) = wait {
+        if let Some(request) = surface.crtc_state.request.as_mut() {
+            request.held = true;
+        }
+        data.schedule_idle_redraw(id, delay);
         return None;
     }
     if hold_late(state, id, now, lock_pending) {
@@ -226,19 +267,19 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool) 
     // shows at the same vblank either way).
     let steady = enabled
         && !lock_pending
-        && !surface.first_frame
-        && !surface.torn
-        && !surface.presented_variable
+        && !surface.crtc_state.first_frame
+        && !surface.crtc_state.torn
+        && !surface.crtc_state.presented_variable
         && !animating
         && !settling;
-    if let Some(hold) = surface.render_at {
+    if let Some(hold) = surface.crtc_state.render_at {
         if render_late::still_held(hold, now, steady) {
             return true;
         }
         // Its moment, or let go: drawn now (and not as held if let go, since
         // it isn't drawn its margin before the vblank).
         if now < hold.at {
-            surface.render_at = None;
+            surface.crtc_state.render_at = None;
         }
         return false;
     }
@@ -253,8 +294,8 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool) 
     let Some(hold) = at else {
         return false;
     };
-    surface.render_at = Some(hold);
-    if let Some(request) = surface.request.as_mut() {
+    surface.crtc_state.render_at = Some(hold);
+    if let Some(request) = surface.crtc_state.request.as_mut() {
         request.held = true;
     }
     data.schedule_late_render(id, hold.at);
@@ -263,6 +304,19 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool) 
 
 /// Draw `ready` from `input` (`Pila::frame_input`, shared by the outputs of a
 /// pass), whose building took `scene_cpu` (counted in this frame).
+/// How a draw ended.
+enum Outcome {
+    /// Rendering or queueing the frame failed at the DRM level: at which
+    /// stage, how, and what that means for recovering (`recovery.rs`).
+    Failed(&'static str, String, Fault),
+    /// Rendered, with nothing new to show: no frame (`frame_stats.rs`, idle).
+    NothingNew,
+    /// A frame is on its way; `first`: the first since the output was set up;
+    /// `queue`: its KMS commit's time (`frame_stats.rs`).
+    Queued { first: bool, queue: Duration },
+}
+
+#[profiling::function]
 fn draw(
     state: &mut Pila,
     ready: Ready,
@@ -286,16 +340,21 @@ fn draw(
         .unwrap_or(now_instant);
     let scene = &input.scene;
     let pointer_here = output_geo.to_f64().contains(input.pointer);
+    // Captures can't take the frame shown (`Captures::take_composited`) if
+    // what rules block out of captures is on the screen (they're drawn from
+    // a scene of their own, `block_out.rs`), nor if it's tinted by
+    // `PILA_DEBUG_DAMAGE` (`debug_damage.rs`).
+    let not_for_captures = state.shows_blocked(scene) || crate::debug_damage::enabled();
     let scale = crate::scale::output_scale(&output);
 
     let direct_scanout = state.config.direct_scanout;
-    let flags = frame_flags(direct_scanout);
     let Pila {
         backend,
         blur,
         capture,
         cursor_theme,
         clock,
+        hidden_frames_dirty,
         ..
     } = state;
     let Some(Backend::Udev(data)) = backend else {
@@ -315,7 +374,9 @@ fn draw(
     // scanout: the `direct scanout` log below says how many).
     let others_pending = outputs
         .iter()
-        .filter(|(other, surface)| **other != id && other.node == id.node && surface.frame_pending)
+        .filter(|(other, surface)| {
+            **other != id && other.node == id.node && surface.crtc_state.frame_pending
+        })
         .count();
     // Checked above; the commits applied since (`signal_commit_timers`)
     // can't take an output away, but nothing is lost by not counting on it.
@@ -337,40 +398,45 @@ fn draw(
     let renderer = match &mut lent {
         OutputRenderer::Primary(lent) | OutputRenderer::Secondary(lent) => lent.as_mut(),
     };
-    surface.redraw_needed = false;
-    surface.redraw_content = crate::redraw::Content::Maybe;
-    let request = surface.request.take();
+    surface.redraw = None;
+    let request = surface.crtc_state.request.take();
     // Held to be drawn now, its margin before the vblank (`render_late.rs`).
-    let held = surface.render_at.take();
+    let held = surface.crtc_state.render_at.take();
     // How long before its vblank a held frame was ready, if it is already.
     let mut spare = None;
 
-    let mut elements = Vec::new();
-    if pointer_here {
-        elements = render::pointer_elements(renderer, input, cursor_theme, output_geo.loc, scale);
-    }
-    elements.extend(render::output_elements(
+    let mut elements = render::frame_elements(
         renderer,
         blur,
-        scene,
+        cursor_theme,
+        input,
         &output.name(),
         output_geo,
-        output_geo.loc,
         scale,
-    ));
+        pointer_here,
+    );
+    crate::debug_damage::add(&output, output_geo.size, scale, &mut elements);
+    // A client's buffer whose direct scanout failed in the commit is drawn
+    // until the client attaches another.
+    surface.crtc_state.failed_scanout = surface.crtc_state.failed_scanout.take().filter(|failed| {
+        let shown = elements.iter().map(|e| (e.id(), e.current_commit()));
+        scanout_still_failed(failed, shown)
+    });
+    let scanout_allowed = direct_scanout && surface.crtc_state.failed_scanout.is_none();
+    let flags = frame_flags(scanout_allowed);
 
     let cursor_wl_surface = input.cursor_wl_surface();
-    // What failed at the DRM level, and how.
-    let mut failure: Option<(&str, String)> = None;
     // Captures filled from this frame, and the time they took.
     let mut composited = Vec::new();
     let mut capture_cpu = Duration::ZERO;
-    // Rendered, with nothing new to show: no frame (`frame_stats.rs`, idle).
-    let mut nothing_new = false;
-    // The frame is a client's buffer as it is, on the primary plane.
+    // The frame is a client's buffer as it is, on the primary plane, and
+    // which (`CrtcState::failed_scanout`, if its commit fails).
     let mut direct = false;
+    let mut scanout = None;
     // What the GPU drew, to measure its time (`frame_stats.rs`).
     let mut gpu = None;
+    // The render to wait for before queueing, where KMS can't (`wait_for_render`).
+    let mut needs_sync = None;
     let clear = render::clear_color(scene);
     // A fullscreen game that asks for it gets its frames shown at once, torn
     // (`tearing.rs`): an asynchronous page flip, which Smithay makes only when
@@ -388,22 +454,28 @@ fn draw(
             match drm_output.render_frame(renderer, &elements, clear, flags, presentation) {
                 Ok(result) => {
                     direct = matches!(result.primary_element, PrimaryPlaneElement::Element(_));
+                    needs_sync = render_to_wait_for(&result);
                     match &result.primary_element {
                         PrimaryPlaneElement::Swapchain(element) => {
                             surface.swapchain_format = Some(element.buffer().format());
                             gpu = GpuFrame::new(&element.sync, now, clock.now().into());
                         }
-                        // Looked up only when the plane changes to it.
-                        PrimaryPlaneElement::Element(element) if !surface.direct => {
-                            surface.client_format = dmabuf_format(element, renderer);
+                        PrimaryPlaneElement::Element(element) => {
+                            scanout = Some(FailedScanout {
+                                id: element.id().clone(),
+                                commit: element.current_commit(),
+                            });
+                            // Looked up only when the plane changes to it.
+                            if !surface.direct {
+                                surface.client_format = dmabuf_format(element, renderer);
+                            }
                         }
-                        PrimaryPlaneElement::Element(_) => {}
                     }
                     // Why a client's buffer wasn't shown as it is: its format
                     // and modifier, once per change (a buffer the plane
                     // refuses, before and after its client is told the
                     // plane's formats).
-                    let refused = if direct_scanout && !direct {
+                    let refused = if scanout_allowed && !direct {
                         refused_scanout(&elements, &result.states, renderer)
                     } else {
                         None
@@ -420,7 +492,7 @@ fn draw(
                         }
                         surface.refused_scanout = refused;
                     }
-                    if !result.is_empty {
+                    if !result.is_empty && !not_for_captures {
                         // Captures of this output take the frame just
                         // composited, blitted, rather than drawing the scene
                         // again (`Captures::take_composited`). All of it:
@@ -453,7 +525,7 @@ fn draw(
                     }
                     Ok((result.states, result.is_empty))
                 }
-                Err(err) => Err(format!("{err:?}")),
+                Err(err) => Err((format!("{err:?}"), Fault::of_render(&err))),
             }
         }
         OutputRenderer::Secondary(lent) => {
@@ -464,19 +536,21 @@ fn draw(
             drm_output
                 .render_frame(lent, &elements, clear, flags, presentation)
                 .map(|result| {
+                    needs_sync = render_to_wait_for(&result);
                     if let PrimaryPlaneElement::Swapchain(element) = &result.primary_element {
                         gpu = GpuFrame::new(&element.sync, now, clock.now().into());
                     }
                     (result.states, result.is_empty)
                 })
-                .map_err(|err| format!("{err:?}"))
+                .map_err(|err| (format!("{err:?}"), Fault::of_render(&err)))
         }
     };
     drop(lent);
     let render_time = render_started.elapsed().saturating_sub(capture_cpu);
-    match rendered {
+    let outcome = match rendered {
         Ok((states, is_empty)) => {
-            frame::update_primary_outputs(scene, cursor_wl_surface, &output, &states);
+            *hidden_frames_dirty |=
+                frame::update_primary_outputs(scene, cursor_wl_surface, &output, &states);
             // The formats this output's primary plane takes, for a surface
             // it showed as it is or tried to; back to the usual ones for the
             // others, and for all with direct scanout off.
@@ -495,14 +569,28 @@ fn draw(
                     scanout,
                 );
             }
-            if !is_empty {
+            if is_empty {
+                if scene.locked {
+                    // Nothing changed: the screen already shows the locked scene.
+                    surface.crtc_state.lock_frame = LockFrame::Shown;
+                }
+                Outcome::NothingNew
+            } else {
                 let feedback =
                     frame::presentation_feedback(scene, cursor_wl_surface, &output, &states);
+                if let Some(sync) = &needs_sync {
+                    wait_for_render(&output, sync);
+                }
                 let queue_started = std::time::Instant::now();
+                let committed: Duration = clock.now().into();
                 match drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
-                        surface.frame_pending = true;
-                        surface.queued_held = held.is_some();
+                        let queue = queue_started.elapsed();
+                        surface.crtc_state.frame_pending = true;
+                        surface.crtc_state.pending_since = Some(std::time::Instant::now());
+                        surface.crtc_state.committed_at = Some(committed);
+                        surface.crtc_state.overdue_logged = false;
+                        surface.crtc_state.queued_held = held.is_some();
                         // What it took to be ready, once its GPU work is
                         // done too (`render_late.rs`).
                         let waits = if direct {
@@ -525,7 +613,7 @@ fn draw(
                                 output = output.name(),
                                 on = direct,
                                 render_ms = render_time.as_secs_f64() * 1000.0,
-                                queue_ms = queue_started.elapsed().as_secs_f64() * 1000.0,
+                                queue_ms = queue.as_secs_f64() * 1000.0,
                                 others_pending,
                                 client = ?surface.client_format,
                                 swapchain = ?surface.swapchain_format,
@@ -534,74 +622,150 @@ fn draw(
                         }
                         // The first frame after a modeset starts a new grid
                         // of vblanks: nothing to measure it against.
-                        surface.queued_request =
-                            request.filter(|_| !surface.first_frame).map(|r| Request {
+                        surface.crtc_state.queued_request = request
+                            .filter(|_| !surface.crtc_state.first_frame)
+                            .map(|r| Request {
                                 drawn: Some(now),
                                 after: in_flight_shown(
                                     surface.last_vblank_time,
                                     r.in_flight,
-                                    surface.torn,
+                                    surface.crtc_state.torn,
                                 ),
                                 ..r
                             });
                         if scene.locked {
-                            surface.lock_frame = LockFrame::Queued;
+                            surface.crtc_state.lock_frame = LockFrame::Queued;
+                        }
+                        Outcome::Queued {
+                            first: std::mem::take(&mut surface.crtc_state.first_frame),
+                            queue,
                         }
                     }
                     Err(err) => {
-                        surface.redraw_needed = true;
-                        failure = Some(("queue", format!("{err:?}")));
+                        // Smithay counted the swapchain slot as shown before
+                        // the commit failed: with the ages as they are the
+                        // retry could find nothing new to draw (a lock frame
+                        // marked shown that never was). Drawn whole instead.
+                        drm_output.with_compositor(|c| c.reset_buffer_ages());
+                        surface.needs_redraw();
+                        Outcome::Failed("queue", format!("{err:?}"), Fault::of_frame(&err))
                     }
-                }
-            } else {
-                nothing_new = true;
-                if scene.locked {
-                    // Nothing changed: the screen already shows the locked scene.
-                    surface.lock_frame = LockFrame::Shown;
                 }
             }
         }
-        Err(err) => {
-            surface.redraw_needed = true;
-            failure = Some(("render", err));
+        Err((err, fault)) => {
+            // Smithay's damage tracker kept this frame's damage before the
+            // draw failed: a frame no buffer shows. Drawn whole next, as
+            // the ages would otherwise leave out what changed before it.
+            drm_output.with_compositor(|c| c.reset_buffer_ages());
+            surface.needs_redraw();
+            Outcome::Failed("render", err, fault)
         }
-    }
+    };
     if !scene.locked {
-        surface.lock_frame = LockFrame::None;
+        surface.crtc_state.lock_frame = LockFrame::None;
     }
-    let queued = surface.frame_pending;
+    let queued = matches!(outcome, Outcome::Queued { .. });
+    let nothing_new = matches!(outcome, Outcome::NothingNew);
     if held.is_some() {
-        surface.back_to_back = back_to_back_after_held(surface.back_to_back, queued);
+        surface.crtc_state.back_to_back =
+            back_to_back_after_held(surface.crtc_state.back_to_back, queued);
     }
-    let wait_over = surface.idle_until.is_none_or(|until| now >= until);
-    surface.idle_streak = idle_streak(surface.idle_streak, nothing_new, queued, wait_over);
-    surface.idle_until = nothing_new.then(|| {
+    let wait_over = surface
+        .crtc_state
+        .idle_until
+        .is_none_or(|until| now >= until);
+    surface.crtc_state.idle_streak = idle_streak(
+        surface.crtc_state.idle_streak,
+        nothing_new,
+        queued,
+        wait_over,
+    );
+    surface.crtc_state.idle_until = nothing_new.then(|| {
         let period = crate::frame_stats::refresh_period(&output);
         idle_until(surface.last_vblank_time, now, period)
     });
-    let mut retry = None;
-    if let Some((stage, err)) = failure {
-        retry = surface.recovery.failed();
-        if surface.recovery.should_log() {
-            warn!(
-                output = output.name(),
-                stage,
-                err,
-                failures = surface.recovery.failures(),
-                retry_ms = retry.map(|d| d.as_millis() as u64),
-                "frame failed; trying again later"
-            );
+    // What to do about a failure depends on the kernel's errno
+    // (`recovery::action`). Only a frame's commit fails once it's direct.
+    let action = match &outcome {
+        Outcome::Failed(_, _, fault) => Some(recovery::action(*fault, direct)),
+        _ => None,
+    };
+    let retry_now = action == Some(recovery::Action::Composite);
+    match &outcome {
+        // A direct scanout frame the commit refused: drawn again at once,
+        // composited, until the client attaches another buffer, rather
+        // than after a wait that would freeze a game. If that fails too,
+        // it waits.
+        Outcome::Failed(_, err, _) if retry_now => {
+            surface.crtc_state.failed_scanout = scanout.take();
+            surface.crtc_state.scanout_failures =
+                surface.crtc_state.scanout_failures.saturating_add(1);
+            if surface.crtc_state.scanout_failures.is_power_of_two() {
+                warn!(
+                    output = output.name(),
+                    err,
+                    failures = surface.crtc_state.scanout_failures,
+                    client = ?surface.client_format,
+                    "direct scanout frame failed; drawing it composited at once"
+                );
+            }
+            data.schedule_render();
         }
-    } else if queued {
-        let failures = surface.recovery.succeeded();
-        if failures > 0 {
-            info!(output = output.name(), failures, "output recovered");
+        // Its device is gone (ENODEV): udev says so next.
+        Outcome::Failed(stage, err, _) if action == Some(recovery::Action::Leave) => {
+            surface.crtc_state.recovery.park();
+            if surface.crtc_state.recovery.should_log() {
+                warn!(
+                    output = output.name(),
+                    stage, err, "frame failed: the device is gone; not drawing the output again"
+                );
+            }
         }
-    }
-    if let Some(delay) = retry {
-        data.schedule_recovery(id, delay);
+        Outcome::Failed(stage, err, fault) => {
+            let period = crate::frame_stats::refresh_period(&output);
+            let retry = surface.crtc_state.recovery.failed(*fault, period);
+            let recovery = &surface.crtc_state.recovery;
+            let retry_ms = retry.map(|d| d.as_secs_f64() * 1000.0);
+            if recovery.should_warn() {
+                warn!(
+                    output = output.name(),
+                    stage,
+                    err,
+                    ?fault,
+                    failures = recovery.failures(),
+                    retry_ms,
+                    "frame failed; trying again later"
+                );
+            } else if recovery.should_log() {
+                // DRM master gone with a VT switch, before the session's
+                // pause got here: the retry finds the session paused.
+                debug!(
+                    output = output.name(),
+                    stage,
+                    err,
+                    ?fault,
+                    retry_ms,
+                    "frame failed without DRM master; trying again later"
+                );
+            }
+            if let Some(delay) = retry {
+                data.schedule_recovery(id, delay);
+            }
+        }
+        Outcome::Queued { .. } => {
+            let failures = surface.crtc_state.recovery.succeeded();
+            if failures > 0 {
+                info!(output = output.name(), failures, "output recovered");
+            }
+        }
+        Outcome::NothingNew => {}
     }
 
+    if retry_now {
+        // The idle callback runs after the next event otherwise.
+        state.wake.ping();
+    }
     if lock_pending {
         maybe_confirm_lock(state);
     }
@@ -612,7 +776,7 @@ fn draw(
     for _ in 0..captures {
         state.record_capture(capture_cpu / captures);
     }
-    if queued {
+    if let Outcome::Queued { first, queue } = outcome {
         // The captures are counted apart (`frame_stats.rs`).
         let cpu = started.elapsed().saturating_sub(capture_cpu);
         tracing::trace!(
@@ -623,13 +787,6 @@ fn draw(
             animating = state.animating(),
             "queued"
         );
-        let first = match &mut state.backend {
-            Some(Backend::Udev(data)) => data
-                .outputs
-                .get_mut(&id)
-                .is_some_and(|s| std::mem::take(&mut s.first_frame)),
-            _ => false,
-        };
         if first {
             tracing::debug!(
                 target: "pila::frames",
@@ -647,6 +804,7 @@ fn draw(
             if let Some(spare) = spare {
                 state.record_spare(&output, spare);
             }
+            state.record_queue(&output, queue);
             state.record_frame(&output, cpu);
             if let Some(gpu) = gpu {
                 state.watch_gpu(&output, gpu);
@@ -674,19 +832,21 @@ pub(super) fn frame_finish(
     let Some(surface) = data.outputs.get_mut(&id) else {
         return;
     };
-    surface.frame_pending = false;
-    // A gamma change's vblank (`gamma.rs`), not a frame's: nothing new was
-    // shown, and `last_vblank` stays the last frame's, so a running
-    // animation counts this refresh as missed.
-    if std::mem::take(&mut surface.gamma_in_flight) {
-        render_output(state, id, true);
+    // Every commit on its way sets it (a frame, `queue_frame`; a gamma
+    // change): one that didn't is from before the CRTC was cleared and set
+    // up again (an output turned off and on at once, `retrain_bad_links`),
+    // delivered late. Taken for the new setup's, it would mark a frame not
+    // yet queued as shown, or confirm a lock before its frame is.
+    if !std::mem::take(&mut surface.crtc_state.frame_pending) {
+        debug!(
+            name = surface.output.name(),
+            "a vblank from before the output was set up again: ignored"
+        );
         return;
     }
-    if surface.lock_frame == LockFrame::Queued {
-        surface.lock_frame = LockFrame::Shown;
-    }
-
-    let frame_duration = crate::frame_stats::refresh_period(&surface.output);
+    // The same, read only once the new setup had queued a frame: stamped
+    // before that commit. Its own event is still to come.
+    let stamped = flip_time(metadata);
     // The frame was flipped at once, not at a vblank (`tearing.rs`): it has
     // no place on the grid of refreshes, so it misses none and isn't late.
     let torn = surface.drm_output.as_ref().is_some_and(|drm_output| {
@@ -694,26 +854,51 @@ pub(super) fn frame_finish(
             frame.is_some_and(|frame| frame.presentation_mode == PresentationMode::Async)
         })
     });
+    if flip_predates_commit(stamped, surface.crtc_state.committed_at, torn) {
+        surface.crtc_state.frame_pending = true;
+        info!(
+            name = surface.output.name(),
+            stamped_us = stamped.map(|t| t.as_micros() as u64),
+            committed_us = surface
+                .crtc_state
+                .committed_at
+                .map(|t| t.as_micros() as u64),
+            "a page flip from before the commit in flight: ignored"
+        );
+        return;
+    }
+    // A gamma change's vblank (`gamma.rs`), not a frame's: nothing new was
+    // shown, and `last_vblank` stays the last frame's, so a running
+    // animation counts this refresh as missed.
+    if std::mem::take(&mut surface.crtc_state.gamma_in_flight) {
+        render_output(state, id, true);
+        return;
+    }
+    if surface.crtc_state.lock_frame == LockFrame::Queued {
+        surface.crtc_state.lock_frame = LockFrame::Shown;
+    }
+
+    let frame_duration = crate::frame_stats::refresh_period(&surface.output);
     // The kernel's vblank timestamp, when it gives a monotonic one.
-    let hw_time = metadata.as_ref().and_then(|m| match m.time {
-        DrmEventTime::Monotonic(time) if !time.is_zero() => Some(time),
-        _ => None,
-    });
-    let seq = metadata.as_ref().map_or(0, |m| m.sequence as u64);
+    let hw_time = stamped;
+    // The vblank's number, when the kernel gives one.
+    let seq = metadata.as_ref().map(|m| m.sequence as u64);
     // While an animation runs every vblank should show a new frame: the
     // vblanks since the last frame shown, beyond one, were missed (if it's
     // still running: the pause after one ends doesn't count).
-    let missed = match metadata.is_some().then_some(surface.last_vblank).flatten() {
-        Some(last) if !torn => missed_refreshes(last, seq, surface.back_to_back && animating),
+    let missed = match (surface.crtc_state.last_vblank, seq) {
+        (Some(last), Some(seq)) if !torn => {
+            missed_refreshes(last, seq, surface.crtc_state.back_to_back && animating)
+        }
         _ => 0,
     };
     // A frame asked for in time to show at a vblank, shown at a later one
     // (`frame_stats::late_refreshes`). With adaptive sync vblanks have no
     // fixed grid to measure by.
     let shown = hw_time.unwrap_or_else(|| now.into());
-    let request = surface.queued_request.take();
+    let request = surface.crtc_state.queued_request.take();
     let late = request
-        .filter(|_| !surface.presented_variable && !torn)
+        .filter(|_| !surface.crtc_state.presented_variable && !torn)
         .map_or(0, |r| {
             crate::frame_stats::late_refreshes(r.at, r.after, r.vblank, shown, frame_duration)
         });
@@ -734,7 +919,7 @@ pub(super) fn frame_finish(
     }
     // A frame held to be drawn late (`render_late.rs`) that still came late:
     // that output draws at once for a while.
-    if std::mem::take(&mut surface.queued_held) && (late > 0 || missed > 0) {
+    if std::mem::take(&mut surface.crtc_state.queued_held) && (late > 0 || missed > 0) {
         surface.render_timing.showed_late(now.into());
         debug!(
             target: "pila::frames",
@@ -742,17 +927,17 @@ pub(super) fn frame_finish(
             "render late: a held frame came late; drawing at once for a while"
         );
     }
-    surface.torn = torn;
+    surface.crtc_state.torn = torn;
     // From the first redraw asked for with something new to the vblank that
     // showed it (`frame_stats.rs`, latency).
     let latency = request.map(|r| shown.saturating_sub(r.at));
-    surface.last_vblank = metadata.is_some().then_some(seq);
+    surface.crtc_state.last_vblank = seq;
     // The time of a torn flip isn't a vblank's: the grid the next vblank is
     // reckoned from (`idle_until`, `commit_pacing`) stays the last one's.
     if !torn || surface.last_vblank_time.is_none() {
         surface.last_vblank_time = Some(hw_time.unwrap_or_else(|| now.into()));
     }
-    tracing::trace!(target: "pila::frames", output = surface.output.name(), seq, missed, torn, "shown");
+    tracing::trace!(target: "pila::frames", output = surface.output.name(), ?seq, missed, torn, "shown");
     let output = surface.output.clone();
     let vsync = if torn {
         wp_presentation_feedback::Kind::empty()
@@ -781,8 +966,8 @@ pub(super) fn frame_finish(
     } else {
         Refresh::fixed(frame_duration)
     };
-    if variable != surface.presented_variable {
-        surface.presented_variable = variable;
+    if variable != surface.crtc_state.presented_variable {
+        surface.crtc_state.presented_variable = variable;
         debug!(
             target: "pila::frames",
             name = surface.output.name(),
@@ -792,7 +977,7 @@ pub(super) fn frame_finish(
     }
     match drm_output.frame_submitted() {
         Ok(Some(mut feedback)) => {
-            feedback.presented(time, refresh, seq, flags);
+            feedback.presented(time, refresh, seq.unwrap_or(0), flags);
         }
         Ok(None) | Err(FrameError::EmptyFrame) => {}
         Err(err) => warn!(?err, "frame submission failed"),
@@ -817,9 +1002,44 @@ pub(super) fn frame_finish(
         if let Some(surface) = data.outputs.get_mut(&id) {
             // A frame held to be drawn late (`render_late.rs`) is on its
             // way too.
-            let on_its_way = surface.frame_pending || surface.render_at.is_some();
-            surface.back_to_back = back_to_back(animating, on_its_way);
+            let on_its_way =
+                surface.crtc_state.frame_pending || surface.crtc_state.render_at.is_some();
+            surface.crtc_state.back_to_back = back_to_back(animating, on_its_way);
         }
+    }
+}
+
+/// The kernel's timestamp of a page flip event, when it gives a monotonic one.
+fn flip_time(metadata: &Option<DrmEventMetadata>) -> Option<Duration> {
+    metadata.as_ref().and_then(|m| match m.time {
+        DrmEventTime::Monotonic(time) if !time.is_zero() => Some(time),
+        _ => None,
+    })
+}
+
+/// How far before its commit a page flip's timestamp may be and still be
+/// its own: none should (the flip shows at a vblank after the commit, and
+/// is stamped then), but a driver stamping a vblank's start could, for a
+/// commit made within it. An older commit's event is from before the CRTC
+/// was set up again, a modeset and a render earlier.
+const FLIP_STAMP_SLACK: Duration = Duration::from_millis(1);
+
+/// Whether a page flip event `stamped` then (monotonic, if the kernel gave
+/// a time) is from before the commit in flight, made at `committed`: an
+/// event of the CRTC's setup before it was cleared and set up again
+/// (`retrain_bad_links`, an output turned off and on), read only after the
+/// new setup queued its frame. Smithay's event names only the CRTC.
+/// Taken for the new commit's, it would show a frame that isn't yet, and
+/// its own event would then be ignored. A torn flip is stamped with the
+/// vblank before it, so says nothing.
+fn flip_predates_commit(
+    stamped: Option<Duration>,
+    committed: Option<Duration>,
+    torn: bool,
+) -> bool {
+    match (stamped, committed) {
+        (Some(stamped), Some(committed)) if !torn => stamped + FLIP_STAMP_SLACK < committed,
+        _ => false,
     }
 }
 
@@ -852,7 +1072,6 @@ fn idle_wait(
     now: Duration,
     content: crate::redraw::Content,
     idle_streak: u32,
-    frame_pending: bool,
     lock_pending: bool,
 ) -> Option<Duration> {
     let until = idle_until.filter(|until| now < *until)?;
@@ -866,7 +1085,7 @@ fn idle_wait(
         Content::Client => idle_streak <= 1,
         Content::Maybe => false,
     };
-    (!surely_new && !frame_pending && !lock_pending).then(|| until - now)
+    (!surely_new && !lock_pending).then(|| until - now)
 }
 
 /// How many redraws in a row may find nothing new before even a change of
@@ -931,7 +1150,7 @@ pub(super) fn maybe_confirm_lock(state: &mut Pila) {
     let outputs = data
         .outputs
         .values()
-        .map(|surface| (surface.drm_output.is_some(), surface.lock_frame));
+        .map(|surface| (surface.drm_output.is_some(), surface.crtc_state.lock_frame));
     if lock_shown(outputs) {
         state.confirm_lock();
     }
@@ -948,10 +1167,85 @@ fn lock_shown(outputs: impl IntoIterator<Item = (bool, LockFrame)>) -> bool {
         .all(|(_, frame)| frame == LockFrame::Shown)
 }
 
+/// The render a frame's scanout must wait for when KMS can't be told to
+/// (`RenderFrameResult::needs_sync`: legacy KMS, NVIDIA drivers before
+/// 560.35.03, a fence that can't be exported as a sync file).
+fn render_to_wait_for<B: smithay::backend::allocator::Buffer, F, E>(
+    result: &smithay::backend::drm::compositor::RenderFrameResult<'_, B, F, E>,
+) -> Option<smithay::backend::renderer::sync::SyncPoint>
+where
+    F: smithay::backend::drm::Framebuffer,
+{
+    match &result.primary_element {
+        PrimaryPlaneElement::Swapchain(element) if result.needs_sync() => {
+            Some(element.sync.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Wait for a frame's render before queueing it where KMS can't
+/// (`render_to_wait_for`), as Smithay's own output manager does: else the
+/// scanout may show it half drawn. A refresh period at most, so a GPU that
+/// stops answering doesn't hold the event loop longer; the frame is queued
+/// then, late anyway. The one wait on the event loop the performance rules
+/// accept (CLAUDE.md): queueing from the fence's own event source would
+/// need a fence exported as a sync file, which some of these drivers don't
+/// give, and it's only there.
+fn wait_for_render(output: &Output, sync: &smithay::backend::renderer::sync::SyncPoint) {
+    use smithay::backend::egl::fence::EGLFence;
+    let Some(fence) = sync.get::<EGLFence>() else {
+        return;
+    };
+    let bound = crate::frame_stats::refresh_period(output);
+    let started = std::time::Instant::now();
+    let done = fence.client_wait(Some(bound), false).unwrap_or(false);
+    let waited = started.elapsed();
+    if done {
+        tracing::trace!(
+            target: "pila::frames",
+            output = output.name(),
+            wait_ms = waited.as_secs_f64() * 1000.0,
+            "waited for the render to queue it"
+        );
+    } else {
+        warn!(
+            output = output.name(),
+            wait_ms = waited.as_secs_f64() * 1000.0,
+            "the render isn't done after a refresh period: queued anyway"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::redraw::Content;
+
+    /// A commit whose vblank is a second late is said lost, once; one just
+    /// made, or none in flight, says nothing.
+    #[test]
+    fn a_lost_page_flip_is_logged_once() {
+        let output = smithay::output::Output::new(
+            "DP-1".into(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mut crtc = super::super::CrtcState::default();
+        flip_overdue(&output, &mut crtc);
+        assert!(!crtc.overdue_logged, "nothing in flight");
+        crtc.pending_since = Some(std::time::Instant::now());
+        flip_overdue(&output, &mut crtc);
+        assert!(!crtc.overdue_logged, "just made");
+        crtc.pending_since = std::time::Instant::now().checked_sub(Duration::from_secs(2));
+        flip_overdue(&output, &mut crtc);
+        assert!(crtc.overdue_logged, "two seconds late");
+    }
 
     #[test]
     fn a_clients_buffer_takes_the_primary_plane_only_with_direct_scanout() {
@@ -965,6 +1259,54 @@ mod tests {
             assert!(flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT));
             assert!(!flags.contains(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT));
         }
+    }
+
+    /// A client's buffer whose direct scanout failed in the commit keeps the
+    /// output composited while its element shows it, and only then: the
+    /// client's next buffer, or the element gone, tries scanout again.
+    #[test]
+    fn a_buffer_whose_scanout_failed_is_drawn_until_the_client_attaches_another() {
+        let (game, cursor) = (Id::new(), Id::new());
+        let mut commit = CommitCounter::default();
+        let failed = FailedScanout {
+            id: game.clone(),
+            commit,
+        };
+        let other = CommitCounter::default();
+        assert!(scanout_still_failed(
+            &failed,
+            [(&cursor, other), (&game, commit)].into_iter()
+        ));
+        commit.increment();
+        assert!(
+            !scanout_still_failed(&failed, [(&cursor, other), (&game, commit)].into_iter()),
+            "the client attached another buffer"
+        );
+        assert!(
+            !scanout_still_failed(&failed, [(&cursor, other)].into_iter()),
+            "the window is gone"
+        );
+    }
+
+    /// A page flip event stamped before the commit in flight is an older
+    /// commit's (from before the CRTC was set up again); one stamped after
+    /// it, or without a time, or torn (stamped with the vblank before), is
+    /// taken as the commit's own.
+    #[test]
+    fn a_page_flip_stamped_before_the_commit_in_flight_is_an_older_ones() {
+        let ms = Duration::from_millis;
+        let committed = Some(ms(10_000));
+        assert!(flip_predates_commit(Some(ms(9_950)), committed, false));
+        assert!(!flip_predates_commit(Some(ms(10_016)), committed, false));
+        // A driver stamping the start of the vblank the commit was made in.
+        assert!(!flip_predates_commit(
+            Some(ms(10_000) - Duration::from_micros(500)),
+            committed,
+            false
+        ));
+        assert!(!flip_predates_commit(Some(ms(9_950)), committed, true));
+        assert!(!flip_predates_commit(None, committed, false));
+        assert!(!flip_predates_commit(Some(ms(9_950)), None, false));
     }
 
     #[test]
@@ -1004,25 +1346,15 @@ mod tests {
         // before the vblank at 116: the next waits until 124.
         let until = Some(idle_until(Some(ms(100)), ms(110), period));
         // A client's new frame at 111 is drawn at once, in time for 116.
-        assert_eq!(
-            idle_wait(until, ms(111), Content::Client, 1, false, false),
-            None
-        );
+        assert_eq!(idle_wait(until, ms(111), Content::Client, 1, false), None);
         // A redraw that may bring nothing (a commit with no new picture) waits.
         assert_eq!(
-            idle_wait(until, ms(111), Content::Maybe, 1, false, false),
+            idle_wait(until, ms(111), Content::Maybe, 1, false),
             Some(ms(13))
         );
-        // Nor does anything wait with a frame in flight (its vblank draws
-        // it) or a lock waiting for its frame.
-        assert_eq!(
-            idle_wait(until, ms(111), Content::Maybe, 1, true, false),
-            None
-        );
-        assert_eq!(
-            idle_wait(until, ms(111), Content::Maybe, 1, false, true),
-            None
-        );
+        // Nor does anything wait with a lock waiting for its frame (with a
+        // frame in flight, `prepare` doesn't ask: its vblank draws it).
+        assert_eq!(idle_wait(until, ms(111), Content::Maybe, 1, true), None);
     }
 
     #[test]
@@ -1033,16 +1365,13 @@ mod tests {
         // once; if that found nothing either, the next waits like the rest:
         // a client sending what shows nowhere (covered, say) in a loop of
         // fifo barriers can't make an output redraw as fast as it loops.
+        assert_eq!(idle_wait(until, ms(111), Content::Client, 1, false), None);
         assert_eq!(
-            idle_wait(until, ms(111), Content::Client, 1, false, false),
-            None
-        );
-        assert_eq!(
-            idle_wait(until, ms(111), Content::Client, 2, false, false),
+            idle_wait(until, ms(111), Content::Client, 2, false),
             Some(ms(13))
         );
         assert_eq!(
-            idle_wait(until, ms(111), Content::Client, 5, false, false),
+            idle_wait(until, ms(111), Content::Client, 5, false),
             Some(ms(13))
         );
         // The streak starts over with each wait (once per refresh), and
@@ -1053,15 +1382,12 @@ mod tests {
         assert_eq!(idle_streak(5, false, false, false), 5);
         // A change of Pila's own (an animation starting, a window moved)
         // never waits: it shows, whatever came before.
-        assert_eq!(
-            idle_wait(until, ms(111), Content::Sure, 5, false, false),
-            None
-        );
+        assert_eq!(idle_wait(until, ms(111), Content::Sure, 5, false), None);
         // Unless it keeps finding nothing (something of Pila's asking in a
         // loop for what shows elsewhere): then even it waits, so no output
         // redraws with nothing new more than a few times a refresh.
         assert_eq!(
-            idle_wait(until, ms(111), Content::Sure, SURE_STREAK, false, false),
+            idle_wait(until, ms(111), Content::Sure, SURE_STREAK, false),
             Some(ms(13))
         );
     }

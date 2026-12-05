@@ -21,25 +21,19 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::{SolidColorBuffer, SolidColorRenderElement},
-                surface::WaylandSurfaceRenderElement,
-                utils::RescaleRenderElement,
-                AsRenderElements, Kind,
-            },
-            gles::GlesRenderer,
+    backend::renderer::{
+        element::{
+            memory::MemoryRenderBuffer, solid::SolidColorBuffer,
+            surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement, AsRenderElements,
         },
+        gles::GlesRenderer,
     },
     desktop::Window,
     reexports::calloop::{
         timer::{TimeoutAction, Timer},
         RegistrationToken,
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 
 use crate::{
@@ -66,27 +60,39 @@ pub const TILE: (i32, i32) = (
 /// Between tiles, and around them all.
 pub const SPACING: i32 = 4;
 pub const PADDING: i32 = 12;
-/// The panel's border.
-const BORDER: i32 = 1;
 
 /// The switcher while a switch goes on.
 #[derive(Default)]
 pub struct SwitcherView {
-    /// Shown: the switch went on past `DELAY`.
-    shown: bool,
-    /// The delay of the switch in progress.
-    timer: Option<RegistrationToken>,
+    phase: Phase,
     /// Where the panel was last drawn, redrawn when it changes or goes.
     drawn: Option<Rectangle<i32, Logical>>,
     buffers: Rc<RefCell<Buffers>>,
+}
+
+/// Where the switcher is in a switch.
+#[derive(Default)]
+enum Phase {
+    /// No switch, or it's ending.
+    #[default]
+    Hidden,
+    /// A switch began: shown once `DELAY` is over, by this timer.
+    Waiting(RegistrationToken),
+    /// Shown: the switch went on past `DELAY`.
+    Shown,
+}
+
+impl SwitcherView {
+    pub fn shown(&self) -> bool {
+        matches!(self.phase, Phase::Shown)
+    }
 }
 
 /// Kept between frames while it's shown: an unchanged switcher adds no
 /// damage.
 #[derive(Default)]
 struct Buffers {
-    background: Option<SolidColorBuffer>,
-    border: Option<SolidColorBuffer>,
+    frame: crate::panel::FrameBuffers,
     selected: Option<SolidColorBuffer>,
     /// Each tile's preview texture, by window (a handful: a list).
     previews: Vec<(Window, OffscreenWindow)>,
@@ -101,6 +107,9 @@ pub struct SceneTile {
     pub rect: Rectangle<i32, Logical>,
     pub selected: bool,
     pub title: String,
+    /// In a capture's scene, its window is blocked out of captures
+    /// (`block_out::mark`): a black box where its preview is, no title.
+    pub blocked_out: bool,
 }
 
 /// What `Pila::scene` gives the renderer of the switcher shown.
@@ -143,7 +152,7 @@ pub fn panel_size(tiles: usize) -> Size<i32, Logical> {
 
 /// A title as a tile shows it: one line, control characters dropped; the
 /// app id where the window has no title.
-fn caption(title: &str, app_id: &str) -> String {
+pub(crate) fn caption(title: &str, app_id: &str) -> String {
     let title: String = title.chars().filter(|c| !c.is_control()).collect();
     if title.trim().is_empty() {
         app_id.to_string()
@@ -158,33 +167,30 @@ impl Pila {
     /// changes, gone with it.
     pub(crate) fn switcher_view_changed(&mut self) {
         if self.windows.switch.is_none() {
-            if let Some(timer) = self.switcher_view.timer.take() {
+            if let Phase::Waiting(timer) = std::mem::take(&mut self.switcher_view.phase) {
                 self.loop_handle.remove(timer);
             }
-            self.switcher_view.shown = false;
             *self.switcher_view.buffers.borrow_mut() = Buffers::default();
             self.redraw_switcher_view();
             return;
         }
-        if self.switcher_view.shown {
-            self.redraw_switcher_view();
-            return;
-        }
-        if self.switcher_view.timer.is_some() {
-            return;
+        match self.switcher_view.phase {
+            Phase::Shown => return self.redraw_switcher_view(),
+            Phase::Waiting(_) => return,
+            Phase::Hidden => {}
         }
         let timer = Timer::from_duration(DELAY);
-        self.switcher_view.timer = self
-            .loop_handle
-            .insert_source(timer, |_, _, state| {
-                state.switcher_view.timer = None;
-                if state.windows.switch.is_some() && !state.is_locked() {
-                    state.switcher_view.shown = true;
-                    state.redraw_switcher_view();
-                }
-                TimeoutAction::Drop
-            })
-            .ok();
+        let inserted = self.loop_handle.insert_source(timer, |_, _, state| {
+            state.switcher_view.phase = Phase::Hidden;
+            if state.windows.switch.is_some() && !state.is_locked() {
+                state.switcher_view.phase = Phase::Shown;
+                state.redraw_switcher_view();
+            }
+            TimeoutAction::Drop
+        });
+        if let Ok(timer) = inserted {
+            self.switcher_view.phase = Phase::Waiting(timer);
+        }
     }
 
     /// Redraw where the panel was and where it is now.
@@ -192,7 +198,7 @@ impl Pila {
         if let Some(rect) = self.switcher_view.drawn.take() {
             self.queue_redraw_rect(rect);
         }
-        if !self.switcher_view.shown {
+        if !self.switcher_view.shown() {
             return;
         }
         if let Some((rect, ..)) = self.switcher_layout() {
@@ -203,7 +209,7 @@ impl Pila {
 
     /// A window committed: its tile is redrawn if it's shown.
     pub(crate) fn switcher_view_committed(&mut self, window: &Window) {
-        if !self.switcher_view.shown {
+        if !self.switcher_view.shown() {
             return;
         }
         let tile = self
@@ -218,15 +224,8 @@ impl Pila {
     fn switcher_layout(&self) -> Option<(Rectangle<i32, Logical>, Vec<SceneTile>, String)> {
         let switch = self.windows.switch.as_ref()?;
         let (order, index) = switch.order();
-        let output = switch
-            .output()
-            .and_then(|name| self.space.outputs().find(|o| o.name() == name))
-            .or_else(|| self.space.outputs().next())?
-            .clone();
-        let area = self.space.output_geometry(&output)?;
-        let size = panel_size(order.len());
-        let loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
-        let rect = Rectangle::new(loc, size);
+        let (output, area) = self.output_named_or_first(switch.output())?;
+        let rect = crate::panel::centered(area, panel_size(order.len()));
         let rows = order.len().div_ceil(COLUMNS);
         let first = first_shown(rows, ROWS, Some(index / COLUMNS));
         let tiles = order
@@ -237,7 +236,7 @@ impl Pila {
             .map(|(i, window)| {
                 let shown = i - first * COLUMNS;
                 let (column, row) = ((shown % COLUMNS) as i32, (shown / COLUMNS) as i32);
-                let at = loc
+                let at = rect.loc
                     + Point::from((
                         PADDING + column * (TILE.0 + SPACING),
                         PADDING + row * (TILE.1 + SPACING),
@@ -250,6 +249,7 @@ impl Pila {
                         &crate::foreign_toplevel::title(window),
                         &crate::foreign_toplevel::app_id(window),
                     ),
+                    blocked_out: false,
                 }
             })
             .collect();
@@ -258,7 +258,7 @@ impl Pila {
 
     /// The switcher for `Pila::scene`, while it's shown.
     pub(crate) fn scene_switcher(&self) -> Option<SceneSwitcher> {
-        if !self.switcher_view.shown {
+        if !self.switcher_view.shown() {
             return None;
         }
         let (rect, tiles, output) = self.switcher_layout()?;
@@ -266,10 +266,7 @@ impl Pila {
             output,
             rect,
             tiles,
-            rounding: (self.config.corner_radius > 0).then_some((
-                f64::from(self.config.corner_radius),
-                self.config.rounded_corners,
-            )),
+            rounding: crate::panel::rounding(&self.config),
             buffers: self.switcher_view.buffers.clone(),
         })
     }
@@ -277,7 +274,7 @@ impl Pila {
     /// Whether the switcher is shown at `location` (global): nothing under
     /// it gets the pointer.
     pub fn switcher_view_covers(&self, location: Point<f64, Logical>) -> bool {
-        self.switcher_view.shown
+        self.switcher_view.shown()
             && self
                 .switcher_layout()
                 .is_some_and(|(rect, ..)| rect.to_f64().contains(location))
@@ -286,7 +283,7 @@ impl Pila {
     /// The window of the tile at `location` (global), if the switcher is
     /// shown there.
     pub fn switcher_view_window_at(&self, location: Point<f64, Logical>) -> Option<Window> {
-        if !self.switcher_view.shown {
+        if !self.switcher_view.shown() || self.is_locked() {
             return None;
         }
         let (_, tiles, _) = self.switcher_layout()?;
@@ -301,7 +298,7 @@ impl Pila {
         match self.scene_switcher() {
             None => serde_json::json!({ "shown": false }),
             Some(view) => {
-                let rect = |r: Rectangle<i32, Logical>| serde_json::json!({ "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h });
+                let rect = crate::introspect::rect;
                 serde_json::json!({
                     "shown": true,
                     "output": view.output,
@@ -317,15 +314,6 @@ impl Pila {
     }
 }
 
-/// An opaque version of a premultiplied color.
-pub(crate) fn opaque(color: [f32; 4]) -> [f32; 4] {
-    let a = color[3];
-    if a <= 0.0 {
-        return [0.0, 0.0, 0.0, 1.0];
-    }
-    [color[0] / a, color[1] / a, color[2] / a, 1.0]
-}
-
 /// The switcher's elements, front to back, relative to `origin`.
 pub fn elements(
     renderer: &mut GlesRenderer,
@@ -336,150 +324,113 @@ pub fn elements(
 ) -> Vec<PilaRenderElement> {
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
-    let buffer_scale = crate::scale::buffer_scale(scale);
-    let physical = |loc: Point<i32, Logical>| -> Point<i32, Physical> {
-        (loc - origin).to_physical_precise_round(scale)
-    };
-    let solid = |slot: &mut Option<SolidColorBuffer>, size: Size<i32, Logical>, color: [f32; 4]| {
-        let buffer = slot.get_or_insert_with(|| SolidColorBuffer::new(size, color));
-        buffer.update(size, color);
-        buffer.clone()
-    };
-    let rgb = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
     let mut elements = Vec::new();
-    // Textures of windows no longer shown go.
+    // Textures of windows no longer shown go (a blocked one's stays).
     buffers
         .previews
         .retain(|(window, _)| view.tiles.iter().any(|t| &t.window == window));
 
     for tile in &view.tiles {
-        // The title, under the preview.
-        let color = if tile.selected {
-            colors.hover_icon
-        } else {
-            colors.icon
-        };
-        let width = PREVIEW.0;
-        let key = (tile.title.clone(), buffer_scale, tile.selected);
-        let title = match buffers.titles.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => Some(entry.into_mut()),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                crate::text::render_title(&tile.title, color, width, CAPTION, buffer_scale).map(
-                    |text| {
-                        slot.insert(MemoryRenderBuffer::from_slice(
-                            &text.pixels,
-                            Fourcc::Argb8888,
-                            (text.width, CAPTION * buffer_scale),
-                            buffer_scale,
-                            Transform::Normal,
-                            None,
-                        ))
-                    },
-                )
-            }
-        };
-        if let Some(buffer) = title {
-            let at =
-                tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING + PREVIEW.1 + CAPTION_GAP));
-            let loc = (at - origin).to_f64().to_physical(scale);
-            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                loc,
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            ) {
-                elements.push(PilaRenderElement::Memory(element));
-            }
-        }
-        // The preview.
         let area = Rectangle::new(
             tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING)),
             PREVIEW.into(),
         );
-        if let Some(element) = preview(
-            renderer,
-            &mut buffers.previews,
-            &tile.window,
-            area,
-            origin,
-            scale,
-        ) {
-            elements.push(element);
+        if tile.blocked_out {
+            elements.push(crate::block_out::preview_element(
+                renderer,
+                &tile.window,
+                area,
+                origin,
+                scale,
+            ));
+        } else {
+            tile_elements(
+                renderer,
+                buffers,
+                tile,
+                area,
+                colors,
+                origin,
+                scale,
+                &mut elements,
+            );
         }
         if tile.selected {
-            let buffer = solid(
+            let buffer = crate::panel::solid_buffer(
                 &mut buffers.selected,
                 tile.rect.size,
-                opaque(colors.snap_preview),
+                crate::panel::accent(colors),
             );
-            elements.push(PilaRenderElement::Solid(
-                SolidColorRenderElement::from_buffer(
-                    &buffer,
-                    physical(tile.rect.loc),
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                ),
+            elements.push(crate::render::solid_element(
+                renderer,
+                buffer,
+                tile.rect.loc - origin,
+                None,
+                1.0,
+                scale,
             ));
         }
     }
-    // The panel and one pixel around it, with the windows' corners (the
-    // border's a pixel wider, to follow the curve), if their shaders
-    // compiled; else square.
-    let shaders = view
-        .rounding
-        .and_then(|_| crate::rounded::Shaders::get(renderer));
-    let shaped = |element: SolidColorRenderElement, grow: i32| match (view.rounding, &shaders) {
-        (Some((radius, corners)), Some(shaders)) => {
-            PilaRenderElement::RoundedSolid(crate::rounded::RoundedSolid::new(
-                element,
-                shaders,
-                radius + f64::from(grow),
-                corners,
-                scale,
-            ))
-        }
-        _ => PilaRenderElement::Solid(element),
-    };
-    let background = solid(
-        &mut buffers.background,
-        view.rect.size,
-        opaque(colors.bar_inactive),
-    );
-    elements.push(shaped(
-        SolidColorRenderElement::from_buffer(
-            &background,
-            physical(view.rect.loc),
-            scale,
-            1.0,
-            Kind::Unspecified,
-        ),
-        0,
-    ));
-    let outer = Rectangle::new(
-        view.rect.loc - Point::from((BORDER, BORDER)),
-        view.rect.size + Size::from((2 * BORDER, 2 * BORDER)),
-    );
-    let border = solid(&mut buffers.border, outer.size, rgb(colors.hover));
-    elements.push(shaped(
-        SolidColorRenderElement::from_buffer(
-            &border,
-            physical(outer.loc),
-            scale,
-            1.0,
-            Kind::Unspecified,
-        ),
-        BORDER,
+    elements.extend(crate::panel::frame(
+        renderer,
+        &mut buffers.frame,
+        view.rect,
+        view.rounding,
+        colors,
+        origin,
+        scale,
     ));
     elements
 }
 
+/// A tile's title, under its preview in `area`, and the preview, front to
+/// back, onto `elements`.
+#[allow(clippy::too_many_arguments)]
+fn tile_elements(
+    renderer: &mut GlesRenderer,
+    buffers: &mut Buffers,
+    tile: &SceneTile,
+    area: Rectangle<i32, Logical>,
+    colors: &Colors,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+    elements: &mut Vec<PilaRenderElement>,
+) {
+    // The title, under the preview.
+    let color = if tile.selected {
+        colors.hover_icon
+    } else {
+        colors.icon
+    };
+    let at = tile.rect.loc + Point::from((TILE_PADDING, TILE_PADDING + PREVIEW.1 + CAPTION_GAP));
+    let buffer_scale = crate::scale::buffer_scale(scale);
+    elements.extend(crate::panel::label(
+        renderer,
+        &mut buffers.titles,
+        (tile.title.clone(), buffer_scale, tile.selected),
+        &tile.title,
+        color,
+        (PREVIEW.0, CAPTION),
+        at,
+        origin,
+        scale,
+    ));
+    // The preview.
+    if let Some(element) = preview(
+        renderer,
+        &mut buffers.previews,
+        &tile.window,
+        area,
+        origin,
+        scale,
+    ) {
+        elements.push(element);
+    }
+}
+
 /// `window` drawn into its preview's texture, scaled to fit `area` (never
 /// grown) and centered in it: the texture redrawn where the window changed.
-fn preview(
+pub(crate) fn preview(
     renderer: &mut GlesRenderer,
     previews: &mut Vec<(Window, OffscreenWindow)>,
     window: &Window,
@@ -498,10 +449,7 @@ fn preview(
         ((f64::from(geometry.size.w) * fit).round() as i32).max(1),
         ((f64::from(geometry.size.h) * fit).round() as i32).max(1),
     ));
-    let rect = Rectangle::new(
-        area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2)),
-        size,
-    );
+    let rect = crate::panel::centered(area, size);
     let size_now = crate::render::texture_size(rect, scale);
     let index = match previews.iter().position(|(w, _)| w == window) {
         Some(i) if previews[i].1.fits(rect, scale) => i,

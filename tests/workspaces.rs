@@ -96,6 +96,67 @@ fn mod_shift_page_keys_move_the_window() {
     assert_eq!(pila.state()["workspace"], 2);
 }
 
+/// `move-to-workspace <n> follow` moves the focused window and goes along
+/// with it: the view is on that workspace, the window still focused; the
+/// other windows stay where they were.
+#[test]
+fn moving_a_window_with_follow_takes_the_view_along() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+F2\" = \"move-to-workspace 3 follow\"\n\
+         \"Mod+F3\" = \"move-to-workspace-prev follow\"\n",
+    );
+    let client = pila.client();
+    client.window("b").create();
+    pila.wait_focus("b");
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+F2");
+    let state = pila.wait("on 3 with a", |s| {
+        s["workspace"] == 3 && s["focused"] == "a"
+    });
+    assert_eq!(window_in(&state, "a").unwrap()["workspace"], 3);
+    assert_eq!(window_in(&state, "b").unwrap()["workspace"], 1);
+    pila.combo("Super+F3");
+    let state = pila.wait("on 2 with a", |s| {
+        s["workspace"] == 2 && s["focused"] == "a"
+    });
+    assert_eq!(window_in(&state, "a").unwrap()["workspace"], 2);
+}
+
+/// `workspace back` goes to the workspace shown before this one, and
+/// again back: a toggle between the last two. With none before, nothing.
+/// `move-to-workspace back` sends the window there.
+#[test]
+fn workspace_back_toggles_between_the_last_two() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+F1\" = \"workspace back\"\n\
+         \"Mod+F2\" = \"move-to-workspace back\"\n",
+    );
+    pila.combo("Super+F1");
+    pila.stays("still on 1", std::time::Duration::from_millis(200), |s| {
+        s["workspace"] == 1
+    });
+    pila.combo("Super+3");
+    pila.wait("3", |s| s["workspace"] == 3);
+    pila.combo("Super+1");
+    pila.wait("1", |s| s["workspace"] == 1);
+    pila.combo("Super+F1");
+    pila.wait("back on 3", |s| s["workspace"] == 3);
+    pila.combo("Super+F1");
+    pila.wait("back on 1", |s| s["workspace"] == 1);
+    pila.combo("Super+4");
+    pila.wait("4", |s| s["workspace"] == 4);
+    pila.combo("Super+F1");
+    pila.wait("back on 1 again", |s| s["workspace"] == 1);
+
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+F2");
+    let state = pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    assert_eq!(state["workspace"], 1);
+}
+
 /// Mod with a mouse wheel notch: down is the next workspace, up the
 /// previous; the window under the pointer never sees those notches. With no
 /// cooldown, every notch counts, two in one event too.
@@ -313,6 +374,84 @@ fn fewer_workspaces_after_a_reload_bring_windows_to_the_last_one() {
     assert_eq!(a["workspace"], 2);
 }
 
+/// The window on screen when its workspace goes comes along to the last one
+/// left, on screen: switching away first parked it on the workspace that
+/// went, out of reach.
+#[test]
+fn fewer_workspaces_bring_the_windows_on_screen_to_the_last_one() {
+    let mut pila = TestPila::with_config("workspaces = 4\n");
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+Shift+4");
+    pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    pila.combo("Super+4");
+    pila.wait_focus("a");
+    pila.write_config("workspaces = 2\n");
+    pila.wait("2 workspaces, on 2", |s| {
+        s["workspaces"] == 2 && s["workspace"] == 2
+    });
+    let state = pila.settle();
+    let a = window_in(&state, "a").unwrap();
+    assert_eq!(a["workspace"], 2);
+    assert_eq!(a["mapped"], true);
+    assert_eq!(state["focused"], "a");
+}
+
+/// The window that had the focus on a workspace that goes keeps it on the
+/// last one left, where another window already is: showing that workspace
+/// focuses its own window first, the most recent there.
+#[test]
+fn fewer_workspaces_keep_the_focus_on_the_window_that_came_along() {
+    let mut pila = TestPila::with_config("workspaces = 4\n");
+    let client = pila.client();
+    client.window("b").create();
+    pila.wait_focus("b");
+    pila.combo("Super+Shift+2");
+    pila.wait("b on 2", |s| window_in(s, "b").unwrap()["workspace"] == 2);
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+Shift+4");
+    pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    pila.combo("Super+4");
+    pila.wait_focus("a");
+    pila.write_config("workspaces = 2\n");
+    pila.wait("2 workspaces, on 2", |s| {
+        s["workspaces"] == 2 && s["workspace"] == 2
+    });
+    let state = pila.settle();
+    for app_id in ["a", "b"] {
+        let window = window_in(&state, app_id).unwrap();
+        assert_eq!(window["workspace"], 2, "{app_id}");
+        assert_eq!(window["mapped"], true, "{app_id}");
+    }
+    assert_eq!(state["focused"], "a");
+    let stack = |app_id| window_in(&state, app_id).unwrap()["stack"].as_i64();
+    assert!(stack("a") > stack("b"), "the focused window isn't on top");
+}
+
+/// The windows on screen stay on screen when their workspace goes: nothing
+/// slides, where a switch to another workspace slides them out. (Animated:
+/// the test config turns animations off.)
+#[test]
+fn fewer_workspaces_dont_slide_the_windows_that_come_along() {
+    let mut pila = TestPila::with_config("workspaces = 4\n[animations]\nenabled = true\n");
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_focus("a");
+    pila.combo("Super+Shift+4");
+    pila.wait("a on 4", |s| window_in(s, "a").unwrap()["workspace"] == 4);
+    pila.combo("Super+4");
+    pila.wait_focus("a");
+    pila.wait("the slide to 4 over", |s| s["animations"]["slide"] == false);
+    pila.write_config("workspaces = 2\n[animations]\nenabled = true\n");
+    let state = pila.wait("2 workspaces, on 2", |s| {
+        s["workspaces"] == 2 && s["workspace"] == 2
+    });
+    assert_eq!(state["animations"]["slide"], false, "the windows slid");
+    assert_eq!(pila.settle()["focused"], "a");
+}
+
 #[test]
 fn a_minimized_window_keeps_its_workspace() {
     let mut pila = TestPila::start();
@@ -330,4 +469,98 @@ fn a_minimized_window_keeps_its_workspace() {
     let state = pila.settle();
     assert!(state["focused"].is_null());
     assert_eq!(window_in(&state, "a").unwrap()["workspace"], 1);
+}
+
+/// Mod+dragging a window, Mod with a wheel notch goes to the next workspace
+/// and the window comes along, still in the drag; the window it was over
+/// stays behind and sees neither the notch nor a touchpad pinch made during
+/// the drag (the move's grab keeps them from the clients).
+#[test]
+fn a_window_dragged_with_mod_comes_along_to_the_workspace_the_wheel_picks() {
+    use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+    let mut pila = TestPila::with_config("workspaces = 2\n[input]\nwheel-binding-cooldown = 0\n");
+    let client = pila.client();
+    client.window("under").size(800, 600).create();
+    pila.wait_focus("under");
+    client.window("dragged").size(300, 200).create();
+    pila.wait_focus("dragged");
+    let gestures: ZwpPointerGesturesV1 = client.bind("zwp_pointer_gestures_v1", 3);
+    let pointer = client.lock().pointer.clone().expect("a pointer");
+    gestures.get_pinch_gesture(&pointer, &client.qh, "pinch".into());
+    client.flush();
+    client.roundtrip();
+    let (x, y, w, h) = rect(&pila.window("dragged")["geometry"]);
+    pila.move_to((x + w / 2) as f64, (y + h / 2) as f64);
+    pila.settle();
+    client.roundtrip();
+
+    pila.key_press("Super_L");
+    pila.press("left");
+    pila.wait("a move", |s| s["pointer"]["grab"] == "move");
+    pila.move_by(40.0, 20.0);
+    client.clear_events();
+    pila.scroll("wheel", 0.0, 1.0);
+    pila.wait("workspace 2", |s| s["workspace"] == 2);
+    pila.gesture(json!({ "kind": "pinch", "phase": "begin", "fingers": 2 }));
+    pila.gesture(json!({ "kind": "pinch", "phase": "end" }));
+    pila.move_by(10.0, 10.0);
+    let dragged_x = |s: &Value| {
+        s["windows"].as_array().and_then(|windows| {
+            let window = windows.iter().find(|w| w["app_id"] == "dragged")?;
+            Some(rect(&window["geometry"]).0)
+        })
+    };
+    pila.wait("still dragged, on 2", |s| {
+        s["pointer"]["grab"] == "move" && dragged_x(s) == Some(x + 50)
+    });
+    assert_eq!(pila.window("dragged")["workspace"], 2);
+    pila.release("left");
+    pila.key_release("Super_L");
+    pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
+    assert_eq!(pila.window("dragged")["workspace"], 2);
+    assert_eq!(pila.window("under")["workspace"], 1);
+    client.roundtrip();
+    let scrolled = |e: &Ev| matches!(e, Ev::Axis { .. } | Ev::AxisV120 { .. });
+    assert!(
+        !client.events().iter().any(scrolled),
+        "{:?}",
+        client.events()
+    );
+    assert!(
+        !client.has_logged("pinch", "Begin"),
+        "a pinch reached a window"
+    );
+}
+
+/// A token for a launch, as Pila hands a program it starts one: Mod+x
+/// writes it to `token` (on the workspace active then).
+const LAUNCH: &str =
+    "[bindings]\n\"Mod+x\" = \"spawn printf %s \\\"$XDG_ACTIVATION_TOKEN\\\" > $XDG_RUNTIME_DIR/token\"\n";
+
+/// An app launched on one workspace that opens its window after the user
+/// went to another (a slow app) opens it where it was launched, without
+/// taking the user there: GTK and Qt activate their first window with the
+/// launch's token, before it maps.
+#[test]
+fn a_window_opens_on_the_workspace_it_was_launched_from() {
+    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+    let mut pila = TestPila::with_config(LAUNCH);
+    pila.combo("Super+x");
+    let token = pila.wait_file("token");
+    pila.combo("Super+2");
+    pila.wait("on workspace 2", |s| s["workspace"] == 2);
+    let app = pila.client();
+    let activation: XdgActivationV1 = app.bind("xdg_activation_v1", 1);
+    app.window("slow")
+        .surface_before_commit(|surface| activation.activate(token.clone(), surface))
+        .create();
+    let state = pila.wait("the window on workspace 1", |s| {
+        window_in(s, "slow").is_some_and(|w| w["workspace"] == 1)
+    });
+    assert_eq!(state["workspace"], 2, "{state}");
+    assert!(state["focused"].is_null(), "{state}");
+    // Without a launch's token, a window opens where the user is.
+    app.window("here").create();
+    let state = pila.wait_focus("here");
+    assert_eq!(window_in(&state, "here").unwrap()["workspace"], 2);
 }

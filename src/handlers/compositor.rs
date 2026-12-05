@@ -24,13 +24,17 @@ use smithay::{
 
 use smithay::xwayland::XWaylandClientData;
 
-use crate::{state::ClientState, Pila};
+use crate::{clients::ClientState, Pila};
 
 impl CompositorHandler for Pila {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.protocols.compositor
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every client gets its data as it connects"
+    )]
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // Xwayland is a client too, with Smithay's own client data.
         if let Some(state) = client.get_data::<XWaylandClientData>() {
@@ -53,6 +57,10 @@ impl CompositorHandler for Pila {
         });
     }
 
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        crate::surface_limits::check_new_subsurface(surface, parent);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         // Where it showed before: a window that unmaps shows nowhere after.
         let before = self.surface_outputs(surface);
@@ -63,6 +71,8 @@ impl CompositorHandler for Pila {
             if let Some(window) = self.window_for_surface(&crate::redraw::root_surface(surface)) {
                 window.on_commit();
                 self.geometry_committed(&window);
+                self.fullscreen_committed(&window);
+                self.window_shape_committed(&window);
             }
         }
 
@@ -79,15 +89,29 @@ impl CompositorHandler for Pila {
         if let Some(window) = self.window_for_surface(&crate::redraw::root_surface(surface)) {
             self.switcher_view_committed(&window);
             self.overview_committed(&window);
+            self.share_picker_committed(&window);
         }
     }
 
     // Destroying a subsurface takes it off its parent at once, no commit
-    // needed (and a role's destruction may come with no commit either).
+    // needed (and a role's destruction may come with no commit either). A
+    // surface whose role already unmapped it has `surface_outputs == None`
+    // and was already redrawn there. One with a role `surface_outputs`
+    // doesn't place redraws nothing either: logged, in case a role is
+    // destroyed while it still shows.
     fn destroyed(&mut self, surface: &WlSurface) {
         match self.surface_outputs(surface) {
             Some(outputs) => outputs.iter().for_each(|o| self.queue_redraw_output(o)),
-            None => self.queue_redraw(),
+            None => {
+                if let Some(role) = smithay::wayland::compositor::get_role(surface) {
+                    tracing::debug!(
+                        target: "pila::frames",
+                        surface = ?surface.id(),
+                        role,
+                        "destroyed surface placed nowhere: no redraw"
+                    );
+                }
+            }
         }
     }
 }

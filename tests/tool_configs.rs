@@ -1,8 +1,8 @@
 //! Pila's configuration for the tools its defaults start (`tool_configs.rs`):
 //! the example's own commands (swaybg, waybar, mako, the swayidle line's
-//! swaylock, the launcher fuzzel) get it by their command line, from files in
-//! the runtime directory, where the user has no configuration of their own for
-//! the tool; swaybg gets Pila's wallpaper. Nothing is written where the tools
+//! swaylock and the lock key's, the launcher fuzzel) get it by their command
+//! line, from files in the runtime directory, where the user has no
+//! configuration of their own for the tool; swaybg gets Pila's wallpaper. Nothing is written where the tools
 //! look for the user's. Their colors, the wallpaper's too, are the user's
 //! `[colors]`, written again when a reload changes them.
 
@@ -126,7 +126,7 @@ fn the_defaults_get_pilas_configuration_by_their_command_line() {
             format!("mako -c {t}/mako/config"),
             format!("swaybg -i {t}/swaybg/wallpaper.png -m fit -c 1f2126"),
             format!(
-                "swayidle -w timeout 300 swaylock -C {t}/swaylock/config -f timeout 600 \
+                "swayidle -w timeout 900 swaylock -C {t}/swaylock/config -f timeout 1200 \
                  pila msg action power-off-monitors before-sleep swaylock -C {t}/swaylock/config -f"
             ),
             format!("waybar -c {t}/waybar/config.jsonc -s {t}/waybar/style.css"),
@@ -182,11 +182,29 @@ fn a_tools_own_configuration_wins() {
                 "swaybg -i {}/swaybg/wallpaper.png -m fit -c 1f2126",
                 t.display()
             ),
-            "swayidle -w timeout 300 swaylock -f timeout 600 \
+            "swayidle -w timeout 900 swaylock -f timeout 1200 \
              pila msg action power-off-monitors before-sleep swaylock -f"
                 .to_string(),
             "waybar".to_string(),
         ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The lock key's swaylock (`Mod+L`) gets the same look as swayidle's.
+#[test]
+fn the_lock_key_gets_pilas_configuration_too() {
+    let dir = sandbox("lock");
+    let mut pila = start(&dir, "");
+    pila.combo("Super+l");
+    let t = pila.dir.join("pila-tools");
+    assert_eq!(
+        ran(&pila, 1),
+        [format!("swaylock -C {}/swaylock/config -f", t.display())]
+    );
+    assert_eq!(
+        std::fs::read_to_string(t.join("swaylock/config")).unwrap(),
+        filled(SWAYLOCK)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

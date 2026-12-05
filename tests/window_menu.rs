@@ -6,6 +6,9 @@ mod common;
 use common::client::Ev;
 use common::*;
 
+/// The accent, opaque: `[colors] snap-preview` ("#4477cc4d").
+const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];
+
 /// The open menu (`window_menu` in the state), or Null.
 fn menu(state: &Value) -> &Value {
     &state["window_menu"]
@@ -51,6 +54,7 @@ fn right_clicking_a_title_bar_opens_the_window_menu() {
             "Maximize",
             "Always on top",
             "On all workspaces",
+            "Force close",
             "Close"
         ])
     );
@@ -93,7 +97,8 @@ fn up_starts_from_the_bottom_and_all_workspaces_runs() {
     let (mut pila, _client, _a, geometry) = one_window();
     open_from_title_bar(&mut pila, geometry);
     pila.key("Up");
-    pila.wait("Close picked", |s| menu(s)["hover"] == 4);
+    pila.wait("Close picked", |s| menu(s)["hover"] == 5);
+    pila.key("Up");
     pila.key("Up");
     pila.wait("On all workspaces picked", |s| menu(s)["hover"] == 3);
     pila.key("Return");
@@ -121,7 +126,7 @@ fn close_runs_and_a_toggle_thats_on_is_marked() {
     let state = open_from_title_bar(&mut pila, geometry);
     assert_eq!(
         menu(&state)["checked"],
-        json!([false, false, true, false, false])
+        json!([false, false, true, false, false, false])
     );
     // The mark: 8 pixels square, 12 from the row's right end.
     let (x, _, w, _) = rect(&menu(&state)["geometry"]);
@@ -135,9 +140,9 @@ fn close_runs_and_a_toggle_thats_on_is_marked() {
         "no mark: {on:?} on the checked row, {off:?} off it"
     );
 
-    let (cx, cy) = row(&state, 4);
+    let (cx, cy) = row(&state, 5);
     pila.move_to(cx, cy);
-    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 4);
+    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 5);
     pila.click("left");
     client.wait("the close request", |s| s.windows[a.0].close_requested);
     pila.wait("closed", |s| menu(s).is_null());
@@ -216,7 +221,7 @@ fn an_app_can_open_its_window_menu() {
     let state = pila.wait("the menu again", |s| !menu(s).is_null());
     assert_eq!(
         menu(&state)["checked"],
-        json!([false, false, true, false, false])
+        json!([false, false, true, false, false, false])
     );
 }
 
@@ -248,23 +253,29 @@ fn a_right_click_elsewhere_closes_the_window_menu_and_counts() {
     pila.move_to(ax as f64 + 10.0, ay as f64 - 14.0);
     pila.click("right");
     pila.wait("a's menu", |s| menu(s)["window"] == "a");
-    // Inside a, away from the menu: the app gets the press.
+    // Inside a, away from the menu: the app gets the press, and its
+    // release, which came with it (a quick click): the press isn't left
+    // held, the pointer in its grab.
     client.clear_events();
     pila.move_to(ax as f64 + 350.0, ay as f64 + 250.0);
     pila.click("right");
     pila.wait("closed", |s| menu(s).is_null());
-    client.wait("the app's right press", |s| {
-        s.events.iter().any(|e| {
-            matches!(
-                e,
+    client.wait("the app's right press, then its release", |s| {
+        let buttons: Vec<bool> = s
+            .events
+            .iter()
+            .filter_map(|e| match e {
                 Ev::Button {
                     button: 0x111,
-                    pressed: true,
+                    pressed,
                     ..
-                }
-            )
-        })
+                } => Some(*pressed),
+                _ => None,
+            })
+            .collect();
+        buttons == [true, false]
     });
+    pila.wait("no grab left", |s| s["pointer"]["grabbed"] == false);
 }
 
 /// GTK asks for the menu when it handles the press, often after the release
@@ -351,4 +362,188 @@ fn a_menu_opened_between_pixels_stays_open() {
     assert_eq!(menu(&state)["geometry"], opened, "the menu was reopened");
     let (mx, my, ..) = rect(&opened);
     assert!((mx as f64) <= x as f64 + 60.6 && (my as f64) <= y as f64 - 13.6);
+}
+
+/// The menu is drawn in front of Pila's other panels: the cheatsheet shown
+/// (by `pila msg action`, say) while it's open doesn't cover it.
+#[test]
+fn the_window_menu_is_drawn_in_front_of_the_cheatsheet() {
+    let (mut pila, _client, _a, geometry) = one_window();
+    let state = open_from_title_bar(&mut pila, geometry);
+    let (mx, my, mw, _) = rect(&menu(&state)["geometry"]);
+    let (x, y) = ((mx + mw - 30) as f64, row(&state, 5).1);
+    pila.move_to(x, y);
+    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 5);
+    let desktop = pila.pixel(5.0, 5.0);
+    let actions = pila.request(json!({ "cmd": "actions" }))["actions"].clone();
+    let index = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|a| a == "ShowShortcuts")
+        .unwrap();
+    pila.request(json!({ "cmd": "action", "index": index }));
+    let state = pila.wait("the cheatsheet", |s| s["shortcuts_view"]["shown"] == true);
+    let (sx, sy, sw, sh) = rect(&state["shortcuts_view"]["rect"]);
+    assert!(
+        (sx..sx + sw).contains(&(x as i64)) && (sy..sy + sh).contains(&(y as i64)),
+        "the row isn't over the cheatsheet {:?} {:?}",
+        (sx, sy, sw, sh),
+        (mx, my)
+    );
+    assert!(!menu(&state).is_null(), "the menu still open");
+    // Drawn once its text is there.
+    pila.wait_pixel_is((sx + 5) as f64, (sy + 5) as f64, "the cheatsheet", |p| {
+        p != desktop
+    });
+    // The accent, the row under the pointer's.
+    assert_eq!(pila.pixel(x, y), ACCENT);
+}
+
+/// The menu is drawn as Pila's other panels: on `bar-inactive` with a
+/// border of `hover`, the row under the pointer on the accent.
+#[test]
+fn the_window_menu_looks_like_pilas_other_panels() {
+    let (mut pila, _client, _a, geometry) = one_window();
+    let state = open_from_title_bar(&mut pila, geometry);
+    let (x, y, w, h) = rect(&menu(&state)["geometry"]);
+    let (_, row_y) = row(&state, 4);
+    pila.move_to((x + w - 30) as f64, row_y);
+    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 4);
+    pila.settle();
+    assert_eq!(pila.pixel((x + w - 30) as f64, row_y), ACCENT, "the hover");
+    assert_eq!(
+        pila.pixel((x + w - 30) as f64, (y + 2) as f64),
+        [0x26, 0x27, 0x2b, 255],
+        "the background: bar-inactive"
+    );
+    assert_eq!(
+        pila.pixel((x - 1) as f64, (y + h / 2) as f64),
+        [0x3f, 0x42, 0x49, 255],
+        "the border: hover"
+    );
+}
+
+/// Alt+Space (`window-menu`) opens the focused window's menu from the
+/// keyboard, as on other desktops, at the top-left of its contents; it runs
+/// with the keys, and the app sees neither the space nor them (108: Down).
+/// With no window focused it opens nothing.
+#[test]
+fn alt_space_opens_the_focused_windows_menu() {
+    const KEY_SPACE: u32 = 57;
+    let (mut pila, client, _a, (x, y, _, _)) = one_window();
+    client.clear_events();
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    assert_eq!(menu(&state)["window"], "a");
+    let (mx, my, _, _) = rect(&menu(&state)["geometry"]);
+    assert_eq!((mx, my), (x, y));
+    pila.key("Down");
+    pila.wait("Minimize picked", |s| menu(s)["hover"] == 0);
+    pila.key("Return");
+    // The only window gone: nothing is focused.
+    pila.wait("minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true && s["focused"].is_null()
+    });
+    client.roundtrip();
+    assert!(
+        !client
+            .events()
+            .iter()
+            .any(|e| matches!(e, Ev::Key { key, .. } if *key == KEY_SPACE || *key == 108)),
+        "the app saw the menu's keys: {:?}",
+        client.events()
+    );
+
+    pila.combo("Alt+space");
+    pila.stays("no menu", std::time::Duration::from_millis(200), |s| {
+        menu(s).is_null()
+    });
+}
+
+/// A window pushed partly off the left of the screen gets its `window-menu`
+/// on the screen: with the window's top-left corner on no output, the menu
+/// is kept inside the first one (`Pila::output_at`).
+#[test]
+fn the_window_menu_of_a_window_partly_off_screen_stays_on_it() {
+    let (mut pila, _client, _a, (x, y, _, _)) = one_window();
+    pila.move_to((x + 300) as f64, (y + 100) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(100.0, (y + 100) as f64);
+    pila.wait("partly off the left", |s| {
+        rect(&window_in(s, "a").unwrap()["geometry"]).0 < 0
+    });
+    pila.release("left");
+    pila.key_release("Super");
+    pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    let (mx, my, _, _) = rect(&menu(&state)["geometry"]);
+    assert!(mx >= 0 && my >= 0, "the menu at {mx},{my}");
+}
+
+/// A window of a fixed size (minimum = maximum) can't be maximized: its
+/// menu has no Maximize, as its title bar has no maximize button.
+#[test]
+fn a_fixed_size_windows_menu_has_no_maximize() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait_focus("a");
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    assert_eq!(
+        menu(&state)["items"],
+        json!([
+            "Minimize",
+            "Always on top",
+            "On all workspaces",
+            "Force close",
+            "Close"
+        ])
+    );
+    // Its rows run what they show.
+    pila.key("Down");
+    pila.key("Down");
+    pila.wait("Always on top picked", |s| menu(s)["hover"] == 1);
+    pila.key("Return");
+    pila.wait("on top", |s| {
+        window_in(s, "a").unwrap()["always_on_top"] == true
+    });
+}
+
+/// "Force close" ends the window's app, for one that's hung and ignores
+/// Close: a Wayland app is disconnected, and its other windows go with it;
+/// another app's windows stay.
+#[test]
+fn force_close_disconnects_the_app() {
+    let (mut pila, client, a, geometry) = one_window();
+    let other = pila.client();
+    other.window("other").size(200, 200).create();
+    pila.wait_window("other");
+    client.window("a2").size(200, 200).create();
+    pila.wait_focus("a2");
+    client.expect_error();
+    open_from_title_bar(&mut pila, geometry);
+    for _ in 0..2 {
+        pila.key("Up");
+    }
+    pila.wait("Force close picked", |s| menu(s)["hover"] == 4);
+    pila.key("Return");
+    client.wait_error();
+    pila.wait("its windows gone", |s| {
+        window_in(s, "a").is_none() && window_in(s, "a2").is_none()
+    });
+    assert!(window_in(&pila.state(), "other").is_some());
+    other.roundtrip();
+    assert_eq!(other.error(), None);
+    // It was never asked to close: it wouldn't have.
+    assert!(!client.with_window(a, |w| w.close_requested));
 }

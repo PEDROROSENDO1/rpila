@@ -4,10 +4,7 @@
 
 use serde_json::{json, Value};
 use smithay::{
-    desktop::{
-        layer_map_for_output, utils::bbox_from_surface_tree, PopupKeyboardGrab, PopupManager,
-        Window,
-    },
+    desktop::{layer_map_for_output, PopupKeyboardGrab, PopupManager, Window},
     input::pointer::CursorImageStatus,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle},
@@ -19,9 +16,10 @@ use smithay::{
     },
 };
 
-use crate::{backend::Backend, decoration, foreign_toplevel, rules, snap, state::fill_state, Pila};
+use crate::{backend::Backend, decoration, fill::fill_state, foreign_toplevel, rules, snap, Pila};
 
-fn rect(r: Rectangle<i32, Logical>) -> Value {
+/// A rectangle as the state dump has it.
+pub(crate) fn rect(r: Rectangle<i32, Logical>) -> Value {
     json!({ "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h })
 }
 
@@ -60,6 +58,8 @@ impl Pila {
             "title": title,
             "tag": rules::window_tag(window),
             "x11": window.x11_surface().is_some(),
+            // Its X window's id, to compare with X's own stacking order.
+            "x11_window": window.x11_surface().map(|x11| x11.window_id()),
             "override_redirect": crate::workspaces::is_override_redirect(window),
             "mapped": in_space,
             "stack": stack,
@@ -72,6 +72,8 @@ impl Pila {
             "always_on_top": crate::stacking::is_always_on_top(window),
             "all_workspaces": crate::stacking::is_on_all_workspaces(window),
             "urgent": crate::urgency::is_urgent(window),
+            "not_responding": crate::not_responding::is_not_responding(window),
+            "suspended": crate::suspend::is_suspended(window),
             "ssd": decoration::is_ssd(window),
             "title_bar": decoration::has_title_bar(window),
             "focused": focused,
@@ -93,7 +95,21 @@ impl Pila {
     /// What has keyboard focus: a window's app id, `popup:<app id or
     /// namespace>`, `layer:<namespace>`, `lock`, or `None`.
     fn keyboard_focus_name(&self) -> Option<String> {
-        let focus = self.keyboard_focus()?;
+        self.focus_name(&self.keyboard_focus()?)
+    }
+
+    /// What the pointer has entered (Smithay's pointer focus, what clients
+    /// were told), named as `keyboard_focus_name` names it; `pointer.focus`
+    /// is what's under the pointer instead.
+    fn pointer_entered_name(&self) -> Option<String> {
+        let focus = self.seat.get_pointer()?.current_focus()?;
+        let surface = focus.wl_surface()?.into_owned();
+        self.focus_name(&crate::redraw::root_surface(&surface))
+    }
+
+    /// A focused surface's name: its window's app id, `layer:` and its layer
+    /// surface's namespace, `popup:` and its root's name, or `lock`.
+    fn focus_name(&self, focus: &WlSurface) -> Option<String> {
         let name_of_root = |root: &WlSurface| {
             if let Some(window) = self.window_for_surface(root) {
                 Some(foreign_toplevel::app_id(&window))
@@ -102,19 +118,19 @@ impl Pila {
                     .map(|(_, layer)| layer.namespace().to_string())
             }
         };
-        if let Some(root) = self.popup_root(&focus) {
+        if let Some(root) = self.popup_root(focus) {
             return Some(format!("popup:{}", name_of_root(&root)?));
         }
         if self.space.outputs().any(|o| {
             self.lock_surface(o)
-                .is_some_and(|s| s.wl_surface() == &focus)
+                .is_some_and(|s| s.wl_surface() == focus)
         }) {
             return Some("lock".into());
         }
-        if let Some(window) = self.window_for_surface(&focus) {
+        if let Some(window) = self.window_for_surface(focus) {
             return Some(foreign_toplevel::app_id(&window));
         }
-        self.layer_for_surface(&focus)
+        self.layer_for_surface(focus)
             .map(|(_, layer)| format!("layer:{}", layer.namespace()))
     }
 
@@ -147,14 +163,9 @@ impl Pila {
         let mut popups = Vec::new();
         for (owner, root, origin) in roots {
             for (popup, offset) in PopupManager::popups_for_surface(&root) {
-                // Without a window geometry, the surface tree's extent.
-                let mut geo = popup.geometry();
-                if geo.is_empty() {
-                    geo = bbox_from_surface_tree(popup.wl_surface(), (0, 0));
-                }
                 popups.push(json!({
                     "owner": owner,
-                    "geometry": rect(Rectangle::new(origin + offset, geo.size)),
+                    "geometry": rect(crate::render::popup_rect(&popup, origin, offset)),
                 }));
             }
         }
@@ -292,7 +303,22 @@ impl Pila {
             _ => None,
         };
 
-        json!({
+        let capture_indicator = json!({
+            "captures": self.ipc_captures(),
+            "lights": self
+                .capture_indicator
+                .lights
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>(),
+        });
+        let idle_inhibitors: Vec<Value> = self
+            .idle_inhibitors
+            .dbus
+            .iter()
+            .map(|i| json!({ "app": i.app, "reason": i.reason }))
+            .collect();
+        let mut state = json!({
             "windows": windows,
             "unmapped": unmapped,
             "focused": focused,
@@ -306,6 +332,14 @@ impl Pila {
             "switch": switch,
             "switcher_view": self.switcher_view_json(),
             "shortcuts_view": self.shortcuts_view_json(),
+            "share_picker": self.share_picker_json(),
+            "color_pick": self.color_pick_json(),
+            "app_shortcuts": self.app_shortcuts_json(),
+            "capture_permission": self.capture_permission_json(),
+            "screencast": {
+                "casts": self.screencast.cast_count(),
+                "pipewire": self.screencast.connected(),
+            },
             "overview": self.overview_json(),
             "workspace": self.workspaces.active + 1,
             "workspaces": self.config.workspaces,
@@ -315,6 +349,7 @@ impl Pila {
                 "x": pointer_loc.x,
                 "y": pointer_loc.y,
                 "focus": pointer_focus,
+                "entered": self.pointer_entered_name(),
                 "magnification": self.cursor_magnification().unwrap_or(1.0),
                 "grabbed": pointer.as_ref().is_some_and(|p| p.is_grabbed()),
                 "grab": pointer.as_ref().and_then(|p| {
@@ -323,6 +358,8 @@ impl Pila {
                             "move"
                         } else if grab.downcast_ref::<crate::grabs::ResizeSurfaceGrab>().is_some() {
                             "resize"
+                        } else if grab.downcast_ref::<crate::grabs::TitleButtonGrab>().is_some() {
+                            "button"
                         } else if grab.downcast_ref::<crate::grabs::MenuPointerGrab>().is_some() {
                             "popup"
                         } else {
@@ -386,6 +423,9 @@ impl Pila {
             },
             // Commits whose shm buffers were uploaded at once (`upload.rs`).
             "early_uploads": self.early_uploads,
+            // Captures' writes into memory that may be new, done on the copy
+            // thread (`copy_thread.rs`).
+            "copies_off_loop": self.capture.copy_thread.written,
             // A redraw asked for from `after_frames` is queued by an idle
             // callback (`defer_redraws`): pending until it runs.
             "redraw_pending": self.deferred_redraw_idles > 0
@@ -395,7 +435,10 @@ impl Pila {
                 "blurred": self.blur.stats().1,
                 "entries": self.blur.stats().2,
             },
-            "capture": { "textures": self.capture.texture_count() },
+            "capture": {
+                "textures": self.capture.texture_count(),
+                "dmabuf": self.capture.dmabuf.is_some(),
+            },
             // When a window or layer surface last appeared or a window drew
             // at a new size, in monotonic microseconds (`Pila::start_settling`).
             "settling_us": self.settling_since.map(|at| at.as_micros() as u64),
@@ -404,9 +447,25 @@ impl Pila {
                 "housekeeping": self.loop_stats.total.1,
             },
             "xwayland": self.xwayland.display(),
-            "xauthority": self.xwayland.authority.as_ref().map(|a| a.path()),
+            "xauthority": self.xwayland.reservation.as_ref().map(|r| r.authority.path()),
             "xwayland_running": self.xwayland.running(),
             "children": self.children.len(),
-        })
+        });
+        // Past `json!`'s recursion limit as one more field of the above.
+        state["quit_dialog"] = self.quit_dialog_json();
+        // Whether idle is inhibited, and the apps holding a D-Bus cookie
+        // (`screensaver.rs`): out of the `json!` above, at its recursion
+        // limit.
+        state["idle_inhibited"] = self.idle_inhibited().into();
+        state["idle_inhibitors"] = idle_inhibitors.into();
+        state["capture_indicator"] = capture_indicator;
+        // The bytes the renderer's buffers for large shm copies hold
+        // (`Pila::reserve_uploads`), and the times one was made, or made
+        // again at another size: headless only.
+        state["upload_room"] = headless.map(|data| data.renderer.shm_upload_room()).into();
+        state["upload_buffers_made"] = headless
+            .map(|data| data.renderer.shm_upload_buffers_made())
+            .into();
+        state
     }
 }
