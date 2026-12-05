@@ -2035,7 +2035,9 @@ Key flows and invariants:
     (`configure_request`) sets its size and place (a managed window's only while it's in the `Space`
     and not grabbed), never a filled or snapped one's, which X is told again; a window that gives
     a place in `WM_NORMAL_HINTS` (USPosition or PPosition) opens there (`WindowProps::app_position`,
-    which a rule's `position` wins over). Both go through `x11_place_asked`: refused off every
+    which a rule's `position` wins over); one that maps maximized or fullscreen fills the output
+    that place is on, not the pointer's, and is restored to it (`place_new_window_with`). Both go
+    through `x11_place_asked`: refused off every
     output, and kept low enough for Pila's title bar to stay on its output (a borderless window
     goes anywhere on it, over panels). Iconic windows map minimized
     (`place_new_window_with`). Override-redirect windows map where X places them unfocused, except

@@ -22,6 +22,10 @@
 - **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
   whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
   100 ms or more (longer each time it happened again).
+- **Fixed:** an X11 window that opens fullscreen or maximized at a place its app gives (a game set
+  to the second monitor, an app restoring a maximized window there) fills the monitor that place
+  is on, not the pointer's, and goes back to that place and size when restored.
+
 - **Fixed:** an IPC client (`pila msg`) turned away when Pila is out of file descriptors is
   always logged: one taken with the very last descriptor used to be closed without a word.
 

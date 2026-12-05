@@ -3232,6 +3232,67 @@ fn an_x11_window_with_a_position_opens_there() {
     assert_eq!((gx, gy), ((1280 - 300) / 2, (800 - 200 - 28) / 2 + 28));
 }
 
+/// An X11 window that gives a position on another output than the
+/// pointer's and maps fullscreen or maximized (a game set to the second
+/// monitor, an app restoring a maximized window there) fills the output it
+/// asked for, and goes back to the place and size it gave when restored.
+#[test]
+fn an_x11_window_filled_from_the_start_fills_the_output_it_asked_for() {
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    pila.move_to(640.0, 400.0);
+    for (class, states, filled) in [
+        (
+            "Game",
+            &["_NET_WM_STATE_FULLSCREEN"][..],
+            (1280, 0, 1280, 800),
+        ),
+        (
+            "Office",
+            &[
+                "_NET_WM_STATE_MAXIMIZED_VERT",
+                "_NET_WM_STATE_MAXIMIZED_HORZ",
+            ][..],
+            (1280, 28, 1280, 772),
+        ),
+    ] {
+        let id = x.unmapped_window(class, (300, 200), 0xff0000, false);
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().x(1280 + 100).y(150))
+            .unwrap();
+        let hints = WmSizeHints {
+            position: Some((WmSizeHintsSpecification::ProgramSpecified, 1280 + 100, 150)),
+            ..WmSizeHints::default()
+        };
+        hints.set_normal_hints(&x.conn, id).unwrap();
+        let atoms: Vec<u32> = states.iter().map(|s| x.atom(s)).collect();
+        x.conn
+            .change_property32(
+                PropMode::REPLACE,
+                id,
+                x.atom("_NET_WM_STATE"),
+                AtomEnum::ATOM,
+                &atoms,
+            )
+            .unwrap();
+        x.conn.map_window(id).unwrap();
+        x.conn.flush().unwrap();
+        pila.wait(&format!("{class} fills B"), |s| {
+            x11_window(s, class).is_some_and(|w| rect(&w["geometry"]) == filled)
+        });
+        x.net_wm_state(id, false, states);
+        pila.wait(&format!("{class} restored where it asked"), |s| {
+            x11_window(s, class).is_some_and(|w| rect(&w["geometry"]) == (1380, 150, 300, 200))
+        });
+    }
+}
+
 /// A borderless window of its output's size (a game of the SDL 1 days, which
 /// asks to be at 0,0 once it has mapped) covers the output, panels
 /// included: no title bar pushes it down.

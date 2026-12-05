@@ -114,7 +114,17 @@ impl Pila {
         let output_geo = match &parent {
             Some((_, parent)) => self.output_geometry_for_window(parent, !fullscreen),
             None => {
-                let anchor = placed_output.map_or(pointer_location, |geo| geo.loc.to_f64());
+                // A window filled from the start whose app gave a place (an
+                // X11 window's `WM_NORMAL_HINTS`: a game set to the second
+                // monitor) fills the output that place is on.
+                let app_anchor = props
+                    .app_position
+                    .filter(|_| maximized || fullscreen)
+                    .map(|loc| (loc + window.geometry().size.to_point().downscale(2)).to_f64());
+                let anchor = placed_output
+                    .map(|geo| geo.loc.to_f64())
+                    .or(app_anchor)
+                    .unwrap_or(pointer_location);
                 if fullscreen {
                     self.output_geometry_at(anchor)
                 } else {
@@ -186,7 +196,14 @@ impl Pila {
             loc
         };
 
-        if let (Some(rect), true) = (restored_rect, maximized || fullscreen) {
+        // Restored, a window filled from the start goes back where its
+        // session or its app had it.
+        let restore_rect = restored_rect.or_else(|| {
+            props
+                .app_position
+                .map(|loc| Rectangle::new(loc, window.geometry().size))
+        });
+        if let (Some(rect), true) = (restore_rect, maximized || fullscreen) {
             set_restore_geometry(&window, rect);
         }
 
