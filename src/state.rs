@@ -149,6 +149,10 @@ pub struct Pila {
     /// A surface may have become hidden with frame callbacks waiting
     /// (`schedule_hidden_frames`): checked only when dirty.
     pub hidden_frames_dirty: bool,
+    /// What's under the pointer may have changed (the `Space`'s windows, a
+    /// window's size or title bar, a layer surface; `pointer_focus.rs`):
+    /// checked once the iteration is over (`refresh_stale_pointer_focus`).
+    pub pointer_focus_stale: bool,
     /// The window that last had keyboard focus (`SeatHandler::focus_changed`),
     /// so a focus change redraws only the window losing focus and the one
     /// gaining it.
@@ -597,6 +601,7 @@ impl Pila {
             deferred_redraw_idles: 0,
             hidden_frame_timer: false,
             hidden_frames_dirty: false,
+            pointer_focus_stale: false,
             last_focused: None,
             commit_pacing: Default::default(),
             toplevel_management: Default::default(),
@@ -1327,6 +1332,12 @@ impl Pila {
         // that disconnect cancels nothing, so nothing else closes it. After
         // the commits applied above, one of which can kill a client.
         self.defer_redraws(Self::close_abandoned_capture_prompt);
+        // Every iteration, after the commits applied above: a window opened,
+        // closed or raised under a pointer that doesn't move tells the apps
+        // at once, not at the next motion (`pointer_focus.rs`).
+        if self.pointer_focus_stale {
+            self.defer_redraws(Self::refresh_stale_pointer_focus);
+        }
         let cpu = started.elapsed().saturating_sub(captures);
         self.record_loop(housekeeping, cpu);
     }

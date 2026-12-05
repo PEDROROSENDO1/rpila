@@ -67,6 +67,7 @@ impl CompositorHandler for Pila {
             if let Some(window) = self.window_for_surface(&crate::redraw::root_surface(surface)) {
                 window.on_commit();
                 self.geometry_committed(&window);
+                self.window_shape_committed(&window);
             }
         }
 

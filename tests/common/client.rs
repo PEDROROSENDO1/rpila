@@ -846,6 +846,14 @@ impl Client {
 
     /// Destroy the toplevel (as an app closing the window).
     pub fn destroy(&self, window: Window) {
+        {
+            // A surface destroyed gets no leave: the pointer isn't in it.
+            let mut s = self.lock();
+            if s.pointer_window == Some(window.0) {
+                s.pointer_window = None;
+                s.pointer_name = None;
+            }
+        }
         self.with_window(window, |w| {
             if let Some(d) = w.decoration.take() {
                 d.destroy();

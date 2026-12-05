@@ -3936,3 +3936,55 @@ fn a_drag_between_two_x11_apps_goes_on_in_x() {
     source.log.wait("finished, accepted: true");
     pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);
 }
+
+/// The pointer doesn't move over a Wayland window while X11 windows come
+/// and go above it: one opening over it takes the pointer, one starting
+/// minimized there doesn't, and when Xwayland dies the window below gets
+/// it back at once (the pointer-focus sweeps of `windows.rs`).
+#[test]
+fn the_still_pointer_follows_x11_windows_coming_and_going_under_it() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let client = pila.client();
+    client.window("w").size(600, 500).create();
+    pila.wait_focus("w");
+    pila.settle();
+    client.roundtrip();
+    pila.move_to(640.0, 440.0);
+    client.wait("the pointer in w", |s| {
+        s.pointer_name.as_deref() == Some("w")
+    });
+
+    x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    pila.wait("an X11 window opened: Pila's pointer focus on it", |s| {
+        s["pointer"]["entered"] == "XApp" && s["pointer"]["focus"] == "XApp"
+    });
+    client.wait("an X11 window opened: w told the pointer left", |s| {
+        s.pointer_name.is_none()
+    });
+
+    x.window_in_state("Iconic", (300, 200), 0x00ff00, true);
+    pila.wait("Iconic minimized", |s| {
+        window_in(s, "Iconic").is_some_and(|w| w["minimized"] == true)
+    });
+    pila.stays(
+        "an X11 window started minimized: the pointer stays in XApp",
+        Duration::from_millis(100),
+        |s| s["pointer"]["entered"] == "XApp",
+    );
+
+    // SAFETY: only a signal, to a process of this test's.
+    assert_eq!(
+        unsafe { libc::kill(xwayland_pid(&pila) as i32, libc::SIGKILL) },
+        0
+    );
+    pila.wait("Xwayland died: Pila's pointer focus back on w", |s| {
+        s["pointer"]["entered"] == "w" && s["pointer"]["focus"] == "w"
+    });
+    client.wait("Xwayland died: w told the pointer is back", |s| {
+        s.pointer_name.as_deref() == Some("w")
+    });
+}

@@ -174,11 +174,15 @@ impl Pila {
         };
 
         // Arrange before the initial configure so it carries the right size.
-        let zone_changed = {
+        let (zone_changed, moved) = {
             let mut map = layer_map_for_output(&output);
             let before = map.non_exclusive_zone();
+            let was_at = map.layer_geometry(&layer);
             map.arrange();
-            map.non_exclusive_zone() != before
+            (
+                map.non_exclusive_zone() != before,
+                map.layer_geometry(&layer) != was_at,
+            )
         };
         let initial_configure_sent = with_states(surface, |states| {
             states
@@ -188,6 +192,10 @@ impl Pila {
         });
         // Hidden by this commit: shown again by the next one.
         let change = crate::state::commit_map_change(surface);
+        // Shown, hidden or moved: what's under the pointer may be too.
+        if moved || change != MapChange::Unchanged {
+            self.pointer_focus_stale = true;
+        }
         if !initial_configure_sent && change != MapChange::Unmapped {
             self.send_initial_scale(surface, Some(output.clone()));
             layer.layer_surface().send_configure();
@@ -234,6 +242,7 @@ impl Pila {
                 let before = map.non_exclusive_zone();
                 map.unmap_layer(&layer);
                 zone_changed = map.non_exclusive_zone() != before;
+                self.pointer_focus_stale = true;
                 break;
             }
         }

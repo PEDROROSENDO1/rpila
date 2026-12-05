@@ -91,7 +91,21 @@ impl Pila {
     /// What has keyboard focus: a window's app id, `popup:<app id or
     /// namespace>`, `layer:<namespace>`, `lock`, or `None`.
     fn keyboard_focus_name(&self) -> Option<String> {
-        let focus = self.keyboard_focus()?;
+        self.focus_name(&self.keyboard_focus()?)
+    }
+
+    /// What the pointer has entered (Smithay's pointer focus, what clients
+    /// were told), named as `keyboard_focus_name` names it; `pointer.focus`
+    /// is what's under the pointer instead.
+    fn pointer_entered_name(&self) -> Option<String> {
+        let focus = self.seat.get_pointer()?.current_focus()?;
+        let surface = focus.wl_surface()?.into_owned();
+        self.focus_name(&crate::redraw::root_surface(&surface))
+    }
+
+    /// A focused surface's name: its window's app id, `layer:` and its layer
+    /// surface's namespace, `popup:` and its root's name, or `lock`.
+    fn focus_name(&self, focus: &WlSurface) -> Option<String> {
         let name_of_root = |root: &WlSurface| {
             if let Some(window) = self.window_for_surface(root) {
                 Some(foreign_toplevel::app_id(&window))
@@ -100,19 +114,19 @@ impl Pila {
                     .map(|(_, layer)| layer.namespace().to_string())
             }
         };
-        if let Some(root) = self.popup_root(&focus) {
+        if let Some(root) = self.popup_root(focus) {
             return Some(format!("popup:{}", name_of_root(&root)?));
         }
         if self.space.outputs().any(|o| {
             self.lock_surface(o)
-                .is_some_and(|s| s.wl_surface() == &focus)
+                .is_some_and(|s| s.wl_surface() == focus)
         }) {
             return Some("lock".into());
         }
-        if let Some(window) = self.window_for_surface(&focus) {
+        if let Some(window) = self.window_for_surface(focus) {
             return Some(foreign_toplevel::app_id(&window));
         }
-        self.layer_for_surface(&focus)
+        self.layer_for_surface(focus)
             .map(|(_, layer)| format!("layer:{}", layer.namespace()))
     }
 
@@ -331,6 +345,7 @@ impl Pila {
                 "x": pointer_loc.x,
                 "y": pointer_loc.y,
                 "focus": pointer_focus,
+                "entered": self.pointer_entered_name(),
                 "magnification": self.cursor_magnification().unwrap_or(1.0),
                 "grabbed": pointer.as_ref().is_some_and(|p| p.is_grabbed()),
                 "grab": pointer.as_ref().and_then(|p| {

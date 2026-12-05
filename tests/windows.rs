@@ -6,6 +6,7 @@ mod common;
 use common::client::{states, Decorations, Ev};
 use common::*;
 use wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 /// Title bar height (`decoration::TITLE_BAR_HEIGHT`).
 const BAR: i64 = 28;
@@ -1163,4 +1164,460 @@ fn lowering_the_focused_window_skips_always_on_top_ones() {
     pila.wait("a lowered, pip focused", |s| {
         stacking(s) == ["a", "pip"] && s["focused"] == "pip"
     });
+}
+
+/// Where the still pointer of the pointer-focus sweeps rests: inside the
+/// windows they open, all centered on the output.
+const STILL: (f64, f64) = (640.0, 440.0);
+
+/// After `step`, the pointer (not moved) must be in `client_name` (a
+/// window's app id or a surface's name, `None` for nothing of `client`'s):
+/// `client` was told, with an enter or a leave, and Pila's pointer focus
+/// (`pointer.entered`) is `pila_name`.
+#[track_caller]
+fn pointer_now_in(
+    pila: &mut TestPila,
+    client: &Client,
+    step: &str,
+    client_name: Option<&str>,
+    pila_name: Option<&str>,
+) {
+    pila.wait(
+        &format!("{step}: Pila's pointer focus on {pila_name:?}"),
+        |s| s["pointer"]["entered"].as_str() == pila_name,
+    );
+    client.wait(
+        &format!("{step}: the client told the pointer is in {client_name:?}"),
+        |s| s.pointer_name.as_deref() == client_name,
+    );
+}
+
+/// `pointer_now_in` a window, which is also what's under the pointer.
+#[track_caller]
+fn pointer_now_in_window(pila: &mut TestPila, client: &Client, step: &str, app_id: Option<&str>) {
+    pointer_now_in(pila, client, step, app_id, app_id);
+    let state = pila.state();
+    assert_eq!(
+        state["pointer"]["focus"].as_str(),
+        app_id,
+        "{step}: what's under the pointer"
+    );
+}
+
+/// `pila msg <args>`, which must succeed.
+#[track_caller]
+fn msg_ok(pila: &TestPila, args: &[&str]) {
+    let out = pila.msg(args);
+    assert!(
+        out.status.success(),
+        "pila msg {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The IPC id of the window with `app_id`.
+#[track_caller]
+fn ipc_id(pila: &TestPila, app_id: &str) -> String {
+    let out = pila.msg(&["--json", "windows"]);
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    answer["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["app_id"] == app_id)
+        .unwrap_or_else(|| panic!("no window {app_id} in {answer}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The window with `app_id` covers `STILL` (a sweep's premise).
+#[track_caller]
+fn covers_still(pila: &mut TestPila, app_id: &str) {
+    let (x, y, w, h) = pila.geometry(app_id);
+    let (px, py) = (STILL.0 as i64, STILL.1 as i64);
+    assert!(
+        x <= px && px < x + w && y <= py && py < y + h,
+        "{app_id} at {:?} doesn't cover {STILL:?}",
+        (x, y, w, h)
+    );
+}
+
+/// The pointer doesn't move, and what's under it changes, every way a window
+/// can come, go, rise or sink there: each time the app is told at once (an
+/// enter, a leave) and Pila's pointer focus is what's now on top, or the next
+/// click and scroll would go to what was there before.
+#[test]
+fn the_still_pointer_follows_windows_coming_going_and_rising_under_it() {
+    let mut pila = TestPila::with_config(
+        "[[window-rule]]\napp-id = \"quiet\"\nopen-focused = false\n\n\
+         [[window-rule]]\napp-id = \"elsewhere\"\nopen-on-workspace = 3\n",
+    );
+    let client = pila.client();
+    let a = client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    let b = client.window("b").size(300, 200).create();
+    pila.wait_focus("b");
+    covers_still(&mut pila, "a");
+    covers_still(&mut pila, "b");
+    pila.settle();
+    client.roundtrip();
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "the pointer moved onto b", Some("b"));
+
+    // Opened over it, closed.
+    let c = client.window("c").size(200, 150).create();
+    pila.wait_focus("c");
+    covers_still(&mut pila, "c");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("c"));
+    client.destroy(c);
+    pointer_now_in_window(&mut pila, &client, "a window closed", Some("b"));
+
+    // Unmapped by its app (a null buffer), mapped again.
+    client.set_auto_draw(b, false);
+    client.unmap(b);
+    pointer_now_in_window(&mut pila, &client, "a window unmapped", Some("a"));
+    client.remap(b);
+    pila.wait_focus("b");
+    covers_still(&mut pila, "b");
+    pointer_now_in_window(&mut pila, &client, "a window mapped again", Some("b"));
+
+    // Minimized and restored, raised through IPC.
+    let b_id = ipc_id(&pila, "b");
+    let a_id = ipc_id(&pila, "a");
+    msg_ok(&pila, &["minimize", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "a window minimized", Some("a"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "a window restored", Some("b"));
+    msg_ok(&pila, &["focus", &a_id]);
+    pointer_now_in_window(&mut pila, &client, "a window raised by IPC", Some("a"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "the other raised by IPC", Some("b"));
+
+    // Workspaces: a window sent away, the workspace switched away and back.
+    msg_ok(&pila, &["action", "move-to-workspace", "2"]);
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window sent to workspace 2",
+        Some("a"),
+    );
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "switched to workspace 2", Some("b"));
+    msg_ok(&pila, &["action", "workspace", "3"]);
+    pointer_now_in_window(&mut pila, &client, "switched to empty workspace 3", None);
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "back on workspace 2", Some("b"));
+    msg_ok(&pila, &["action", "move-to-workspace", "1"]);
+    pointer_now_in_window(&mut pila, &client, "the last window sent away", None);
+    msg_ok(&pila, &["action", "workspace", "1"]);
+    pila.wait_focus("b");
+    pointer_now_in_window(&mut pila, &client, "back on workspace 1", Some("b"));
+
+    // Show desktop, and back.
+    msg_ok(&pila, &["action", "show-desktop"]);
+    pointer_now_in_window(&mut pila, &client, "the desktop shown", None);
+    msg_ok(&pila, &["action", "show-desktop"]);
+    pointer_now_in_window(&mut pila, &client, "the windows shown again", Some("b"));
+
+    // Always on top, given to the window below (focused, not raised).
+    pila.request(json!({ "cmd": "keyboard_focus", "app_id": "a" }));
+    pila.wait_focus("a");
+    msg_ok(&pila, &["action", "toggle-always-on-top"]);
+    pointer_now_in_window(&mut pila, &client, "a window made always on top", Some("a"));
+    msg_ok(&pila, &["action", "toggle-always-on-top"]);
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over it again", Some("b"));
+
+    // A window below that becomes a child of the one above rises over it.
+    let d = client.window("d").size(100, 80).create();
+    pila.wait_focus("d");
+    covers_still(&mut pila, "d");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("d"));
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over the new one", Some("b"));
+    let b_toplevel = client.toplevel(b);
+    client.request(d, |t| t.set_parent(Some(&b_toplevel)));
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window set on the one above it",
+        Some("d"),
+    );
+    client.destroy(d);
+    pointer_now_in_window(&mut pila, &client, "the child closed", Some("b"));
+
+    // Opened unfocused (a rule): on top all the same.
+    let quiet = client.window("quiet").size(200, 150).create();
+    pila.wait_window("quiet");
+    covers_still(&mut pila, "quiet");
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window opened unfocused",
+        Some("quiet"),
+    );
+    client.destroy(quiet);
+    pointer_now_in_window(&mut pila, &client, "the unfocused window closed", Some("b"));
+
+    // Opened on another workspace (a rule): nothing changes here.
+    client.clear_events();
+    client.window("elsewhere").size(200, 150).create();
+    pila.wait("elsewhere on workspace 3", |s| {
+        window_in(s, "elsewhere").is_some_and(|w| w["workspace"] == 3)
+    });
+    pila.settle();
+    client.roundtrip();
+    pointer_now_in_window(&mut pila, &client, "a window opened elsewhere", Some("b"));
+    let crossings: Vec<Ev> = client
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Ev::PointerEnter { .. } | Ev::PointerLeave(_)))
+        .collect();
+    assert!(
+        crossings.is_empty(),
+        "a window opened elsewhere: {crossings:?}"
+    );
+
+    // An overlay over the pointer, and gone.
+    let (osd, layer) = client.layer_surface(
+        "osd",
+        &common::protocols::LayerSpec {
+            layer: Layer::Overlay,
+            size: (200, 100),
+            ..Default::default()
+        },
+        [255, 0, 0, 255],
+    );
+    client.wait_surface_configured(osd);
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "an overlay shown",
+        Some("osd"),
+        Some("layer:osd"),
+    );
+    layer.destroy();
+    client.wl_surface_of(osd).destroy();
+    client.flush();
+    pointer_now_in_window(&mut pila, &client, "the overlay gone", Some("b"));
+
+    // The overview, opened and closed.
+    msg_ok(&pila, &["action", "overview", "open"]);
+    pointer_now_in_window(&mut pila, &client, "the overview opened", None);
+    msg_ok(&pila, &["action", "overview", "close"]);
+    pointer_now_in_window(&mut pila, &client, "the overview closed", Some("b"));
+
+    // Locked and unlocked.
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 255, 255]);
+    pointer_now_in(&mut pila, &client, "locked", None, Some("lock"));
+    locker.wait(
+        "locked: the locker told the pointer is in its surface",
+        |s| s.pointer_name.as_deref() == Some("lock HEADLESS-1"),
+    );
+    // Unlocking is allowed once the lock is confirmed.
+    locker.wait_logged("lock", "Locked");
+    lock.unlock_and_destroy();
+    locker.flush();
+    pointer_now_in_window(&mut pila, &client, "unlocked", Some("b"));
+
+    // Fullscreen over the pointer, and back.
+    client.request(a, |t| t.set_fullscreen(None));
+    pila.wait("a fullscreen", |s| {
+        window_in(s, "a").is_some_and(|w| w["fullscreen"] == true)
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window below made fullscreen",
+        Some("a"),
+    );
+    client.request(a, |t| t.unset_fullscreen());
+    msg_ok(&pila, &["focus", &b_id]);
+    pointer_now_in_window(&mut pila, &client, "raised over it again", Some("b"));
+}
+
+/// The pointer doesn't move (or only within a grab that hides it from the
+/// apps), and what's under it changes with Pila's own title bars, menus and
+/// the outputs: each time the app is told at once and Pila's pointer focus
+/// is what's now under the pointer.
+#[test]
+fn the_still_pointer_follows_menus_drags_title_bars_and_outputs_under_it() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        config: "workspaces = 3\n".into(),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(100.0, 100.0);
+    let w = client.window("w").size(400, 300).create();
+    pila.wait_focus("w");
+    covers_still(&mut pila, "w");
+    pila.settle();
+    client.roundtrip();
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "a window opened away from the pointer",
+        None,
+    );
+
+    // Fullscreen grows it under the pointer, unfullscreen shrinks it away.
+    client.request(w, |t| t.set_fullscreen(None));
+    pointer_now_in_window(&mut pila, &client, "a window made fullscreen", Some("w"));
+    client.request(w, |t| t.unset_fullscreen());
+    pointer_now_in_window(&mut pila, &client, "the window back from fullscreen", None);
+
+    // A menu's grab ended by its app hiding the menu: back in the window.
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "the pointer moved onto w", Some("w"));
+    pila.click("left");
+    client.roundtrip();
+    let (x, y, ..) = pila.geometry("w");
+    let at = (
+        STILL.0 as i32 - x as i32 - 10,
+        STILL.1 as i32 - y as i32 - 10,
+    );
+    let placement = common::protocols::Placement {
+        anchor_rect: (at.0, at.1, 1, 1),
+        ..Default::default()
+    };
+    let (menu, popup) = client.popup("menu", Ok(w), &placement, true, [255, 0, 0, 255]);
+    client.wait_surface_configured(menu);
+    pila.wait("the menu's grab", |s| s["pointer"]["grab"] == "popup");
+    pila.settle();
+    client.roundtrip();
+    pila.move_by(1.0, 0.0);
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "over the menu",
+        Some("menu"),
+        Some("popup:w"),
+    );
+    client.hide_popup_keeping_surface(menu, &popup);
+    pila.wait("the menu's grab over", |s| s["pointer"]["grabbed"] == false);
+    pointer_now_in_window(&mut pila, &client, "the menu hidden by its app", Some("w"));
+
+    // A drag started in the window leaves it at once.
+    client.clear_events();
+    pila.press("left");
+    client.wait("the press", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, Ev::Button { pressed: true, .. }))
+    });
+    let source = client.data_source("drag", "dragged text");
+    let manager: wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager =
+        client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
+    let serial = client.last_serial();
+    device.start_drag(Some(&source), &client.surface(w), None, serial);
+    client.flush();
+    pointer_now_in(&mut pila, &client, "a drag started", None, None);
+    pila.release("left");
+    client.wait_logged("drag", "Cancelled");
+    pointer_now_in_window(&mut pila, &client, "the drag dropped", Some("w"));
+
+    // The window menu closed by a right press elsewhere, which counts.
+    let (x, y, ..) = pila.geometry("w");
+    pila.move_to(x as f64 + 60.0, y as f64 - 14.0);
+    pointer_now_in_window(&mut pila, &client, "on the title bar", None);
+    pila.click("right");
+    pila.wait("the window menu", |s| !s["window_menu"].is_null());
+    pila.move_to(STILL.0, STILL.1);
+    client.clear_events();
+    pila.click("right");
+    pila.wait("the window menu closed", |s| s["window_menu"].is_null());
+    pointer_now_in_window(&mut pila, &client, "the window menu closed", Some("w"));
+    client.wait("the right press after the enter", |s| {
+        s.events
+            .iter()
+            .skip_while(|e| !matches!(e, Ev::PointerEnter { .. }))
+            .any(|e| {
+                matches!(
+                    e,
+                    Ev::Button {
+                        button: 0x111,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+    });
+
+    // The title bar removed under the pointer, over a window below.
+    let low = client.window("low").size(600, 500).create();
+    pila.wait_focus("low");
+    msg_ok(&pila, &["focus", &ipc_id(&pila, "w")]);
+    pila.wait_focus("w");
+    pila.move_to(x as f64 + 60.0, y as f64 - 14.0);
+    pointer_now_in_window(&mut pila, &client, "on the title bar over low", None);
+    client.with_window(w, |w| {
+        if let Some(decoration) = w.decoration.take() {
+            decoration.destroy();
+        }
+        w.surface.commit();
+    });
+    client.flush();
+    pila.wait("no title bar", |s| {
+        window_in(s, "w").is_some_and(|w| w["title_bar"] == false)
+    });
+    pointer_now_in_window(&mut pila, &client, "the title bar removed", Some("low"));
+    client.destroy(low);
+    pointer_now_in_window(&mut pila, &client, "the window below closed", None);
+
+    // Sent to the other output, away from the pointer.
+    pila.move_to(STILL.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "back over w", Some("w"));
+    msg_ok(&pila, &["action", "move-to-output", "next"]);
+    pila.wait("w on B", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "B")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window sent to another output",
+        None,
+    );
+
+    // Its output unplugged under the pointer: the pointer and the window
+    // come to the other one.
+    pila.move_to(STILL.0 + 1280.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "over w on B", Some("w"));
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("w on A", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "A")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the output under the pointer unplugged",
+        Some("w"),
+    );
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1280x800" }));
+    pila.wait("w back on B", |s| {
+        window_in(s, "w").is_some_and(|w| w["output"] == "B")
+    });
+    pointer_now_in_window(
+        &mut pila,
+        &client,
+        "the window back on the output plugged again",
+        None,
+    );
+
+    // A workspace removed: its windows come onto the last one, shown.
+    client.window("far").size(400, 300).create();
+    pila.wait_focus("far");
+    pointer_now_in_window(&mut pila, &client, "a window opened", Some("far"));
+    msg_ok(&pila, &["action", "move-to-workspace", "3"]);
+    msg_ok(&pila, &["action", "workspace", "2"]);
+    pointer_now_in_window(&mut pila, &client, "on workspace 2", None);
+    pila.write_config("workspaces = 2\n");
+    msg_ok(&pila, &["action", "reload-config"]);
+    pila.wait("2 workspaces", |s| s["workspaces"] == 2);
+    pointer_now_in_window(&mut pila, &client, "its workspace removed", Some("far"));
 }

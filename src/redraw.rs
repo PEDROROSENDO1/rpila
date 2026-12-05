@@ -187,6 +187,7 @@ impl Pila {
         self.queue_redraw_window(&window);
         self.space.map_element(window.clone(), loc, activate);
         self.hidden_frames_dirty = true;
+        self.pointer_focus_stale |= !crate::pointer_focus::resizing(&window);
         self.queue_redraw_window(&window);
     }
 
@@ -195,6 +196,7 @@ impl Pila {
     pub fn move_window(&mut self, window: &Window, loc: Point<i32, Logical>) {
         self.queue_redraw_window(window);
         self.space.relocate_element(window, loc);
+        self.pointer_focus_stale |= !crate::pointer_focus::resizing(window);
         self.queue_redraw_window(window);
     }
 
@@ -202,11 +204,13 @@ impl Pila {
     pub fn unmap_window(&mut self, window: &Window) {
         self.queue_redraw_window(window);
         self.space.unmap_elem(window);
+        self.pointer_focus_stale = true;
     }
 
     /// Raise `window` in the `Space`, redrawing where it is.
     pub fn raise_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
+        self.pointer_focus_stale = true;
         self.queue_redraw_window(window);
     }
 

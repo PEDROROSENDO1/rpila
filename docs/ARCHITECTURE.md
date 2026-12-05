@@ -536,6 +536,26 @@ Key flows and invariants:
   Pila's own would sit under it (`close_transient_panels`: the switcher, the cheatsheet, the
   overview, a window menu), and closing it shows a share or capture permission asked meanwhile
   (`show_waiting_panels`).
+- **Pointer focus** (`pointer_focus.rs`): Smithay re-picks the pointer's focus only on a
+  motion, so what changes under a pointer that doesn't move must re-pick it, or the app under
+  it isn't told (no enter, no leave) and the next click or scroll goes to what was there before.
+  A change to the `Space`'s windows (`map_window`, `move_window`, `unmap_window`,
+  `raise_window`; not while the window is asked for a size it hasn't drawn yet, `resizing`: at
+  its new place and old size it would leave a pointer it covers again a frame later), a window's
+  commit with a first buffer, a new extent or a title bar come or gone (`window_shape_committed`),
+  an X11 window's surface associated (it may be mapped before) and a layer surface shown, hidden, moved or destroyed
+  (`handle_layer_commit`, `remove_layer`) set `Pila::pointer_focus_stale`; `after_frames` then
+  calls `refresh_stale_pointer_focus` once per iteration, which re-picks the focus
+  (`refresh_pointer_focus`, a motion where the pointer is) only if what it entered isn't what's on
+  top under it now, and waits while the pointer is grabbed (the grab picks the focus; checked
+  again once it ends). What changes the scene without the `Space` (locking, unlocking and a lock
+  surface's first content, the overview opening and closing, a menu's grab ended by its app,
+  a drag starting, the window menu closed by a press elsewhere, an output unplugged) calls
+  `refresh_pointer_focus` itself, at once. `pointer.entered` in the tests' state is the focus
+  clients were told, beside `pointer.focus`, what's under the pointer; the sweeps
+  `windows::the_still_pointer_follows_windows_coming_going_and_rising_under_it`,
+  `windows::the_still_pointer_follows_menus_drags_title_bars_and_outputs_under_it` and
+  `x11::the_still_pointer_follows_x11_windows_coming_and_going_under_it` check every path.
 - **Redraws are on demand, per output** (`redraw.rs`): nothing redraws an output but a
   request for it. `queue_redraw_output` asks one output for something new to show
   (`request_redraw_as` with another `redraw::Content`, see "Bare metal"), `queue_redraw_rect` the outputs a

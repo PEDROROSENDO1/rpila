@@ -970,6 +970,9 @@ impl XWaylandShellHandler for Pila {
     /// focus before draws its title bar unfocused. Once per X11 window.
     fn surface_associated(&mut self, _xwm: XwmId, _wl_surface: WlSurface, _surface: X11Surface) {
         self.queue_redraw();
+        // Mapped before its surface came, with a buffer already: only now
+        // under the pointer (`pointer_focus.rs`).
+        self.pointer_focus_stale = true;
     }
 }
 

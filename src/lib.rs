@@ -69,6 +69,7 @@ pub mod panel;
 pub mod permissions;
 pub mod placement;
 pub mod pointer_constraints;
+pub mod pointer_focus;
 pub mod pointer_warp;
 pub mod portal;
 pub mod quit_dialog;

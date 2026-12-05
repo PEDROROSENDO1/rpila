@@ -67,6 +67,10 @@
 - **Fixed:** Pila starts when the login environment sets an `XKB_DEFAULT_*` variable to a layout,
   variant or rules file that doesn't exist (it fell back to a keymap built from the same values and
   crashed); it uses the US layout and says so.
+- **Fixed:** what changes under a pointer that doesn't move gets it at once, as if it had moved: a
+  window opening, closing, coming back or rising there (focused from a taskbar, restored), growing
+  over it (fullscreen) or losing its title bar, a panel or notification showing up over it. The
+  next click or scroll goes to what's on top there, no longer to what was there before.
 - **Fixed:** a quick right click away from the window menu, which closes it and reaches the app
   under the pointer, no longer leaves the button held for that app (and the pointer stuck on it).
 - **Added:** `close-button-position` in `[overview]` puts the overview's close button on a
