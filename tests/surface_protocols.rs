@@ -305,6 +305,39 @@ fn the_clipboard_goes_from_one_client_to_another() {
     assert_eq!(text, "copied text");
 }
 
+/// A clipboard whose source is destroyed (the app that copied quit, or
+/// cleared it): the focused app hears there's none; an offer it kept, read
+/// then, gives nothing and harms nothing.
+#[test]
+fn a_destroyed_selection_is_gone_and_its_old_offer_reads_nothing() {
+    let mut pila = TestPila::start();
+    let source_client = pila.client();
+    source_client.window("source").create();
+    pila.wait_focus("source");
+    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
+    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let source = source_client.data_source("source", "copied text");
+    source_client.roundtrip();
+    device.set_selection(Some(&source), source_client.last_serial());
+    source_client.flush();
+    source_client.roundtrip();
+
+    let reader = pila.client();
+    let reader_manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
+    let _reader_device =
+        reader_manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
+    reader.window("reader").create();
+    pila.wait_focus("reader");
+    reader.wait("a selection offer", |s| s.data_offer.is_some());
+    let offer = reader.lock().data_offer.clone().unwrap();
+
+    source.destroy();
+    source_client.flush();
+    reader.wait("the selection cleared", |s| s.data_offer.is_none());
+    let text = reader.receive(|fd| offer.receive("text/plain".into(), fd));
+    assert_eq!(text, "", "the old offer gave something");
+}
+
 #[test]
 fn an_unfocused_client_gets_no_offer() {
     let mut pila = TestPila::start();

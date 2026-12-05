@@ -1992,6 +1992,32 @@ fn the_clipboard_goes_from_x11_to_a_wayland_client() {
     assert_eq!(text, "from X");
 }
 
+/// An X11 app slow to answer what its clipboard holds (TARGETS) while the
+/// focus goes to a Wayland window meanwhile: that window still gets the
+/// clipboard, once the app answers.
+#[test]
+fn the_clipboard_of_a_slow_x11_app_reaches_the_window_focused_meanwhile() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let id = x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    let reader = pila.client();
+    let manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
+    let _device = manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
+    reader.roundtrip();
+    let answering =
+        X11Selection::own_slow(x, id, "CLIPBOARD", "from X", Duration::from_millis(400));
+    reader.window("reader").create();
+    pila.wait_focus("reader");
+    reader.wait("an offer", |s| s.data_offer.is_some());
+    let offer = reader.lock().data_offer.clone().unwrap();
+    let text = reader.receive(|fd| offer.receive("text/plain;charset=utf-8".into(), fd));
+    drop(answering);
+    assert_eq!(text, "from X");
+}
+
 /// An X11 app owning `selection` with `text` (UTF8_STRING), answering
 /// requests for it from a thread while a Wayland client reads; until
 /// dropped.
@@ -2002,6 +2028,11 @@ struct X11Selection {
 
 impl X11Selection {
     fn own(x: X11, id: u32, selection: &str, text: &'static str) -> Self {
+        Self::own_slow(x, id, selection, text, Duration::ZERO)
+    }
+
+    /// `own`, answering each request only after `delay` (a busy app).
+    fn own_slow(x: X11, id: u32, selection: &str, text: &'static str, delay: Duration) -> Self {
         use x11rb::protocol::xproto::{SelectionNotifyEvent, SELECTION_NOTIFY_EVENT};
         let selection = x.atom(selection);
         let utf8 = x.atom("UTF8_STRING");
@@ -2019,6 +2050,7 @@ impl X11Selection {
                         let Event::SelectionRequest(request) = event else {
                             continue;
                         };
+                        std::thread::sleep(delay);
                         if request.target == targets {
                             x.conn
                                 .change_property32(
