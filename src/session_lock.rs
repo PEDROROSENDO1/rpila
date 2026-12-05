@@ -287,7 +287,11 @@ impl Pila {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let location = pointer.current_location();
+        // A confined pointer whose surface shrank away from it (a game left
+        // fullscreen) goes back into it rather than leaving it, which would
+        // let the constraint go (`pull_into_constraint`).
+        let current = pointer.current_location();
+        let location = self.pull_into_constraint(current).unwrap_or(current);
         let under = self.surface_under(location);
         pointer.motion(
             self,

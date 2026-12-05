@@ -551,7 +551,9 @@ Key flows and invariants:
   again once it ends). What changes the scene without the `Space` (locking, unlocking and a lock
   surface's first content, the overview opening and closing, a menu's grab ended by its app,
   a drag starting, the window menu closed by a press elsewhere, an output unplugged) calls
-  `refresh_pointer_focus` itself, at once. `pointer.entered` in the tests' state is the focus
+  `refresh_pointer_focus` itself, at once. A confined or locked pointer its surface shrank away
+  from (a game leaving fullscreen) isn't let out by a re-pick: `refresh_pointer_focus` moves it
+  back into the surface first (`pull_into_constraint`), as the next motion would. `pointer.entered` in the tests' state is the focus
   clients were told, beside `pointer.focus`, what's under the pointer; the sweeps
   `windows::the_still_pointer_follows_windows_coming_going_and_rising_under_it`,
   `windows::the_still_pointer_follows_menus_drags_title_bars_and_outputs_under_it` and
