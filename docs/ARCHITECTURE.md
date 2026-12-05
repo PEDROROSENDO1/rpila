@@ -954,6 +954,10 @@ Key flows and invariants:
   At the deadline itself anything left applies whether a frame came or not.
 - **Stacking order** (`redraw.rs`, `stacking.rs`) is the `Space` element order (back to front); raising =
   `Pila::raise_window` (`redraw.rs`: `raise_element` plus its redraw), ending in `keep_on_top`.
+  X's own stacking of the X11 windows follows it: `raise_window` and `map_window` (which raises
+  too) raise an X11 window in X as well (`x11_window_raised`), else X would find another window
+  under the pointer than the one shown there (drag and drop between X11 apps, its pointer
+  queries). Tests compare X's order (`QueryTree` of the root) with Pila's.
   `focus_window` both raises (with its family, see "Transient windows") and sets keyboard
   focus, then flushes pending configures.
 - **Transient windows** (`transients.rs`): a window set on another (`xdg_toplevel.set_parent`,

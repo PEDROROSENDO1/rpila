@@ -22,6 +22,9 @@
 - **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
   whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
   100 ms or more (longer each time it happened again).
+- **Fixed:** an X11 window Pila raises without focusing it (one behind that its app maximizes) is
+  raised for X too: X kept it below, and handed drags and pointer queries to the window it thought
+  was on top.
 - **Fixed:** closing an X11 dialog whose window doesn't take the keyboard (`WM_HINTS` input
   False) gives the focus to the window you were in before; it used to leave no window focused.
 - **Fixed:** an X11 window that opens fullscreen or maximized at a place its app gives (a game set

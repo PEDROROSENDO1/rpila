@@ -40,6 +40,10 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
     always-on-top window (but an active fullscreen window, above those on its output:
     `Pila::kept_on_top`) or X11 menu.
 
+- **X's stacking order (`x11.rs`, `wait_x_stacking_agrees`):** X11 tests compare X's own stacking
+  of the X11 windows on screen (`QueryTree` of the root, a managed window by its frame) with
+  Pila's (`x11_window` ids in the state), after whatever changes it.
+
 - **Random sequences (`random_sequences.rs`, `proptest`):** Random steps of window management
   (windows opened, some maximized or fullscreen from the start, closed, unmapped, minimized and
   focused; every binding's action; apps asking for fill states; clients dying; outputs plugged

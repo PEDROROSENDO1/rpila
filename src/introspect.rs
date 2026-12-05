@@ -58,6 +58,8 @@ impl Pila {
             "title": title,
             "tag": rules::window_tag(window),
             "x11": window.x11_surface().is_some(),
+            // Its X window's id, to compare with X's own stacking order.
+            "x11_window": window.x11_surface().map(|x11| x11.window_id()),
             "override_redirect": crate::workspaces::is_override_redirect(window),
             "mapped": in_space,
             "stack": stack,

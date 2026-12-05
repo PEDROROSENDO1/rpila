@@ -183,9 +183,12 @@ impl Pila {
     /// Map `window` at `loc` (or move it there, or raise it with
     /// `activate`), redrawing where it was and where it is: every change to
     /// the `Space`'s windows goes through these, so none forgets its redraw.
+    /// It ends on top (Smithay's `map_element` raises it), in X's stacking
+    /// order too.
     pub fn map_window(&mut self, window: Window, loc: Point<i32, Logical>, activate: bool) {
         self.queue_redraw_window(&window);
         self.space.map_element(window.clone(), loc, activate);
+        self.x11_window_raised(&window);
         self.hidden_frames_dirty = true;
         self.pointer_focus_stale |= !crate::pointer_focus::resizing(&window);
         self.queue_redraw_window(&window);
@@ -207,9 +210,11 @@ impl Pila {
         self.pointer_focus_stale = true;
     }
 
-    /// Raise `window` in the `Space`, redrawing where it is.
+    /// Raise `window` in the `Space`, and in X's stacking order (an X11
+    /// window), redrawing where it is.
     pub fn raise_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
+        self.x11_window_raised(window);
         self.pointer_focus_stale = true;
         self.queue_redraw_window(window);
     }

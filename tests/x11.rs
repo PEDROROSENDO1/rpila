@@ -411,6 +411,7 @@ fn an_x11_menu_stays_above_a_window_raised_while_its_shown() {
     pila.settle();
     let state = pila.state();
     assert!(menu_on_top(&state), "{:?}", stacking(&state));
+    wait_x_stacking_agrees(&mut pila, &x11);
 }
 
 #[test]
@@ -1366,6 +1367,224 @@ fn x11_window<'a>(state: &'a Value, class: &str) -> Option<&'a Value> {
     window_in(state, class).filter(|w| w["x11"] == true)
 }
 
+/// Wait until X stacks the X11 windows Pila has on screen (managed ones
+/// and override-redirect ones) in Pila's order: else X hands clicks, drags
+/// and the window under the pointer to one Pila doesn't show there.
+#[track_caller]
+fn wait_x_stacking_agrees(pila: &mut TestPila, x: &X11) {
+    // Back to front, as Pila has them, and as X does.
+    let orders = |pila: &mut TestPila| {
+        let state = pila.state();
+        let mut windows: Vec<(u64, u32, String)> = state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| {
+                Some((
+                    w["stack"].as_u64()?,
+                    w["x11_window"].as_u64()? as u32,
+                    w["app_id"].as_str().unwrap().to_string(),
+                ))
+            })
+            .collect();
+        windows.sort();
+        let pila_order: Vec<(u32, String)> = windows
+            .into_iter()
+            .map(|(_, id, name)| (id, name))
+            .collect();
+        // A managed window is in a frame of Smithay's: its place in X's
+        // stack is its frame's.
+        let top_level = |mut id: u32| loop {
+            let Ok(tree) = x.conn.query_tree(id).unwrap().reply() else {
+                return None;
+            };
+            if tree.parent == x.root {
+                return Some(id);
+            }
+            id = tree.parent;
+        };
+        let root = x.conn.query_tree(x.root).unwrap().reply().unwrap().children;
+        let mut x_order: Vec<(usize, (u32, String))> = pila_order
+            .iter()
+            .filter_map(|(id, name)| {
+                let top = top_level(*id)?;
+                Some((root.iter().position(|w| *w == top)?, (*id, name.clone())))
+            })
+            .collect();
+        x_order.sort();
+        let x_order: Vec<(u32, String)> = x_order.into_iter().map(|(_, w)| w).collect();
+        (pila_order, x_order)
+    };
+    let started = Instant::now();
+    loop {
+        let (pila_order, x_order) = orders(pila);
+        if pila_order == x_order {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "X stacks the X11 windows (back to front) as {x_order:?}, Pila as {pila_order:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// X's stacking order of the X11 windows follows Pila's through whatever
+/// changes it: windows opening, clicked, cycled through, minimized and
+/// brought back, kept on top, on another workspace and back, lowered, a
+/// dialog over its window and a menu over all.
+#[test]
+fn x_stacks_x11_windows_as_pila_does() {
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let a = x.window("A", (300, 200), 0xff0000);
+    pila.wait_focus("A");
+    let b = x.window("B", (300, 200), 0x00ff00);
+    pila.wait_focus("B");
+    let c = x.window("C", (300, 200), 0x0000ff);
+    pila.wait_focus("C");
+    // Apart, so that each can be clicked.
+    for (id, at) in [(a, (100, 100)), (b, (500, 150)), (c, (900, 200))] {
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().x(at.0).y(at.1))
+            .unwrap();
+    }
+    x.conn.flush().unwrap();
+    pila.wait("apart", |s| {
+        x11_window(s, "C").is_some_and(|w| w["geometry"]["x"] == 900)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    let click = |pila: &mut TestPila, class: &str, button: &str| {
+        let (gx, gy, ..) = rect(&x11_window(&pila.state(), class).unwrap()["geometry"]);
+        pila.move_to(gx as f64 + 10.0, gy as f64 + 10.0);
+        pila.click(button);
+    };
+    click(&mut pila, "A", "left");
+    pila.wait_focus("A");
+    wait_x_stacking_agrees(&mut pila, &x);
+    let client = pila.client();
+    client.window("w").size(200, 200).create();
+    pila.wait_focus("w");
+    wait_x_stacking_agrees(&mut pila, &x);
+    pila.combo("Super+Tab");
+    pila.wait("A again", |s| s["focused"] == "A" && s["switch"].is_null());
+    wait_x_stacking_agrees(&mut pila, &x);
+    // Minimized and brought back.
+    pila.combo("Super+n");
+    pila.wait("A minimized", |s| {
+        x11_window(s, "A").is_some_and(|w| w["minimized"] == true)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    pila.combo("Super+Tab");
+    pila.wait("A back", |s| s["focused"] == "A" && s["switch"].is_null());
+    wait_x_stacking_agrees(&mut pila, &x);
+    // Kept on top, then another one clicked.
+    x.net_wm_state(b, true, &["_NET_WM_STATE_ABOVE"]);
+    pila.wait("B on top", |s| {
+        x11_window(s, "B").is_some_and(|w| w["always_on_top"] == true)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    click(&mut pila, "C", "left");
+    pila.wait_focus("C");
+    wait_x_stacking_agrees(&mut pila, &x);
+    x.net_wm_state(b, false, &["_NET_WM_STATE_ABOVE"]);
+    pila.wait("B not on top", |s| {
+        x11_window(s, "B").is_some_and(|w| w["always_on_top"] == false)
+    });
+    // Another workspace and back.
+    pila.combo("Super+Page_Down");
+    pila.wait("on workspace 2", |s| {
+        x11_window(s, "A").is_some_and(|w| w["mapped"] == false)
+    });
+    pila.combo("Super+Page_Up");
+    pila.wait("back on workspace 1", |s| {
+        x11_window(s, "A").is_some_and(|w| w["mapped"] == true)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    // And back with one on all workspaces: those coming back go above it.
+    x.net_wm_state(b, true, &["_NET_WM_STATE_STICKY"]);
+    pila.wait("B on all workspaces", |s| {
+        x11_window(s, "B").is_some_and(|w| w["all_workspaces"] == true)
+    });
+    click(&mut pila, "A", "left");
+    pila.wait_focus("A");
+    pila.combo("Super+Page_Down");
+    pila.wait("on workspace 2", |s| {
+        x11_window(s, "A").is_some_and(|w| w["mapped"] == false)
+    });
+    pila.combo("Super+Page_Up");
+    pila.wait("back on workspace 1", |s| {
+        x11_window(s, "A").is_some_and(|w| w["mapped"] == true) && s["focused"] == "A"
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    x.net_wm_state(b, false, &["_NET_WM_STATE_STICKY"]);
+    pila.wait("B on one workspace", |s| {
+        x11_window(s, "B").is_some_and(|w| w["all_workspaces"] == false)
+    });
+    // One behind maximized by its app, and restored.
+    click(&mut pila, "C", "left");
+    pila.wait_focus("C");
+    let maximized = [
+        "_NET_WM_STATE_MAXIMIZED_VERT",
+        "_NET_WM_STATE_MAXIMIZED_HORZ",
+    ];
+    x.net_wm_state(b, true, &maximized);
+    pila.wait("B maximized", |s| {
+        x11_window(s, "B").is_some_and(|w| w["maximized"] == true)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    x.net_wm_state(b, false, &maximized);
+    pila.wait("B restored", |s| {
+        x11_window(s, "B").is_some_and(|w| w["maximized"] == false)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    click(&mut pila, "C", "left");
+    pila.wait_focus("C");
+    // Lowered by a middle click on its title bar.
+    let (gx, gy, ..) = rect(&x11_window(&pila.state(), "C").unwrap()["geometry"]);
+    pila.move_to(gx as f64 + 40.0, gy as f64 - 10.0);
+    pila.click("middle");
+    pila.wait("C at the bottom", |s| {
+        stacking(s).first().map(String::as_str) == Some("C")
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    // A dialog over its window.
+    let dialog = x.unmapped_window("Dialog", (100, 100), 0xffff00, false);
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            dialog,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[c],
+        )
+        .unwrap();
+    x.conn.map_window(dialog).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("Dialog");
+    wait_x_stacking_agrees(&mut pila, &x);
+    click(&mut pila, "A", "left");
+    pila.wait_focus("A");
+    click(&mut pila, "C", "left");
+    pila.wait_focus("C");
+    wait_x_stacking_agrees(&mut pila, &x);
+    // A menu over all, and a window raised while it shows.
+    x.menu((600, 400), (100, 100));
+    pila.wait("the menu", |s| {
+        s["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["override_redirect"] == true && w["mapped"] == true)
+    });
+    wait_x_stacking_agrees(&mut pila, &x);
+    click(&mut pila, "B", "left");
+    pila.wait_focus("B");
+    wait_x_stacking_agrees(&mut pila, &x);
+}
+
 #[test]
 fn an_x11_window_is_managed_by_its_wm_class() {
     let mut pila = TestPila::start();
@@ -1787,6 +2006,7 @@ fn a_transient_x11_window_stays_above_its_parent() {
     pila.click_at(geometry.0 as f64 + 5.0, geometry.1 as f64 + 5.0);
     let state = pila.wait_focus("XParent");
     assert_eq!(stacking(&state), vec!["XParent", "XChild"]);
+    wait_x_stacking_agrees(&mut pila, &x);
 }
 
 /// A parent and a dialog set on it (`WM_TRANSIENT_FOR`), modal from the start

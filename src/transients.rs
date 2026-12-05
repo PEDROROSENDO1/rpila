@@ -238,11 +238,11 @@ impl Pila {
         family
     }
 
-    /// Put `windows` on top, in order, in X's stacking order too.
+    /// Put `windows` on top, in order, in X's stacking order too
+    /// (`raise_window`).
     pub(crate) fn raise_in_order(&mut self, windows: &[Window]) {
         for window in windows {
             self.raise_window(window);
-            self.x11_window_raised(window);
         }
     }
 
