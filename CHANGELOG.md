@@ -26,6 +26,9 @@
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.
+- **Improved:** an X11 window with resize increments (xterm, urxvt, Emacs: their character cells)
+  is resized by whole steps from its base size, with the pointer and the keyboard, so it no
+  longer ends with a partial cell at its edge.
 - **Fixed:** the window menu of a window of a fixed size (a dialog) no longer offers Maximize,
   which did nothing; its title bar already had no maximize button.
 - **Fixed:** moving a window from the keyboard (`Mod+Shift+arrows`) stops where a move with the

@@ -325,9 +325,16 @@ impl Pila {
     /// last asked to have (or has).
     pub fn window_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let loc = self.space.element_location(window)?;
+        // An X11 window's: the one it was last configured to, which it may
+        // not have drawn yet (two quick keyboard resizes in a row).
+        let asked = window
+            .x11_surface()
+            .map(|x11| (x11.last_configure() - x11.frame_extents()).size)
+            .filter(|size| !size.is_empty());
         let size = window
             .toplevel()
             .and_then(|t| t.with_pending_state(|s| s.size))
+            .or(asked)
             .unwrap_or_else(|| window.geometry().size);
         Some(Rectangle::new(loc, size))
     }
@@ -540,15 +547,15 @@ impl Pila {
 
     /// Mod+Ctrl+arrows: grow or shrink by `delta` (width, height; right and
     /// bottom edge). Not a `Size`: shrinking makes it negative.
-    /// Within the window's limits, as the pointer's resize
-    /// (`fill::within_limits`); one of a fixed size isn't resized.
+    /// Within the window's limits and by its increments, as the pointer's
+    /// resize (`fill::resize_size`); one of a fixed size isn't resized.
     pub fn resize_window_by(&mut self, window: &Window, delta: (i32, i32)) {
         if is_filled(window) || self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
         self.forget_snap(window);
         if let Some(rect) = self.window_rect(window) {
-            let size = crate::fill::within_limits(
+            let size = crate::fill::resize_size(
                 window,
                 (
                     (rect.size.w + delta.0).max(KEYBOARD_STEP),

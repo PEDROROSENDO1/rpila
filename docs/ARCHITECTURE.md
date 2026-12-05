@@ -1991,10 +1991,13 @@ Key flows and invariants:
   move/resize/center go through `apply_rect`, which also configures X11 windows. A keyboard
   move keeps the window reachable as the pointer's does (`Pila::reachable_on`): its title bar
   below the top of the usable area of the output it ends up mostly on, and a step that would
-  take it off every output isn't taken. A keyboard resize asks for a size within the window's limits, as the pointer's does
-  (`fill::within_limits`, shared with restoring from a fill), and leaves a window of a fixed
+  take it off every output isn't taken. A keyboard resize asks for a size within the window's
+  limits, as the pointer's does (`fill::resize_size`: `fill::within_limits`, shared with
+  restoring from a fill, and an X11 window's resize increments from its base size,
+  `WM_NORMAL_HINTS`, so a terminal is resized by whole cells), and leaves a window of a fixed
   size alone (`fill::resizable`): a size below the minimum would stay pending, and the next
-  grow show nothing.
+  grow show nothing. It starts from the size last asked for (`Pila::window_rect`: the xdg
+  pending size, an X11 window's last configure), not the one drawn, so quick presses add up.
   `Side` also names the top and bottom halves (`snap-top`, `snap-bottom`, from the keyboard
   only) and the four quarters (`snap-top-left`, ... or a drag near a corner: `edge_target`);
   each is tiled on the edges it touches. `snap <direction>` (the default Mod+arrows,

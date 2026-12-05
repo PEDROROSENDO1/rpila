@@ -214,7 +214,7 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         }
 
         self.last_window_size =
-            crate::fill::within_limits(&self.window, (new_window_width, new_window_height).into());
+            crate::fill::resize_size(&self.window, (new_window_width, new_window_height).into());
         self.apply_size(data);
     }
 

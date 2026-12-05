@@ -361,6 +361,45 @@ pub fn within_limits(window: &Window, size: Size<i32, Logical>) -> Size<i32, Log
         .into()
 }
 
+/// The size a resize with the pointer or the keyboard gives `window` for
+/// `size`: `within_limits`, and for an X11 window with resize increments
+/// (`WM_NORMAL_HINTS`: a terminal's cells) a whole number of them past its
+/// base size, rounded down (`on_increments`). Filling and snapping keep
+/// the size they give.
+pub fn resize_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+    let size = within_limits(window, size);
+    let Some(x11) = window.x11_surface() else {
+        return size;
+    };
+    let Some(increment) = x11.size_hints().and_then(|hints| hints.size_increment) else {
+        return size;
+    };
+    // Its base, else its minimum (ICCCM), else none.
+    let base = x11.base_size().unwrap_or_default();
+    within_limits(window, on_increments(size, base, increment.into()))
+}
+
+/// `size` down to `base` plus a whole number of `increment`s, on each axis
+/// whose increment is above a pixel and which is past its base.
+fn on_increments(
+    size: Size<i32, Logical>,
+    base: Size<i32, Logical>,
+    increment: Size<i32, Logical>,
+) -> Size<i32, Logical> {
+    let step = |v: i32, base: i32, increment: i32| {
+        if increment > 1 && v > base {
+            base + (v - base) / increment * increment
+        } else {
+            v
+        }
+    };
+    (
+        step(size.w, base.w, increment.w),
+        step(size.h, base.h, increment.h),
+    )
+        .into()
+}
+
 /// `maximized` as it can be for `window`: false for one that can't change
 /// size (`resizable`), unless it's maximized already.
 fn maximizable(window: &Window, maximized: bool) -> bool {
@@ -461,11 +500,34 @@ impl Pila {
 
 #[cfg(test)]
 mod tests {
-    use super::consistent_limits;
+    use super::{consistent_limits, on_increments};
     use smithay::utils::{Logical, Size};
 
     fn size(w: i32, h: i32) -> Size<i32, Logical> {
         (w, h).into()
+    }
+
+    #[test]
+    fn resizes_go_by_whole_increments_from_the_base() {
+        let (base, increment) = (size(5, 2), size(15, 18));
+        assert_eq!(
+            on_increments(size(305, 200), base, increment),
+            size(305, 200)
+        );
+        assert_eq!(
+            on_increments(size(345, 240), base, increment),
+            size(335, 236)
+        );
+        assert_eq!(
+            on_increments(size(319, 219), base, increment),
+            size(305, 218)
+        );
+        // At or below the base, or no increment: as it is.
+        assert_eq!(on_increments(size(4, 2), base, increment), size(4, 2));
+        assert_eq!(
+            on_increments(size(345, 240), base, size(1, 0)),
+            size(345, 240)
+        );
     }
 
     #[test]

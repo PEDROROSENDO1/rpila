@@ -2346,6 +2346,58 @@ fn mod_right_drag_resizes_an_x11_window_from_its_corner() {
     pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
 }
 
+/// An X11 window with resize increments (`WM_NORMAL_HINTS`: a terminal's
+/// cells) is resized by whole steps from its base size, with the pointer
+/// and the keyboard: never to a size between two.
+#[test]
+fn an_x11_window_is_resized_by_its_increments() {
+    use x11rb::properties::WmSizeHints;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    // 20 columns of 15 and 11 rows of 18, plus the base.
+    let id = x.unmapped_window("XApp", (305, 200), 0xff0000, false);
+    let hints = WmSizeHints {
+        base_size: Some((5, 2)),
+        size_increment: Some((15, 18)),
+        ..WmSizeHints::default()
+    };
+    hints.set_normal_hints(&x.conn, id).unwrap();
+    x.conn.map_window(id).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XApp");
+    let (gx, gy, gw, gh) = rect(&pila.window("XApp")["geometry"]);
+    assert_eq!((gw, gh), (305, 200));
+
+    // 40 more each way: 2 more columns (30) and 2 more rows (36).
+    pila.combo("Super+Ctrl+Right");
+    pila.combo("Super+Ctrl+Down");
+    pila.wait("whole steps larger", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (gx, gy, 335, 236))
+    });
+
+    // 52 more with the pointer: 3 columns (45), 2 rows (36).
+    pila.move_to((gx + 300) as f64, (gy + 200) as f64);
+    pila.key_press("Super");
+    pila.press("right");
+    pila.wait("a resize grab", |s| s["pointer"]["grab"] == "resize");
+    pila.move_by(52.0, 52.0);
+    pila.wait("whole steps larger again", |s| {
+        x11_window(s, "XApp").is_some_and(|w| rect(&w["geometry"]) == (gx, gy, 380, 272))
+    });
+    pila.release("right");
+    pila.key_release("Super");
+    pila.wait("the grab ends", |s| s["pointer"]["grabbed"] == false);
+    let sizes = configured_sizes(&x, id);
+    assert!(
+        sizes
+            .iter()
+            .all(|(w, h)| (w - 5) % 15 == 0 && (h - 2) % 18 == 0),
+        "a size between steps: {sizes:?}"
+    );
+}
+
 /// The sizes of the ConfigureNotify events `window` got.
 fn configured_sizes(x: &X11, window: u32) -> Vec<(u16, u16)> {
     x.pump();
