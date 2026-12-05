@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::client::states;
 use common::protocols::LayerSpec;
 use common::*;
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -511,6 +512,62 @@ fn the_bell_redraws_only_its_windows_output() {
         redraws(&before, "A"),
         "A was redrawn for a bell on B"
     );
+}
+
+/// A window going fullscreen waits at its output's corner for the size it's
+/// asked to take: its next commit, at the output's size, doesn't reach onto
+/// the output beside for a moment (and redraw it for nothing).
+#[test]
+fn a_window_going_fullscreen_doesnt_redraw_the_output_beside() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(600.0, 400.0);
+    let window = client.window("a").size(400, 300).create();
+    pila.wait_window("a");
+    let before = pila.settle();
+    client.request(window, |t| t.set_fullscreen(None));
+    pila.wait("a fullscreen at the output's size", |s| {
+        window_in(s, "a").is_some_and(|w| rect(&w["geometry"]) == (0, 0, 1280, 800))
+    });
+    let after = pila.settle();
+    assert_eq!(redraws(&after, "B"), redraws(&before, "B"), "B was redrawn");
+}
+
+/// A fullscreen window smaller than its output (a game of a fixed size)
+/// animates into place on its own output: the black around it stays that
+/// output's, and the one beside it isn't redrawn.
+#[test]
+fn a_fixed_size_window_going_fullscreen_doesnt_redraw_the_output_beside() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800@144,B:1024x768@144".into()),
+        config: "[animations]\nenabled = true\n".into(),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(600.0, 400.0);
+    let window = client
+        .window("a")
+        .size(400, 300)
+        .min_size(400, 300)
+        .max_size(400, 300)
+        .create();
+    pila.wait("a opened and animation finished", |s| {
+        window_in(s, "a").is_some_and(|w| w["output"] == "A") && s["animations"]["running"] == false
+    });
+    client.set_auto_draw(window, false);
+    let before = pila.settle();
+    client.request(window, |t| t.set_fullscreen(None));
+    client.wait_configure(window, "fullscreen", |c| c.has(states::FULLSCREEN));
+    client.draw(window, Some((400, 300)));
+    pila.wait("a centered and animation finished", |s| {
+        window_in(s, "a").is_some_and(|w| rect(&w["geometry"]) == (440, 250, 400, 300))
+            && s["animations"]["running"] == false
+    });
+    let after = pila.settle();
+    assert_eq!(redraws(&after, "B"), redraws(&before, "B"), "B was redrawn");
 }
 
 /// Opening, fullscreening (touching the neighboring output's edge), restoring,

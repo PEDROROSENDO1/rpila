@@ -2198,8 +2198,10 @@ Key flows and invariants:
   `request_fill_state`, `snap_window`, a drag's edge preview), and has no maximize button
   (minimize takes its place: `decoration::title_bar_part`) or resize border; fullscreen it
   still goes. A fullscreen window that stays smaller than its output (a game of a fixed size,
-  or one that changes resolution) is centered on it (`fullscreen_location`, on going fullscreen
-  and again on each commit of a new size, `Pila::fullscreen_committed`) over black, as xdg-shell
+  or one that changes resolution) is centered on it (`fullscreen_location`, on each commit of a
+  new size, `Pila::fullscreen_committed`, and on a refit; going fullscreen it waits at the
+  output's corner, for the size it's asked to take, or its next commit at that size would reach
+  onto the next output for a moment) over black, as xdg-shell
   asks: `fullscreen_backdrop` is the output's rect while the window doesn't cover it, drawn
   behind the window as part of it (`SceneWindow::black`, `Pila::fullscreen_black`; on screen
   only, not in an overview's preview), in its redraw rect (`window_visual_rect`), and hit as

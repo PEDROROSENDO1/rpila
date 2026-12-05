@@ -196,9 +196,14 @@ impl Pila {
                 let _ = x11.set_fullscreen(fullscreen);
                 crate::xwayland::configure_shown(x11, output_geo);
             }
-            let loc = if fullscreen {
+            let loc = if fullscreen && was_fullscreen {
+                // A refit: one smaller than its output stays centered.
                 fullscreen_location(output_geo, window.geometry().size)
             } else {
+                // Placed for the size it's asked to take: centered by its
+                // commit if it keeps a smaller one (`fullscreen_committed`),
+                // not now, or its next commit at the output's size would
+                // reach past the output for a moment (and redraw the next).
                 output_geo.loc
             };
             self.place_window(window, loc, raise);
