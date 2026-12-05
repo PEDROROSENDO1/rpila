@@ -116,8 +116,9 @@ impl SeatHandler for Pila {
                 self.queue_redraw_window(window);
             }
         }
-        // The user is looking at it now (`urgency.rs`).
-        if let Some(window) = window {
+        // The user is looking at it now (`urgency.rs`); a window Mod+Tab only
+        // passes over keeps it (`end_switch` clears the pick's).
+        if let Some(window) = window.filter(|_| self.windows.switch.is_none()) {
             self.set_urgent(&window, false);
         }
     }

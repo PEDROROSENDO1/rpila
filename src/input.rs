@@ -272,6 +272,8 @@ impl Pila {
         let mut menu_key = None;
         // Escape during a move or resize (`Pila::cancel_drag`).
         let mut cancel_drag = false;
+        // Escape or an arrow during Mod+Tab (`switcher.rs`).
+        let mut switch_key = None;
         // A key that hides the shortcuts cheatsheet (`shortcuts_view.rs`).
         let mut hide_shortcuts = false;
         let mut modal_key = None;
@@ -348,6 +350,21 @@ impl Pila {
                     state.input.suppressed_keys.insert(keycode);
                     menu_key = Some(handle.modified_sym());
                     return FilterResult::Intercept(None);
+                }
+                // During Mod+Tab, Escape cancels it and the arrows step.
+                if key_state == KeyState::Pressed
+                    && !state.is_locked()
+                    && state.windows.switch.is_some()
+                {
+                    let sym = handle.modified_sym();
+                    if matches!(
+                        sym,
+                        Keysym::Escape | Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down
+                    ) {
+                        state.input.suppressed_keys.insert(keycode);
+                        switch_key = Some(sym);
+                        return FilterResult::Intercept(None);
+                    }
                 }
                 // Escape puts a window being moved or resized back.
                 if key_state == KeyState::Pressed
@@ -483,6 +500,12 @@ impl Pila {
         let mut acted = action.is_some();
         if let Some(sym) = menu_key {
             self.window_menu_key(sym);
+        }
+        match switch_key {
+            Some(Keysym::Escape) => self.cancel_switch(serial),
+            Some(Keysym::Right | Keysym::Down) => self.cycle_focus(true, serial),
+            Some(_) => self.cycle_focus(false, serial),
+            None => {}
         }
         if cancel_drag {
             self.cancel_drag();

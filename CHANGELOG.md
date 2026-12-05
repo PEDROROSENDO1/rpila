@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Added:** Escape cancels `Mod+Tab` (the window you started from keeps the focus), and the
+  arrow keys step through it while `Mod` is held.
+- **Fixed:** the windows `Mod+Tab` only passes over no longer lose their urgency, and no longer
+  end up reshuffled in the stacking order: the one you switch to is on top and the rest stay as
+  they were (the window you came from used to end up buried under the ones passed over).
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.

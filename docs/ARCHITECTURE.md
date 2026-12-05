@@ -929,7 +929,11 @@ Key flows and invariants:
   the switch ends (`end_switch`, which records the choice) when Ctrl/Alt/Super are all
   released (checked after every key in `on_keyboard`), on a click, when a switching swipe
   lifts, on a workspace switch or move, on an activation from IPC or a taskbar, and in
-  `release_all_keys`. Unmapped windows are dropped with `forget_window`. Whenever the focus has
+  `release_all_keys`. The windows only passed over leave no trace: `focus_changed` keeps their
+  urgency while switching (`end_switch` clears the pick's), and `end_switch` puts the stacking
+  order the switch started from back (`Switch::stacking`) with the pick on top. Escape cancels
+  (`cancel_switch`: that order, and the focus back on `Switch::before`); the arrows step, as Tab
+  and Shift+Tab. Unmapped windows are dropped with `forget_window`. Whenever the focus has
   to go somewhere else (the focused window closed, unmapped, minimized or left the workspace, a
   launcher that held the keyboard went away, the session unlocked) it goes through
   `focus_recent_window`: the most recent window on screen in that history, the top one only if

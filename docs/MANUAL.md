@@ -203,7 +203,9 @@ arrows resizes it (right/down grow, left/up shrink), and `Mod+C` centers it.
 releasing `Mod` confirms the selection. Hold `Mod` for a moment to bring up the visual window
 switcher centered on the monitor, showing live previews (videos keep playing) and titles in
 most-recently-used order. You can also click any preview directly. `Mod+Shift+Tab` cycles in
-reverse.
+reverse, and the arrow keys step either way while `Mod` is held. Press Escape to cancel: the window
+you started from keeps the focus. The windows you only passed over go back where they were in the
+stacking order, and one asking for your attention still does.
 
 `Alt+Tab` and `Alt+Shift+Tab` mirror `Mod+Tab` and `Mod+Shift+Tab` regardless of your `mod`
 setting, matching other desktops. Because Pila intercepts them, apps won't see `Alt+Tab` unless you
