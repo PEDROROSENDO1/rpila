@@ -440,8 +440,16 @@ Key flows and invariants:
     the failing output with exponential backoff (but a direct scanout frame's commit, drawn again
     at once composited: *Direct scanout*) (`recovery.rs`: 100 ms doubling to 10 s, logged at
     1st/2nd/4th… failure, acquiring DRM master before retry; reset on success, `ActivateSession`, or
-    power-on; a failed render or queue resets the swapchain's buffer ages, as Smithay already
-    counted the frame in, its damage tracker or its swapchain, so the retry draws whole). Per-CRTC runtime state (`CrtcState`) always resets wholesale via `CrtcState::default`
+    power-on). What a failure does depends on the kernel's errno (`recovery::Fault`,
+    `recovery::action`): EBUSY waits a refresh period for its first 4 in a row, not 100 ms; EACCES
+    or EPERM (no DRM master: the moment between a VT switch and the session's pause reaching Pila,
+    after which nothing is drawn until `ActivateSession`) is a debug line the first time, a warning
+    from the second; ENODEV (the device or connector gone) parks the output, no retry, until its
+    CRTC starts over (`Recovery::park`; udev's event removes it meanwhile); anything else (EINVAL,
+    ENOSPC, ENOMEM, a renderer failure) backs off, but a direct scanout frame's commit (above;
+    its EBUSY retries like any other's).
+    A failed render or queue resets the swapchain's buffer ages, as Smithay already
+    counted the frame in, its damage tracker or its swapchain, so the retry draws whole. Per-CRTC runtime state (`CrtcState`) always resets wholesale via `CrtcState::default`
     on `OutputSurface::crtc_cleared`, `crtc_set_up`, and `ActivateSession`. CRTC setup
     (`enable_output`, `set_output_power`) uses `initialize_with_fallback` (up to 8 tries along
     `fallback_order`: lower refresh, then smaller modes; `output_power.rs` follows with

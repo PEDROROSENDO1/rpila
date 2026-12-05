@@ -22,6 +22,8 @@ use smithay::{
 use crate::capture::{copy_frame, Source};
 use crate::frame_stats::GpuFrame;
 
+use super::recovery::{self, Fault};
+
 /// The idle callback queued by `UdevData::queue_redraw`.
 pub(super) fn render_all(state: &mut Pila) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
@@ -305,8 +307,8 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool) 
 /// How a draw ended.
 enum Outcome {
     /// Rendering or queueing the frame failed at the DRM level: at which
-    /// stage, and how.
-    Failed(&'static str, String),
+    /// stage, how, and what that means for recovering (`recovery.rs`).
+    Failed(&'static str, String, Fault),
     /// Rendered, with nothing new to show: no frame (`frame_stats.rs`, idle).
     NothingNew,
     /// A frame is on its way; `first`: the first since the output was set up;
@@ -523,7 +525,7 @@ fn draw(
                     }
                     Ok((result.states, result.is_empty))
                 }
-                Err(err) => Err(format!("{err:?}")),
+                Err(err) => Err((format!("{err:?}"), Fault::of_render(&err))),
             }
         }
         OutputRenderer::Secondary(lent) => {
@@ -540,7 +542,7 @@ fn draw(
                     }
                     (result.states, result.is_empty)
                 })
-                .map_err(|err| format!("{err:?}"))
+                .map_err(|err| (format!("{err:?}"), Fault::of_render(&err)))
         }
     };
     drop(lent);
@@ -644,21 +646,18 @@ fn draw(
                         // marked shown that never was). Drawn whole instead.
                         drm_output.with_compositor(|c| c.reset_buffer_ages());
                         surface.needs_redraw();
-                        // A client's buffer the commit didn't take: drawn
-                        // until the client attaches another.
-                        surface.crtc_state.failed_scanout = scanout.take();
-                        Outcome::Failed("queue", format!("{err:?}"))
+                        Outcome::Failed("queue", format!("{err:?}"), Fault::of_frame(&err))
                     }
                 }
             }
         }
-        Err(err) => {
+        Err((err, fault)) => {
             // Smithay's damage tracker kept this frame's damage before the
             // draw failed: a frame no buffer shows. Drawn whole next, as
             // the ages would otherwise leave out what changed before it.
             drm_output.with_compositor(|c| c.reset_buffer_ages());
             surface.needs_redraw();
-            Outcome::Failed("render", err)
+            Outcome::Failed("render", err, fault)
         }
     };
     if !scene.locked {
@@ -684,12 +683,20 @@ fn draw(
         let period = crate::frame_stats::refresh_period(&output);
         idle_until(surface.last_vblank_time, now, period)
     });
-    // A direct scanout frame the commit refused: drawn again at once,
-    // composited, rather than after a wait that would freeze a game
-    // (`CrtcState::failed_scanout`). If that fails too, it waits.
-    let retry_now = direct && matches!(outcome, Outcome::Failed(..));
+    // What to do about a failure depends on the kernel's errno
+    // (`recovery::action`). Only a frame's commit fails once it's direct.
+    let action = match &outcome {
+        Outcome::Failed(_, _, fault) => Some(recovery::action(*fault, direct)),
+        _ => None,
+    };
+    let retry_now = action == Some(recovery::Action::Composite);
     match &outcome {
-        Outcome::Failed(_, err) if retry_now => {
+        // A direct scanout frame the commit refused: drawn again at once,
+        // composited, until the client attaches another buffer, rather
+        // than after a wait that would freeze a game. If that fails too,
+        // it waits.
+        Outcome::Failed(_, err, _) if retry_now => {
+            surface.crtc_state.failed_scanout = scanout.take();
             surface.crtc_state.scanout_failures =
                 surface.crtc_state.scanout_failures.saturating_add(1);
             if surface.crtc_state.scanout_failures.is_power_of_two() {
@@ -703,16 +710,41 @@ fn draw(
             }
             data.schedule_render();
         }
-        Outcome::Failed(stage, err) => {
-            let retry = surface.crtc_state.recovery.failed();
+        // Its device is gone (ENODEV): udev says so next.
+        Outcome::Failed(stage, err, _) if action == Some(recovery::Action::Leave) => {
+            surface.crtc_state.recovery.park();
             if surface.crtc_state.recovery.should_log() {
+                warn!(
+                    output = output.name(),
+                    stage, err, "frame failed: the device is gone; not drawing the output again"
+                );
+            }
+        }
+        Outcome::Failed(stage, err, fault) => {
+            let period = crate::frame_stats::refresh_period(&output);
+            let retry = surface.crtc_state.recovery.failed(*fault, period);
+            let recovery = &surface.crtc_state.recovery;
+            let retry_ms = retry.map(|d| d.as_secs_f64() * 1000.0);
+            if recovery.should_warn() {
                 warn!(
                     output = output.name(),
                     stage,
                     err,
-                    failures = surface.crtc_state.recovery.failures(),
-                    retry_ms = retry.map(|d| d.as_millis() as u64),
+                    ?fault,
+                    failures = recovery.failures(),
+                    retry_ms,
                     "frame failed; trying again later"
+                );
+            } else if recovery.should_log() {
+                // DRM master gone with a VT switch, before the session's
+                // pause got here: the retry finds the session paused.
+                debug!(
+                    output = output.name(),
+                    stage,
+                    err,
+                    ?fault,
+                    retry_ms,
+                    "frame failed without DRM master; trying again later"
                 );
             }
             if let Some(delay) = retry {
