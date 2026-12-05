@@ -11,7 +11,9 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
   `autostart` unless the test configures `[animations]`, `[shadow]`, `[cursor]`, top-level
   `corner-radius`, `[keyboard]`, or `autostart`, so the default `waybar` doesn't skew `children`
   counts). Strips host display, keymap, cursor theme (named cursors fall back to the built-in
-  arrow), `PILA_*`, and D-Bus variables, and returns only after fonts finish loading (since font
+  arrow), Pila's overrides (`PILA_MOD`, `PILA_TERMINAL`, `PILA_LAUNCHER`, `PILA_SOCKET`), locale
+  (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`: Pila's text stays English unless a test sets `LANG`),
+  `NOTIFY_SOCKET` and D-Bus variables, and returns only after fonts finish loading (since font
   loading triggers a full redraw). Input and state queries go through the control socket; tests wait
   for conditions via polling (`wait`, `wait_window`, `settle`) rather than fixed sleeps, and check
   that something does *not* happen with `stays`.
@@ -38,8 +40,10 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
     always-on-top window or X11 menu.
 
 - **Random sequences (`random_sequences.rs`, `proptest`):** Random steps of window management
-  (windows opened, closed, unmapped, minimized and focused; every binding's action; apps asking
-  for fill states; clients dying; outputs plugged and unplugged; lock and unlock), each followed
+  (windows opened, some maximized or fullscreen from the start, closed, unmapped, minimized and
+  focused; every binding's action; apps asking for fill states; clients dying; outputs plugged
+  and unplugged; lock and unlock; the pointer moved and its buttons pressed and released, with
+  Mod or not; menus opened with a grab), each followed
   by the control socket's `invariants` (`broken_invariant` now, not after its grace) and checks
   that Pila manages exactly the windows the apps have mapped. A failing sequence is shrunk to the
   shortest that still fails and kept in `random_sequences.regressions`, which is replayed first

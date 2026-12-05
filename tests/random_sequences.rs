@@ -16,7 +16,7 @@
 //! sequence, in the file of its subsystem.
 //!
 //! Each case starts a Pila, so there are few of them on a normal run:
-//! `PROPTEST_CASES=200 cargo test --test random_sequences` for a long hunt.
+//! `PROPTEST_CASES=500 cargo test --test random_sequences` for a long hunt.
 
 mod common;
 
