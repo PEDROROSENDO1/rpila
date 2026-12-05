@@ -873,12 +873,33 @@ impl XWaylandKeyboardGrabHandler for Pila {
 }
 
 /// Whether `window` is an X11 one that takes no input (`WM_HINTS` input
-/// False and no `WM_TAKE_FOCUS`: xclock, conky): it's raised, never given
-/// the keyboard, which stays where it was (`Pila::focus_window`).
+/// False and no `WM_TAKE_FOCUS`: xclock, conky), or a splash screen
+/// (`is_splash`): it's raised, never given the keyboard, which stays where
+/// it was (`Pila::focus_window`).
 pub fn takes_no_input(window: &Window) -> bool {
+    is_splash(window)
+        || window
+            .x11_surface()
+            .is_some_and(|surface| surface.input_model() == WmInputModel::None)
+}
+
+/// Whether `window` is an X11 splash screen (`_NET_WM_WINDOW_TYPE_SPLASH`,
+/// shown while its app starts): not given the keyboard (`takes_no_input`),
+/// not in Mod+Tab (`switch_order`) nor on taskbars (`skips_taskbar`).
+pub fn is_splash(window: &Window) -> bool {
     window
         .x11_surface()
-        .is_some_and(|surface| surface.input_model() == WmInputModel::None)
+        .is_some_and(|surface| surface.window_type() == Some(WmWindowType::Splash))
+}
+
+/// Whether `window` stays off taskbars (wlr-foreign-toplevel-management): an
+/// X11 splash screen, or one asking (`_NET_WM_STATE_SKIP_TASKBAR`, as dialogs
+/// do), which is otherwise a window as any other.
+pub fn skips_taskbar(window: &Window) -> bool {
+    is_splash(window)
+        || window
+            .x11_surface()
+            .is_some_and(X11Surface::is_skip_taskbar)
 }
 
 /// Whether an override-redirect window gets the keyboard when it's mapped:

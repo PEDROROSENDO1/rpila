@@ -181,6 +181,9 @@ impl ToplevelManagement {
 impl Pila {
     /// A window's state as listeners see it; `None` before it's listed.
     fn toplevel_info(&self, window: &Window, focused: bool) -> Option<Info> {
+        if crate::xwayland::skips_taskbar(window) {
+            return None;
+        }
         let identifier = identifier(window)?;
         let (title, app_id) = title_and_app_id(window);
         let (maximized, fullscreen) = fill_state(window);

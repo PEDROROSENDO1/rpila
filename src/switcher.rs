@@ -87,7 +87,11 @@ impl Pila {
             .collect();
         let never_focused: Vec<Window> = mapped
             .into_iter()
-            .filter(|w| !crate::workspaces::is_override_redirect(w) && !order.contains(w))
+            .filter(|w| {
+                !crate::workspaces::is_override_redirect(w)
+                    && !crate::xwayland::is_splash(w)
+                    && !order.contains(w)
+            })
             .collect();
         order.extend(never_focused);
         order

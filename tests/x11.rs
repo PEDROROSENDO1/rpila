@@ -431,6 +431,79 @@ fn an_x11_window_can_stay_on_top() {
     assert_eq!(stacking(&pila.state()), ["w", "x"]);
 }
 
+/// An X11 splash screen (`_NET_WM_WINDOW_TYPE_SPLASH`, shown while an app
+/// starts) is shown, but takes neither the keyboard nor a place in Mod+Tab or
+/// on taskbars; a window asking to stay off taskbars
+/// (`_NET_WM_STATE_SKIP_TASKBAR`, as dialogs do) is off them alone, focused
+/// and switched to as any other.
+#[test]
+fn x11_splash_screens_and_windows_skipping_the_taskbar_stay_off_it() {
+    use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
+    let mut pila = TestPila::start();
+    let Some(x) = X11::connect(&mut pila) else {
+        return;
+    };
+    let client = pila.client();
+    client.window("w").size(300, 300).create();
+    pila.wait_focus("w");
+    let taskbar = pila.client();
+    let _manager: ZwlrForeignToplevelManagerV1 =
+        taskbar.bind("zwlr_foreign_toplevel_manager_v1", 3);
+    taskbar.wait_logged("wlr_toplevel", "AppId { app_id: \"w\" }");
+
+    let splash = x.unmapped_window("XSplash", (200, 100), 0xff0000, false);
+    let (window_type, splash_type) = (
+        x.atom("_NET_WM_WINDOW_TYPE"),
+        x.atom("_NET_WM_WINDOW_TYPE_SPLASH"),
+    );
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            splash,
+            window_type,
+            AtomEnum::ATOM,
+            &[splash_type],
+        )
+        .unwrap();
+    x.conn.map_window(splash).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait("the splash shown, on top", |s| {
+        window_in(s, "XSplash").is_some_and(|w| w["mapped"] == true)
+            && stacking(s).last().unwrap() == "XSplash"
+    });
+    pila.stays("the focus on w", Duration::from_millis(300), |s| {
+        s["focused"] == "w"
+    });
+
+    let palette = x.unmapped_window("XPalette", (100, 100), 0x00ff00, false);
+    let (state, skip) = (
+        x.atom("_NET_WM_STATE"),
+        x.atom("_NET_WM_STATE_SKIP_TASKBAR"),
+    );
+    x.conn
+        .change_property32(PropMode::REPLACE, palette, state, AtomEnum::ATOM, &[skip])
+        .unwrap();
+    x.conn.map_window(palette).unwrap();
+    x.conn.flush().unwrap();
+    pila.wait_focus("XPalette");
+    x.window("XPlain", (100, 100), 0x0000ff);
+    pila.wait_focus("XPlain");
+    taskbar.wait_logged("wlr_toplevel", "AppId { app_id: \"XPlain\" }");
+    taskbar.roundtrip();
+    assert!(!taskbar.has_logged("wlr_toplevel", "XSplash"));
+    assert!(!taskbar.has_logged("wlr_toplevel", "XPalette"));
+
+    pila.key_press("Super");
+    pila.key("Tab");
+    let state = pila.wait("a switch", |s| s["switch"].is_object());
+    pila.key_release("Super");
+    assert_eq!(
+        state["switch"]["order"],
+        serde_json::json!(["XPlain", "XPalette", "w"])
+    );
+    pila.wait_focus("XPalette");
+}
+
 /// An X11 window that takes no input (`WM_HINTS` input False, no
 /// `WM_TAKE_FOCUS`: xclock, conky) doesn't take the keyboard from the window
 /// that has it, when it opens or is clicked: it's only raised.

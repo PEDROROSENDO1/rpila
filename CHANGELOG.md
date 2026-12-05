@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** an X11 app's splash screen no longer takes the keyboard from the window being typed
+  in, nor shows in Mod+Tab or on the taskbar; an X11 window asking to stay off the taskbar
+  (`_NET_WM_STATE_SKIP_TASKBAR`) is no longer listed there.
 - **Improved:** a lock screen that crashed, leaving the session locked and black, can be started
   again with its binding (`Mod+L` for `swaylock`): once the locker is gone, the spawn binding of
   its program runs on the lock screen, and only that one.
