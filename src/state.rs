@@ -872,11 +872,14 @@ impl Pila {
         self.refresh_pointer_focus();
     }
 
-    /// Move windows that aren't on any output anymore, or were mostly on
+    /// Move windows along with an output that moved (`follow_outputs`), and
+    /// those that aren't on any output anymore, or were mostly on
     /// one that just went (`windows_return::just_left`), onto the pointer's
     /// output (centered), including where they return to after maximize or
     /// fullscreen, then refit maximized and fullscreen windows.
     pub fn fixup_windows(&mut self) {
+        // Those on an output that moved move with it.
+        self.follow_outputs();
         let pointer = self.pointer_location();
         let on_an_output = crate::windows_return::on_an_output;
         // No output left: nothing to move windows onto.

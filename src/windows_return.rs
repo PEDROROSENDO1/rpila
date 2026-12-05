@@ -6,17 +6,24 @@
 //! where it was on it, a maximized one maximized there, and its restored
 //! place with it (`Pila::bring_windows_back`). One moved meanwhile stays
 //! where it was moved: the user put it there.
+//!
+//! Windows also follow an output that moves (one plugged in to its left, a
+//! scale changed on the one beside it): `Pila::follow_outputs`.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 use smithay::{
     desktop::{Space, Window},
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 use tracing::debug;
 
-use crate::{fill::RestoreGeometry, state::Pila};
+use crate::{
+    decoration,
+    fill::{fill_state, RestoreGeometry},
+    state::Pila,
+};
 
 /// Where a window was on the output that went, and where it was put.
 #[derive(Debug, Clone)]
@@ -175,5 +182,184 @@ impl Pila {
             // Maximized, fullscreen and snapped ones fill their output again.
             self.refit_to_usable_area();
         }
+    }
+}
+
+/// The name of the output (in `places`) `rect` is mostly on, if any.
+fn mostly_on(
+    places: &HashMap<String, Rectangle<i32, Logical>>,
+    rect: Rectangle<i32, Logical>,
+) -> Option<&String> {
+    places
+        .iter()
+        .map(|(name, place)| (name, area(place.intersection(rect))))
+        .filter(|(_, area)| *area > 0)
+        .max_by_key(|(_, area)| *area)
+        .map(|(name, _)| name)
+}
+
+/// `loc`, for a window of `size` with a title bar `bar` high above it,
+/// moved the least that puts its title bar inside `area`: all of its width
+/// (from the left edge if it's wider), below the top and above the bottom.
+fn bar_inside(
+    area: Rectangle<i32, Logical>,
+    loc: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    bar: i32,
+) -> Point<i32, Logical> {
+    let right = area.loc.x + area.size.w;
+    let x = if size.w >= area.size.w {
+        area.loc.x
+    } else {
+        loc.x.clamp(area.loc.x, right - size.w)
+    };
+    let top = area.loc.y + bar;
+    let y = loc.y.clamp(top, (area.loc.y + area.size.h).max(top));
+    Point::from((x, y))
+}
+
+impl Pila {
+    /// Windows follow their output: one mostly on an output that moved
+    /// since windows were last fit to the outputs (`Outputs::places`) moves
+    /// as much, on the `Space` or off it (another workspace, minimized),
+    /// its restored place with it. Then each window on an output that moved
+    /// or changed size gets its title bar back inside the usable area if it
+    /// left it (`bar_inside`): an output that shrank. First thing in
+    /// `fixup_windows`, before it moves those left on no output.
+    pub(crate) fn follow_outputs(&mut self) {
+        let now: HashMap<String, Rectangle<i32, Logical>> = self
+            .space
+            .outputs()
+            .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?)))
+            .collect();
+        let before = std::mem::replace(&mut self.outputs.places, now.clone());
+        let changed: HashMap<&String, Point<i32, Logical>> = before
+            .iter()
+            .filter_map(|(name, old)| {
+                let new = now.get(name)?;
+                (new != old).then(|| (name, new.loc - old.loc))
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let delta_for = |rect: Rectangle<i32, Logical>| {
+            mostly_on(&before, rect).and_then(|name| changed.get(name).copied())
+        };
+        let windows: Vec<(Window, bool)> = self
+            .space
+            .elements()
+            .map(|w| (w.clone(), true))
+            .chain(self.off_space_windows().map(|w| (w.clone(), false)))
+            .collect();
+        let mut followed = Vec::new();
+        for (window, on_space) in windows {
+            let loc = if on_space {
+                self.space.element_location(&window)
+            } else {
+                Some(crate::workspaces::space_location(&window))
+            };
+            let Some(loc) = loc else {
+                continue;
+            };
+            if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
+                if let Some(rect) = restore.0.borrow_mut().as_mut() {
+                    if let Some(delta) = delta_for(*rect) {
+                        rect.loc += delta;
+                    }
+                }
+            }
+            let Some(delta) = delta_for(Rectangle::new(loc, window.geometry().size)) else {
+                continue;
+            };
+            if delta != Point::from((0, 0)) {
+                debug!(?delta, "a window following its output");
+                self.place_window(&window, loc + delta, false);
+                if on_space {
+                    self.x11_window_moved(&window);
+                }
+            }
+            if on_space {
+                followed.push(window);
+            }
+        }
+        // Maximized, fullscreen and snapped ones are refit next.
+        for window in followed {
+            if fill_state(&window) != (false, false)
+                || crate::snap::snapped_side(&window).is_some()
+                || crate::workspaces::is_override_redirect(&window)
+            {
+                continue;
+            }
+            let (Some(loc), Some(area)) = (
+                self.space.element_location(&window),
+                self.usable_area_for(&window),
+            ) else {
+                continue;
+            };
+            let bar = decoration::layout_offset(&window, false);
+            let inside = bar_inside(area, loc, window.geometry().size, bar);
+            if inside != loc {
+                debug!(?loc, ?inside, "a title bar back inside its output");
+                self.place_window(&window, inside, false);
+                self.x11_window_moved(&window);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_bar_inside_stays() {
+        let area = Rectangle::new((0, 30).into(), (1280, 770).into());
+        let loc = (100, 200).into();
+        assert_eq!(bar_inside(area, loc, (400, 300).into(), 30), loc);
+    }
+
+    #[test]
+    fn a_title_bar_past_an_edge_comes_back_in() {
+        let area = Rectangle::new((0, 30).into(), (1280, 770).into());
+        // Past the right edge, then above the top (under a panel).
+        assert_eq!(
+            bar_inside(area, (1200, 200).into(), (400, 300).into(), 30),
+            (880, 200).into()
+        );
+        assert_eq!(
+            bar_inside(area, (100, 20).into(), (400, 300).into(), 30),
+            (100, 60).into()
+        );
+        // Below the bottom: the bar on its last line.
+        assert_eq!(
+            bar_inside(area, (100, 900).into(), (400, 300).into(), 30),
+            (100, 800).into()
+        );
+        // Wider than the area: from its left edge.
+        assert_eq!(
+            bar_inside(area, (300, 200).into(), (2000, 300).into(), 30),
+            (0, 200).into()
+        );
+    }
+
+    #[test]
+    fn mostly_on_takes_the_largest_overlap() {
+        let places = HashMap::from([
+            (
+                "A".to_string(),
+                Rectangle::new((0, 0).into(), (1280, 800).into()),
+            ),
+            (
+                "B".to_string(),
+                Rectangle::new((1280, 0).into(), (1280, 800).into()),
+            ),
+        ]);
+        let rect = Rectangle::new((1000, 100).into(), (400, 300).into());
+        assert_eq!(mostly_on(&places, rect).map(String::as_str), Some("A"));
+        let rect = Rectangle::new((1200, 100).into(), (400, 300).into());
+        assert_eq!(mostly_on(&places, rect).map(String::as_str), Some("B"));
+        let rect = Rectangle::new((3000, 100).into(), (400, 300).into());
+        assert_eq!(mostly_on(&places, rect), None);
     }
 }

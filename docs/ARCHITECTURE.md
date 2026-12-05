@@ -453,8 +453,12 @@ Key flows and invariants:
     dropping mismatched sizes via `ramp_fits` and notifying `Pila::gamma_control_lost`), powers on
     outputs requested while away (`power_on_when_active`, tracked by `output_power`), rescans
     connectors, opens secondary GPUs (`apply_other_gpus`), and reapplies outputs. Removed outputs
-    run `Pila::output_removed` (`fixup_windows`, its windows noted to go back when an output of
-    that name comes again, if not moved meanwhile; a window mostly on it is moved whole even with a
+    run `Pila::output_removed` (`fixup_windows`, which first moves windows along with an output
+    that moved since they were last fit to the outputs, `Outputs::places`: another plugged in to
+    its left, a scale changed on one beside it; off the `Space` too, and their restored places;
+    then a title bar left outside the usable area of an output that moved or shrank comes back in,
+    `Pila::follow_outputs`, `windows_return.rs`, as a connected output does too; the gone
+    output's windows noted to go back when an output of that name comes again, if not moved meanwhile; a window mostly on it is moved whole even with a
     sliver on another output, `windows_return::just_left`: `windows_return.rs`, from
     `refresh_output_heads`; a window's move or resize ends first if the pointer must jump to a
     remaining output, which the grab would take for a drag; then the pointer's focus refreshed:

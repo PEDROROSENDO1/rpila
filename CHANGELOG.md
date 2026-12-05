@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed:** windows move along with their monitor when the monitors are rearranged (one plugged
+  in whose saved place is to the left of the others, a scale changed on the monitor beside it),
+  minimized ones and those on other workspaces too; they used to stay where the monitor had been,
+  on another monitor or off every one. A window whose title bar ends up past the edge of a monitor
+  that got smaller is brought back onto it.
 - **Fixed:** a fullscreen window that stays smaller than the monitor (a game of a fixed size, or
   at a lower resolution) is centered on black, as the protocol asks, instead of sitting in the
   top-left corner with the desktop showing around it; a click on the black no longer reaches the

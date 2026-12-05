@@ -135,6 +135,9 @@ pub struct Outputs {
     /// A laptop's lid is closed (libinput's lid switch): with a monitor
     /// on, the built-in screen is off (`Pila::effective_output_config`).
     pub lid_closed: bool,
+    /// Each output's place and size as windows were last fit to them, by
+    /// name: windows follow an output that moved (`Pila::follow_outputs`).
+    pub places: HashMap<String, smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
 }
 
 /// A laptop's built-in screen, by its connector type.

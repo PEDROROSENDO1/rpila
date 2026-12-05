@@ -1658,3 +1658,62 @@ fn a_configuration_made_before_the_outputs_changed_is_cancelled() {
     assert!(client.error().is_none(), "{:?}", client.error());
     assert_eq!(pila.state()["outputs"][0]["scale"], 1.0);
 }
+
+/// Windows follow their output when it moves: with A at scale 2, half as
+/// wide, B beside it moves left and its windows with it, a minimized one
+/// too (where it comes back), rather than staying where B was, off it.
+#[test]
+fn windows_follow_their_output_when_it_moves() {
+    let rules = "[[window-rule]]\napp-id = \"b\"\ntitle-bar = false\nposition = [100, 100]\n\
+                 [[window-rule]]\napp-id = \"c\"\ntitle-bar = false\nposition = [220, 200]\n";
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: rules.into(),
+        ..Options::default()
+    });
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    pila.wait("b on B", |s| {
+        window_in(s, "b").is_some_and(|w| rect(&w["geometry"]) == (1380, 100, 400, 300))
+    });
+    client.window("c").size(300, 200).create();
+    pila.wait_focus("c");
+    pila.combo("Super+n");
+    pila.wait("c minimized", |s| {
+        window_in(s, "c").unwrap()["mapped"] == false
+    });
+    pila.write_config(&format!("{rules}[[output]]\nname = \"A\"\nscale = 2\n"));
+    pila.wait("b moved with B", |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == (740, 100, 400, 300)
+            && window_in(s, "b").unwrap()["output"] == "B"
+    });
+    pila.combo("Super+Tab");
+    pila.wait("c back where it was on B", |s| {
+        let c = window_in(s, "c").unwrap();
+        c["mapped"] == true && rect(&c["geometry"]) == (860, 200, 300, 200)
+    });
+}
+
+/// An output that shrinks (a larger scale) keeps its windows' title bars
+/// inside it: one that hung past its new right edge is moved back in, not
+/// left with its buttons off screen.
+#[test]
+fn a_title_bar_stays_inside_an_output_that_shrinks() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        config: "[[window-rule]]\napp-id = \"b\"\nposition = [300, 100]\n".into(),
+        ..Options::default()
+    });
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    pila.wait("b on B", |s| {
+        window_in(s, "b").is_some_and(|w| rect(&w["geometry"]) == (1580, 100 + BAR, 400, 300))
+    });
+    set_scale_with_a_tool(&mut pila, "B", 2.0);
+    // B is 512 wide now: b's right edge on it.
+    pila.wait("b back inside B", |s| {
+        rect(&window_in(s, "b").unwrap()["geometry"]) == (1280 + 512 - 400, 100 + BAR, 400, 300)
+    });
+}

@@ -402,7 +402,9 @@ Nested and secondary instances keep them in memory only. Editing a monitor's `[[
 
 **Unplugging a monitor.** Its windows move to a monitor still connected, and go back where they
 were, maximized ones maximized, when it's plugged in again (or the lid opened); a window you moved
-meanwhile stays where you put it.
+meanwhile stays where you put it. When the monitors are rearranged (one plugged in to the left of
+another, a scale changed), windows move along with their monitor, and one whose title bar would end
+up past the edge of a monitor that got smaller is brought back onto it.
 
 **Closing a laptop's lid.** With an external monitor on, closing the lid turns the built-in screen
 (`eDP`, `LVDS` or `DSI`) off and moves its windows to the monitor; opening it turns the screen back

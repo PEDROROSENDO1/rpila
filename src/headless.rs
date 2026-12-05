@@ -645,7 +645,8 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
     apply_output_config(state);
     state.keep_off_until_input(&output);
     state.reserve_uploads();
-    state.refit_to_usable_area();
+    // Windows follow the outputs that moved, and refit.
+    state.fixup_windows();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
     state.refresh_workspaces();

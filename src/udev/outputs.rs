@@ -751,7 +751,8 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
         set_vrr(data, id, on);
     }
     state.keep_off_until_input(&output);
-    state.refit_to_usable_area();
+    // Windows follow the outputs that moved, and refit.
+    state.fixup_windows();
     state.configure_lock_surfaces();
     state.refresh_output_heads();
     state.queue_redraw();
