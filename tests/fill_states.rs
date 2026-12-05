@@ -4,6 +4,7 @@
 mod common;
 
 use common::client::states;
+use common::client::Decorations;
 use common::*;
 use std::time::Duration;
 
@@ -234,6 +235,31 @@ fn toplevel_bounds_are_the_usable_area() {
     client.wait("bounds", |s| s.windows[a.0].bounds.is_some());
     let bounds = client.with_window(a, |w| w.bounds).unwrap();
     assert!(bounds.0 <= 1280 && bounds.1 <= 800, "{bounds:?}");
+}
+
+/// A window Pila draws a title bar on is told the room under the bar: one
+/// that fills its bounds (Qt, kitty) keeps its bottom edge on the screen.
+/// One that draws its own decorations gets the whole area.
+#[test]
+fn toplevel_bounds_leave_room_for_pilas_title_bar() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let ssd = client
+        .window("ssd")
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_window("ssd");
+    let csd = client
+        .window("csd")
+        .decorations(Decorations::Client)
+        .create();
+    pila.wait_window("csd");
+    client.roundtrip();
+    assert_eq!(
+        client.with_window(ssd, |w| w.bounds),
+        Some((1280, 800 - 28))
+    );
+    assert_eq!(client.with_window(csd, |w| w.bounds), Some((1280, 800)));
 }
 
 /// A click on a snapped or maximized window's title bar, without moving,

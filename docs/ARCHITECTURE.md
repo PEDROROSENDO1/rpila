@@ -1011,7 +1011,9 @@ Key flows and invariants:
   hit testing goes through `Pila::under` (layers and windows in that order; `window_under`
   is windows only), and `Pila::scene` renders the same order (both in `scene.rs`, see "Scene
   and hit testing"). Placement, maximize and
-  toplevel bounds use `usable_geometry_at` (the output minus exclusive zones); fullscreen
+  toplevel bounds use `usable_geometry_at` (the output minus exclusive zones; the bounds less
+  Pila's title bar once its decoration is server-side, `UsableBounds` in `set_decoration_mode`,
+  so a window that fills them keeps its bottom edge on the screen); fullscreen
   uses the whole output. When the zone or output size changes, `refit_to_usable_area` (`fill.rs`) re-applies
   fill states and snapped windows' halves and quarters (`refit_snapped`), without raising them
   (`Pila::move_window`: Smithay's `map_element` always raises, `relocate_element` doesn't);

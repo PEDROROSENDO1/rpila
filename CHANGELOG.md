@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a window with Pila's title bar that opens as large as the screen allows (Qt apps,
+  kitty) no longer ends with its bottom edge under the screen's: the room it's told it has leaves
+  space for the title bar.
 - **Fixed:** a config that turns every monitor off, or a closed lid while the external monitor
   fails to come on, no longer leaves the screen black with no way back but another VT: the
   leftmost monitor (or the one that was on) stays on, and a notification says why.

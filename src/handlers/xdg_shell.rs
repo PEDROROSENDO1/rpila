@@ -46,6 +46,11 @@ impl XdgShellHandler for Pila {
         // Tell the client how much room it has before it picks a size.
         let pointer_location = self.pointer_location();
         if let Some(output_geo) = self.usable_geometry_at(pointer_location) {
+            smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
+                states
+                    .data_map
+                    .insert_if_missing_threadsafe(|| UsableBounds(output_geo.size));
+            });
             surface.with_pending_state(|state| {
                 state.bounds = Some(output_geo.size);
             });
@@ -376,8 +381,19 @@ impl XdgDecorationHandler for Pila {
 struct ChosenDecoration(std::sync::Mutex<Option<DecorationMode>>);
 
 fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
+    // With Pila's title bar, the room under it.
+    let usable = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states.data_map.get::<UsableBounds>().map(|b| b.0)
+    });
+    let bar = match mode {
+        DecorationMode::ServerSide => crate::decoration::TITLE_BAR_HEIGHT,
+        _ => 0,
+    };
     toplevel.with_pending_state(|state| {
         state.decoration_mode = Some(mode);
+        if let Some(usable) = usable {
+            state.bounds = Some((usable.w, (usable.h - bar).max(1)).into());
+        }
     });
     smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
         *states
@@ -391,6 +407,11 @@ fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
         toplevel.send_configure();
     }
 }
+
+/// The usable area a toplevel was told it has when it was created (its
+/// configure's bounds), less Pila's title bar once it draws one
+/// (`set_decoration_mode`).
+struct UsableBounds(smithay::utils::Size<i32, smithay::utils::Logical>);
 
 /// The mode a client last asked for (`request_mode`; None once it unsets it),
 /// to go back to when a rule that overrode it (`title-bar = true`) goes.
