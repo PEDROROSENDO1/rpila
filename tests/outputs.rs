@@ -846,6 +846,44 @@ fn adaptive_sync_set_by_a_client_or_the_config_shows_on_the_head() {
     );
 }
 
+/// A tool that sends every head's adaptive sync as it is, off on a monitor
+/// that can't do it (wlr-randr 0.3 does, with `--scale` or `--mode`), gets
+/// its change: only turning it on there is refused.
+#[test]
+fn adaptive_sync_off_on_a_monitor_without_it_is_no_refusal() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800/fixed,B:1024x768".into()),
+        ..Options::default()
+    });
+    let (client, om) = manager(&pila);
+    let a = head(&client, "A");
+    assert!(
+        !client
+            .events_of(&a)
+            .iter()
+            .any(|e| e.starts_with("AdaptiveSync")),
+        "{:?}",
+        client.events_of(&a)
+    );
+    let config = configuration(&client, &om);
+    let a_config = config.enable_head(&a, &client.qh, "config_head".into());
+    a_config.set_scale(2.0);
+    a_config.set_adaptive_sync(AdaptiveSyncState::Disabled);
+    config.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+    config.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+    pila.wait("A at scale 2", |s| s["outputs"][0]["scale"] == 2.0);
+
+    let config = configuration(&client, &om);
+    let a_config = config.enable_head(&a, &client.qh, "config_head".into());
+    a_config.set_adaptive_sync(AdaptiveSyncState::Enabled);
+    config.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+    config.apply();
+    client.flush();
+    client.wait_logged("config", "Failed");
+}
+
 /// Configuring a head twice, or a scale that isn't positive, is a protocol
 /// error (each on a client of its own: it ends the connection).
 #[test]

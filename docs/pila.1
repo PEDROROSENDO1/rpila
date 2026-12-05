@@ -128,8 +128,10 @@ otherwise.
 .TP
 .BR \-\-headless\-outputs " " \fIOUTPUTS\fR
 Comma-separated virtual output definitions for the headless backend:
-.IR NAME : W x H [@ HZ ][= MAKE / MODEL [/ SERIAL ]]
-(default: HEADLESS\-1:1280x800@60).
+.IR NAME : W x H [@ HZ ][/fixed][= MAKE / MODEL [/ SERIAL ]]
+(default: HEADLESS\-1:1280x800@60);
+.B /fixed
+makes one that can't do adaptive sync.
 .TP
 .B \-\-check\-config
 Validate the configuration file and XKB keymap, report any errors (with the line they're on, in

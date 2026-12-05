@@ -486,7 +486,9 @@ impl Pila {
                     ));
                 }
             }
-            if config.adaptive_sync.is_some() && info.adaptive_sync.is_none() {
+            // Off is what a monitor without it already is: tools send every
+            // head's setting as it is (wlr-randr 0.3 with `--scale`).
+            if config.adaptive_sync == Some(true) && info.adaptive_sync.is_none() {
                 return Err(format!("head {}: no adaptive sync", info.name));
             }
             if let Some((x, y)) = config.position {
@@ -520,7 +522,7 @@ impl Pila {
                     || !same_mode
                     || config.position.is_some_and(|p| p != info.position)
                     || config.transform.is_some_and(|t| t != info.transform)
-                    || config.adaptive_sync.is_some()
+                    || config.adaptive_sync == Some(true)
                 {
                     return Err("nested, only the scale can change".into());
                 }

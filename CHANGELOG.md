@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed:** a display tool that sends every monitor's adaptive sync as it is (wlr-randr 0.3,
+  as Debian and Ubuntu package it, with `--scale` or `--mode`) had every change refused on a
+  monitor without adaptive sync ("no adaptive sync"): turning it off there is now no refusal,
+  only turning it on.
 - **Fixed:** the same keys bound twice in one file, written two ways (`"Mod+L"` and `"Super+L"`
   with `mod = "Super"`) to do different things, are a config warning (and `pila --check-config`'s):
   one replaced the other with nothing said, so editing the line that lost changed nothing.

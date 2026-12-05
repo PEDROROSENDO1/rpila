@@ -88,14 +88,17 @@ pub const DEFAULT_OUTPUTS: &str = "HEADLESS-1:1280x800@60";
 const EXTRA_MODES: [(i32, i32, i32); 2] = [(1024, 768, 60_000), (1920, 1080, 60_000)];
 
 /// A virtual output as `--headless-outputs` gives it:
-/// `NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]]`. A real output's monitor comes from
-/// its EDID (`edid.rs`); this one stands in for it.
+/// `NAME:WxH[@HZ][/fixed][=MAKE/MODEL[/SERIAL]]`. A real output's monitor
+/// comes from its EDID (`edid.rs`); this one stands in for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputSpec {
     pub name: String,
     pub size: (i32, i32),
     pub refresh_mhz: i32,
     pub monitor: Option<Monitor>,
+    /// It can do adaptive sync: all but a `/fixed` one (a monitor of a
+    /// fixed refresh rate, as most are).
+    pub vrr: bool,
 }
 
 /// Parse `OutputSpec`s, several separated by commas.
@@ -130,6 +133,11 @@ pub fn parse_output_spec(spec: &str) -> Result<OutputSpec, String> {
     if name.is_empty() {
         return Err(format!("output {spec:?}: empty name"));
     }
+    let (mode, vrr) = match mode.split_once('/') {
+        None => (mode, true),
+        Some((mode, "fixed")) => (mode, false),
+        Some(_) => return Err(format!("output {spec:?}: expected /fixed after the mode")),
+    };
     let (size, hz) = match mode.split_once('@') {
         Some((size, hz)) => (size, Some(hz)),
         None => (mode, None),
@@ -153,6 +161,7 @@ pub fn parse_output_spec(spec: &str) -> Result<OutputSpec, String> {
         size: (w, h),
         refresh_mhz,
         monitor,
+        vrr,
     })
 }
 
@@ -186,9 +195,10 @@ pub struct HeadlessOutput {
     pub power: bool,
     /// The gamma ramps set (red, green, blue concatenated); `None` linear.
     pub gamma: Option<Vec<u16>>,
-    /// Adaptive sync as `[[output]]` or a display tool asked: a virtual
-    /// output can always do it, and reports it back as udev does.
+    /// Adaptive sync as `[[output]]` or a display tool asked, reported back
+    /// as udev does, on an output that can do it (`vrr`).
     pub adaptive_sync: bool,
+    pub vrr: bool,
 }
 
 pub struct HeadlessData {
@@ -287,7 +297,7 @@ impl HeadlessData {
                     position: (loc.x, loc.y),
                     transform: o.output.current_transform(),
                     scale: o.output.current_scale().fractional_scale(),
-                    adaptive_sync: Some(o.adaptive_sync),
+                    adaptive_sync: o.vrr.then_some(o.adaptive_sync),
                 }
             })
             .collect()
@@ -629,6 +639,7 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
         power: true,
         gamma: None,
         adaptive_sync: false,
+        vrr: spec.vrr,
     });
     info!(name = spec.name, size = ?spec.size, refresh_mhz = spec.refresh_mhz, "output connected");
     apply_output_config(state);
@@ -716,7 +727,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         let transform = config.transform.unwrap_or(Transform::Normal);
         let loc: Point<i32, smithay::utils::Logical> =
             config.position.unwrap_or((right_edge, 0)).into();
-        if let Some(on) = config.adaptive_sync {
+        if let Some(on) = config.adaptive_sync.filter(|_| o.vrr) {
             o.adaptive_sync = on;
         }
         if o.output.current_mode() != Some(mode) {
@@ -1460,15 +1471,20 @@ mod tests {
                     size: (800, 600),
                     refresh_mhz: 60_000,
                     monitor: None,
+                    vrr: true,
                 },
                 OutputSpec {
                     name: "B-2".into(),
                     size: (1920, 1080),
                     refresh_mhz: 144_000,
                     monitor: None,
+                    vrr: true,
                 },
             ]
         );
+        let fixed = parse_output_spec("A:800x600@75/fixed=GSM/27GL 850").unwrap();
+        assert_eq!((fixed.refresh_mhz, fixed.vrr), (75_000, false));
+        assert!(parse_output_spec("A:800x600/vrr").is_err());
         assert!(parse_output_spec("A").is_err());
         let monitor = parse_output_spec("A:800x600=GSM/27GL 850/ABC")
             .unwrap()

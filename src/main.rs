@@ -40,7 +40,8 @@ Options:
                         winit if WAYLAND_DISPLAY or DISPLAY is set, else udev
   --headless-outputs <OUTPUTS>
                         The headless backend's outputs,
-                        NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]] separated by commas
+                        NAME:WxH[@HZ][/fixed][=MAKE/MODEL[/SERIAL]] separated
+                        by commas (/fixed: no adaptive sync)
                         (default: HEADLESS-1:1280x800@60)
   --check-config        Check the config file (as Pila would read it, the
                         keymap included) and exit: 0 if it's valid, 1 if not

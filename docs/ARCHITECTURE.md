@@ -268,8 +268,8 @@ Key flows and invariants:
   crashed" with its location, the version and a backtrace, captured whatever `RUST_BACKTRACE`
   says (`main::log_panics`): a login session doesn't set it, and a tester's first report should
   say where it happened.
-- **Headless (tests)** (`headless.rs`): virtual outputs (`--headless-outputs NAME:WxH[@HZ],...`; each
-  also offers 1024x768 and 1920x1080) rendered into offscreen textures on a render node
+- **Headless (tests)** (`headless.rs`): virtual outputs (`--headless-outputs NAME:WxH[@HZ][/fixed],...`;
+  each also offers 1024x768 and 1920x1080, and can do adaptive sync but a `/fixed` one) rendered into offscreen textures on a render node
   or Mesa's software device, each paced by a timer at its refresh rate (at most one redraw
   per period, `HeadlessOutput::last_render`) while a redraw is asked for it. One that's off or
   disabled isn't drawn, and what was asked for it is dropped there (`prepare`), as bare metal
