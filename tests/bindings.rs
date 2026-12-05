@@ -569,6 +569,26 @@ fn keyboard_resizes_leave_a_fixed_size_window_alone() {
     assert_eq!(client.configures(window).len(), configures);
 }
 
+/// `force-close` ends the focused window's app (Wayland: disconnected);
+/// nothing else.
+#[test]
+fn the_force_close_action_disconnects_the_focused_windows_app() {
+    let mut pila = TestPila::with_config("[bindings]\n\"Mod+k\" = \"force-close\"\n");
+    let other = pila.client();
+    other.window("b").size(200, 200).create();
+    pila.wait_focus("b");
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    client.expect_error();
+    pila.combo("Super+k");
+    client.wait_error();
+    pila.wait("a gone", |s| window_in(s, "a").is_none());
+    other.roundtrip();
+    assert_eq!(other.error(), None);
+    assert!(window_in(&pila.state(), "b").is_some());
+}
+
 #[test]
 fn moving_or_resizing_a_filled_window_does_nothing() {
     let (mut pila, _client, _, _) = one_window("");

@@ -2030,6 +2030,16 @@ Key flows and invariants:
   where the corners are round enough that a highlighted row would stick out of them. Its label
   textures (by text, scale and whether highlighted) and solid buffers are kept in
   `MenuBuffers`.
+- **Force close** (`force_close.rs`, `force-close`, the window menu's "Force close"): ends the
+  app of a window that doesn't answer a close request (`Pila::force_close_window`, refused while
+  locked). A Wayland app is disconnected (`kill_client`); an X11 one's X client is killed by a
+  connection of Pila's own, off the event loop (`XKillClient`, as `xkill` does), never Xwayland,
+  which serves every X11 app. Killing a Wayland client outside a dispatch of its requests only
+  marks it: its socket is closed and its objects (its windows) destroyed by the next dispatch,
+  which only a client's request brings, and neither a hung app nor idle ones may send one soon.
+  So the `Display` is shared (`Rc<RefCell>`) between its event source and a ping's,
+  `force_close::KilledClients`, which dispatches each client killed meanwhile at once
+  (`finish_killed_clients`, `dispatch_single_client`: it cleans up even with nothing to read).
 - **Urgency** (`urgency.rs`): a mark in a window's user data (`set_urgent`, `is_urgent`), set by
   an activation whose token had no serial (`UrgentOnlyToken`, accepted for any client in
   `token_created`) or X11's `WM_HINTS` urgency hint (`property_notify` `Hints`), never

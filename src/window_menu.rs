@@ -63,14 +63,18 @@ pub enum Item {
     Maximize,
     AlwaysOnTop,
     AllWorkspaces,
+    ForceClose,
     Close,
 }
 
-const ITEMS: [Item; 5] = [
+/// Close last, where it's expected, and the first that Up gets to: not
+/// Force close, which can lose an app's unsaved work.
+const ITEMS: [Item; 6] = [
     Item::Minimize,
     Item::Maximize,
     Item::AlwaysOnTop,
     Item::AllWorkspaces,
+    Item::ForceClose,
     Item::Close,
 ];
 
@@ -98,6 +102,7 @@ impl Item {
             Item::Maximize => tr("Maximize"),
             Item::AlwaysOnTop => tr("Always on top"),
             Item::AllWorkspaces => tr("On all workspaces"),
+            Item::ForceClose => tr("Force close"),
             Item::Close => tr("Close"),
         }
     }
@@ -395,6 +400,7 @@ impl Pila {
             }
             Item::AlwaysOnTop => self.toggle_always_on_top(&window),
             Item::AllWorkspaces => self.toggle_all_workspaces(&window),
+            Item::ForceClose => self.force_close_window(&window),
             Item::Close => crate::state::close_window(&window),
         }
         self.queue_redraw();

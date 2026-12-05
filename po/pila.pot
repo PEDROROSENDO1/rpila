@@ -116,6 +116,10 @@ msgstr ""
 msgid "Executable path unavailable"
 msgstr ""
 
+#: src/window_menu.rs
+msgid "Force close"
+msgstr ""
+
 #: src/shortcuts_view.rs
 msgid "Fullscreen"
 msgstr ""

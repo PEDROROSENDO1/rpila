@@ -153,6 +153,7 @@ scroll-factor = 1.5
 "Super+Return" = "terminal"
 "Logo+D" = "launcher"
 "Win+Q" = "close"
+"Mod+Ctrl+Q" = "force-close"
 "Alt+Tab" = "cycle-focus"
 "Alt+Shift+Tab" = "cycle-focus-back"
 "Mod+N" = "minimize"

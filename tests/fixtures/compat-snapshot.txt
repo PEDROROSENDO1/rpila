@@ -6,6 +6,7 @@ action cycle-focus
 action cycle-focus-back
 action focus-output
 action focus-output-next
+action force-close
 action fullscreen
 action grow-height
 action grow-width

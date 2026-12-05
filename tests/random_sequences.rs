@@ -125,7 +125,8 @@ enum Step {
 const BUTTONS: [&str; 3] = ["left", "right", "middle"];
 
 /// Every action a sequence may run: all that bindings can, but those that
-/// end the session, switch VTs or start programs.
+/// end the session, switch VTs, start programs or end an app
+/// (`force-close`: which app the focus is on, the model doesn't follow).
 const ACTIONS: &[&str] = &[
     "close",
     "window-menu",

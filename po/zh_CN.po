@@ -114,6 +114,10 @@ msgstr "所有窗口都将关闭。"
 msgid "Executable path unavailable"
 msgstr "无法获取可执行文件路径"
 
+#: src/window_menu.rs
+msgid "Force close"
+msgstr "强制关闭"
+
 #: src/shortcuts_view.rs
 msgid "Fullscreen"
 msgstr "全屏"

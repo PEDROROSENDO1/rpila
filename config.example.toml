@@ -306,7 +306,9 @@ tap = true                       # tap to click
 # (e.g. "spawn grim -o \"$PILA_OUTPUT\" ~/shot.png").
 #
 # Available actions:
-#   spawn <command>, terminal, launcher, close, window-menu,
+#   spawn <command>, terminal, launcher, close,
+#   force-close (end the focused window's app, for one that doesn't answer
+#   close: unsaved work is lost), window-menu,
 #   cycle-focus, cycle-focus-back, minimize, maximize, fullscreen, restore,
 #   snap-left, snap-right, snap-top, snap-bottom,
 #   snap-top-left, snap-top-right, snap-bottom-left, snap-bottom-right,

@@ -54,6 +54,7 @@ fn right_clicking_a_title_bar_opens_the_window_menu() {
             "Maximize",
             "Always on top",
             "On all workspaces",
+            "Force close",
             "Close"
         ])
     );
@@ -96,7 +97,8 @@ fn up_starts_from_the_bottom_and_all_workspaces_runs() {
     let (mut pila, _client, _a, geometry) = one_window();
     open_from_title_bar(&mut pila, geometry);
     pila.key("Up");
-    pila.wait("Close picked", |s| menu(s)["hover"] == 4);
+    pila.wait("Close picked", |s| menu(s)["hover"] == 5);
+    pila.key("Up");
     pila.key("Up");
     pila.wait("On all workspaces picked", |s| menu(s)["hover"] == 3);
     pila.key("Return");
@@ -124,7 +126,7 @@ fn close_runs_and_a_toggle_thats_on_is_marked() {
     let state = open_from_title_bar(&mut pila, geometry);
     assert_eq!(
         menu(&state)["checked"],
-        json!([false, false, true, false, false])
+        json!([false, false, true, false, false, false])
     );
     // The mark: 8 pixels square, 12 from the row's right end.
     let (x, _, w, _) = rect(&menu(&state)["geometry"]);
@@ -138,9 +140,9 @@ fn close_runs_and_a_toggle_thats_on_is_marked() {
         "no mark: {on:?} on the checked row, {off:?} off it"
     );
 
-    let (cx, cy) = row(&state, 4);
+    let (cx, cy) = row(&state, 5);
     pila.move_to(cx, cy);
-    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 4);
+    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 5);
     pila.click("left");
     client.wait("the close request", |s| s.windows[a.0].close_requested);
     pila.wait("closed", |s| menu(s).is_null());
@@ -219,7 +221,7 @@ fn an_app_can_open_its_window_menu() {
     let state = pila.wait("the menu again", |s| !menu(s).is_null());
     assert_eq!(
         menu(&state)["checked"],
-        json!([false, false, true, false, false])
+        json!([false, false, true, false, false, false])
     );
 }
 
@@ -369,9 +371,9 @@ fn the_window_menu_is_drawn_in_front_of_the_cheatsheet() {
     let (mut pila, _client, _a, geometry) = one_window();
     let state = open_from_title_bar(&mut pila, geometry);
     let (mx, my, mw, _) = rect(&menu(&state)["geometry"]);
-    let (x, y) = ((mx + mw - 30) as f64, row(&state, 4).1);
+    let (x, y) = ((mx + mw - 30) as f64, row(&state, 5).1);
     pila.move_to(x, y);
-    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 4);
+    pila.wait("Close under the pointer", |s| menu(s)["hover"] == 5);
     let desktop = pila.pixel(5.0, 5.0);
     let actions = pila.request(json!({ "cmd": "actions" }))["actions"].clone();
     let index = actions
@@ -499,7 +501,13 @@ fn a_fixed_size_windows_menu_has_no_maximize() {
     let state = pila.wait("the menu", |s| !menu(s).is_null());
     assert_eq!(
         menu(&state)["items"],
-        json!(["Minimize", "Always on top", "On all workspaces", "Close"])
+        json!([
+            "Minimize",
+            "Always on top",
+            "On all workspaces",
+            "Force close",
+            "Close"
+        ])
     );
     // Its rows run what they show.
     pila.key("Down");
@@ -509,4 +517,33 @@ fn a_fixed_size_windows_menu_has_no_maximize() {
     pila.wait("on top", |s| {
         window_in(s, "a").unwrap()["always_on_top"] == true
     });
+}
+
+/// "Force close" ends the window's app, for one that's hung and ignores
+/// Close: a Wayland app is disconnected, and its other windows go with it;
+/// another app's windows stay.
+#[test]
+fn force_close_disconnects_the_app() {
+    let (mut pila, client, a, geometry) = one_window();
+    let other = pila.client();
+    other.window("other").size(200, 200).create();
+    pila.wait_window("other");
+    client.window("a2").size(200, 200).create();
+    pila.wait_focus("a2");
+    client.expect_error();
+    open_from_title_bar(&mut pila, geometry);
+    for _ in 0..2 {
+        pila.key("Up");
+    }
+    pila.wait("Force close picked", |s| menu(s)["hover"] == 4);
+    pila.key("Return");
+    client.wait_error();
+    pila.wait("its windows gone", |s| {
+        window_in(s, "a").is_none() && window_in(s, "a2").is_none()
+    });
+    assert!(window_in(&pila.state(), "other").is_some());
+    other.roundtrip();
+    assert_eq!(other.error(), None);
+    // It was never asked to close: it wouldn't have.
+    assert!(!client.with_window(a, |w| w.close_requested));
 }

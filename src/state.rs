@@ -1,6 +1,8 @@
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ffi::OsString,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -74,6 +76,9 @@ pub struct Pila {
     /// one inserted outside an event source (e.g. from `after_frames`)
     /// would otherwise wait for the next unrelated event (`queue_redraw`).
     pub wake: smithay::reexports::calloop::ping::Ping,
+    /// Clients killed outside a dispatch of their requests, to finish
+    /// (`force_close::KilledClients`).
+    pub killed_clients: crate::force_close::KilledClients,
     /// Pinged by the thread reading the cursor theme when it's done
     /// (`CursorTheme::load`): the pointer's outputs are redrawn with it.
     pub cursor_loaded: smithay::reexports::calloop::ping::Ping,
@@ -535,7 +540,7 @@ impl Pila {
         }
         seat.add_pointer();
 
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let (socket_name, client_cleanup) = Self::init_wayland_listener(display, event_loop);
         let cursor_theme = crate::cursor::CursorTheme::load(&config.cursor, cursor_loaded.clone());
         let loop_signal = event_loop.get_signal();
 
@@ -548,6 +553,7 @@ impl Pila {
             loop_signal,
             loop_handle,
             wake,
+            killed_clients: crate::force_close::KilledClients::new(client_cleanup),
             cursor_loaded,
             config,
             protocols: Protocols {
@@ -647,7 +653,7 @@ impl Pila {
     fn init_wayland_listener(
         display: Display<Pila>,
         event_loop: &mut EventLoop<'static, Pila>,
-    ) -> OsString {
+    ) -> (OsString, smithay::reexports::calloop::ping::Ping) {
         // Picks the next free wayland-N name in $XDG_RUNTIME_DIR (not
         // wayland-0, which clients without WAYLAND_DISPLAY would take).
         let listening_socket =
@@ -691,27 +697,28 @@ impl Pila {
             )
             .expect("failed to init the Wayland listening source");
 
+        // Shared with the source that finishes killed clients
+        // (`force_close::KilledClients`).
+        let display = SharedDisplay(Rc::new(RefCell::new(display)));
+        let (cleanup, cleanup_source) =
+            smithay::reexports::calloop::ping::make_ping().expect("failed to create a ping");
+        let for_cleanup = display.0.clone();
+        loop_handle
+            .insert_source(cleanup_source, move |_, _, state| {
+                crate::force_close::finish_killed_clients(&for_cleanup, state);
+            })
+            .expect("failed to insert the client cleanup source");
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
-                    // SAFETY: the display is never dropped while the source is alive.
-                    let dispatched = unsafe { display.get_mut().dispatch_clients(state) };
-                    if let Err(err) = dispatched {
-                        // Nothing works without it: out, with the usual cleanup.
-                        error!(?err, "can't talk to the clients; quitting");
-                        state.loop_signal.stop();
-                    }
-                    // What clients asked for redraws where it shows
-                    // (`redraw.rs`); the rest of what it changed is
-                    // `after_frames`'.
-                    state.housekeeping = true;
+                    dispatch_clients(&display.as_ref().0, state);
                     Ok(PostAction::Continue)
                 },
             )
             .expect("failed to init the Wayland display source");
 
-        socket_name
+        (socket_name, cleanup)
     }
 
     // ---------------------------------------------------------------------
@@ -1449,6 +1456,11 @@ impl Pila {
                 }
             }
             Action::CloseFocused => self.close_focused(),
+            Action::ForceClose => {
+                if let Some(window) = self.focused_window() {
+                    self.force_close_window(&window);
+                }
+            }
             Action::WindowMenu => self.open_focused_window_menu(serial),
             Action::CycleFocus => self.cycle_focus(true, serial),
             Action::CycleFocusBack => self.cycle_focus(false, serial),
@@ -1538,6 +1550,38 @@ impl Pila {
             }
         }
     }
+}
+
+/// The Wayland display, shared between its event source and the one that
+/// finishes killed clients (`force_close::KilledClients`); its poll fd is
+/// the former's.
+struct SharedDisplay(Rc<RefCell<Display<Pila>>>);
+
+impl std::os::fd::AsFd for SharedDisplay {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsRawFd;
+        let fd = self.0.borrow().as_fd().as_raw_fd();
+        // SAFETY: the display, which owns the fd, lives as long as `self`
+        // (it holds one of its references).
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }
+    }
+}
+
+/// Read and handle the clients' requests.
+fn dispatch_clients(display: &RefCell<Display<Pila>>, state: &mut Pila) {
+    // Never reentered: its source and `finish_killed_clients`' are apart.
+    let Ok(mut display) = display.try_borrow_mut() else {
+        warn!("the clients' dispatch reentered; skipped");
+        return;
+    };
+    if let Err(err) = display.dispatch_clients(state) {
+        // Nothing works without it: out, with the usual cleanup.
+        error!(?err, "can't talk to the clients; quitting");
+        state.loop_signal.stop();
+    }
+    // What clients asked for redraws where it shows (`redraw.rs`); the rest
+    // of what it changed is `after_frames`'.
+    state.housekeeping = true;
 }
 
 /// Ask a window to close (xdg `close`, or `WM_DELETE_WINDOW` for X11).

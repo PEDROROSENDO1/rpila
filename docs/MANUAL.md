@@ -147,8 +147,8 @@ Escape during a move or resize to cancel and put the window back where it was. A
 own title bars (GTK apps, browsers) keep their native behavior. `Mod` + left drag moves any window
 from anywhere inside it, and `Mod` + right drag resizes from the nearest corner. Right-clicking any
 title bar (Pila's or an app's own), or pressing `Alt+space`, opens the window menu (minimize,
-maximize, always on top, all workspaces, close); navigate it with Up/Down/Enter and close it with
-Escape or by clicking outside.
+maximize, always on top, all workspaces, force close, close); navigate it with Up/Down/Enter and
+close it with Escape or by clicking outside.
 
 **Tabs dragged out.** In apps that use the `xdg-toplevel-drag` protocol (such as browsers), a tab
 dragged out of its window becomes a window of its own that follows the pointer, and drops back
@@ -260,9 +260,10 @@ windows). `Mod+P` pins a window to every workspace. Both toggle off when pressed
 be set via window rules.
 
 **Closing windows.** `Mod+Shift+Q`, `Alt+F4`, or the close button sends a close request, giving the
-app a chance to prompt about unsaved work. Like `Alt+Tab`, `Alt+F4` and `Alt+space` (the window
-menu) work regardless of your `mod` setting, so apps won't see them unless you unbind them with
-`"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
+app a chance to prompt about unsaved work. An app that's hung and ignores it can be ended with
+"Force close" in the window menu, or the `force-close` action (no default key). Like `Alt+Tab`,
+`Alt+F4` and `Alt+space` (the window menu) work regardless of your `mod` setting, so apps won't see
+them unless you unbind them with `"Alt+F4" = "none"` or `"Alt+space" = "none"` under `[bindings]`.
 
 **Session restore.** Apps supporting `xdg-session-management` automatically get their previous
 window positions, sizes, and maximized/fullscreen states back when reopened, even after Pila
@@ -671,6 +672,9 @@ Programs and session:
 Windows:
 
 - `close`: ask the focused window to close.
+- `force-close`: end the focused window's app, for one that's hung and doesn't answer `close`
+  (unsaved work is lost): a Wayland app is disconnected, an X11 one's connection to X closed,
+  as `xkill` does.
 - `window-menu`: open the focused window's menu.
 - `cycle-focus`, `cycle-focus-back`: switch windows, most recent first or in reverse (hold the
   modifier and press again to step further).

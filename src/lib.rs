@@ -40,6 +40,7 @@ pub mod edid;
 pub mod ext_workspace;
 pub mod fill;
 pub mod focus;
+pub mod force_close;
 pub mod foreign_toplevel;
 pub mod frame;
 pub mod frame_stats;

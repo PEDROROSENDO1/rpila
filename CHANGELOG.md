@@ -26,6 +26,10 @@
 - **Fixed:** a Wayland window that asks to be minimized before it first shows (an app set to
   start minimized, as a torrent client or an editor can be) opens minimized, without taking the
   focus; it used to open normally.
+- **Added:** "Force close" in the window menu, and the `force-close` action (no default key), end
+  the app of a window that's hung and ignores Close: a Wayland app is disconnected, an X11 app's
+  connection to X closed (as `xkill` does), without touching the other X11 apps. Unsaved work in
+  it is lost.
 - **Improved:** an X11 window with resize increments (xterm, urxvt, Emacs: their character cells)
   is resized by whole steps from its base size, with the pointer and the keyboard, so it no
   longer ends with a partial cell at its edge.

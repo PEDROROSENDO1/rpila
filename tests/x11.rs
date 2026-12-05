@@ -2398,6 +2398,39 @@ fn an_x11_window_is_resized_by_its_increments() {
     );
 }
 
+/// `force-close` on an X11 window ends its X client (as `xkill` does), not
+/// Xwayland: another X11 app's window stays, and so does its connection.
+#[test]
+fn force_close_kills_the_x11_client() {
+    let mut pila = TestPila::start();
+    let Some(other) = X11::connect(&mut pila) else {
+        return;
+    };
+    other.window("XOther", (200, 200), 0x00ff00);
+    pila.wait_focus("XOther");
+    let x = X11::connect(&mut pila).unwrap();
+    x.window("XApp", (300, 200), 0xff0000);
+    pila.wait_focus("XApp");
+    assert!(pila.msg(&["action", "force-close"]).status.success());
+    pila.wait("XApp gone", |s| x11_window(s, "XApp").is_none());
+    let started = Instant::now();
+    while x
+        .conn
+        .get_input_focus()
+        .map_err(|_| ())
+        .and_then(|c| c.reply().map_err(|_| ()))
+        .is_ok()
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "its X connection is still open"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(x11_window(&pila.state(), "XOther").is_some());
+    other.conn.get_input_focus().unwrap().reply().unwrap();
+}
+
 /// The sizes of the ConfigureNotify events `window` got.
 fn configured_sizes(x: &X11, window: u32) -> Vec<(u16, u16)> {
     x.pump();

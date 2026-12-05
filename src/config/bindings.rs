@@ -249,6 +249,9 @@ pub enum Action {
     Terminal,
     Launcher,
     CloseFocused,
+    /// End the focused window's app, for one that doesn't answer a close
+    /// request (`force_close.rs`).
+    ForceClose,
     /// The focused window's menu, from the keyboard (`window_menu.rs`).
     WindowMenu,
     /// Mod+Tab: by recent use (`switcher.rs`); `CycleFocusBack` the other way.
@@ -461,6 +464,7 @@ pub(super) const NAMED_ACTIONS: &[(&str, Action)] = &[
     ("terminal", Action::Terminal),
     ("launcher", Action::Launcher),
     ("close", Action::CloseFocused),
+    ("force-close", Action::ForceClose),
     ("window-menu", Action::WindowMenu),
     ("cycle-focus", Action::CycleFocus),
     ("cycle-focus-back", Action::CycleFocusBack),
@@ -547,6 +551,7 @@ action_examples! {
     Action::Terminal => Action::Terminal,
     Action::Launcher => Action::Launcher,
     Action::CloseFocused => Action::CloseFocused,
+    Action::ForceClose => Action::ForceClose,
     Action::WindowMenu => Action::WindowMenu,
     Action::CycleFocus => Action::CycleFocus,
     Action::CycleFocusBack => Action::CycleFocusBack,
