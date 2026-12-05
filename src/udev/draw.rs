@@ -582,11 +582,13 @@ fn draw(
                     wait_for_render(&output, sync);
                 }
                 let queue_started = std::time::Instant::now();
+                let committed: Duration = clock.now().into();
                 match drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
                         let queue = queue_started.elapsed();
                         surface.crtc_state.frame_pending = true;
                         surface.crtc_state.pending_since = Some(std::time::Instant::now());
+                        surface.crtc_state.committed_at = Some(committed);
                         surface.crtc_state.overdue_logged = false;
                         surface.crtc_state.queued_held = held.is_some();
                         // What it took to be ready, once its GPU work is
@@ -842,6 +844,29 @@ pub(super) fn frame_finish(
         );
         return;
     }
+    // The same, read only once the new setup had queued a frame: stamped
+    // before that commit. Its own event is still to come.
+    let stamped = flip_time(metadata);
+    // The frame was flipped at once, not at a vblank (`tearing.rs`): it has
+    // no place on the grid of refreshes, so it misses none and isn't late.
+    let torn = surface.drm_output.as_ref().is_some_and(|drm_output| {
+        drm_output.with_pending_frame(|frame| {
+            frame.is_some_and(|frame| frame.presentation_mode == PresentationMode::Async)
+        })
+    });
+    if flip_predates_commit(stamped, surface.crtc_state.committed_at, torn) {
+        surface.crtc_state.frame_pending = true;
+        info!(
+            name = surface.output.name(),
+            stamped_us = stamped.map(|t| t.as_micros() as u64),
+            committed_us = surface
+                .crtc_state
+                .committed_at
+                .map(|t| t.as_micros() as u64),
+            "a page flip from before the commit in flight: ignored"
+        );
+        return;
+    }
     // A gamma change's vblank (`gamma.rs`), not a frame's: nothing new was
     // shown, and `last_vblank` stays the last frame's, so a running
     // animation counts this refresh as missed.
@@ -854,18 +879,8 @@ pub(super) fn frame_finish(
     }
 
     let frame_duration = crate::frame_stats::refresh_period(&surface.output);
-    // The frame was flipped at once, not at a vblank (`tearing.rs`): it has
-    // no place on the grid of refreshes, so it misses none and isn't late.
-    let torn = surface.drm_output.as_ref().is_some_and(|drm_output| {
-        drm_output.with_pending_frame(|frame| {
-            frame.is_some_and(|frame| frame.presentation_mode == PresentationMode::Async)
-        })
-    });
     // The kernel's vblank timestamp, when it gives a monotonic one.
-    let hw_time = metadata.as_ref().and_then(|m| match m.time {
-        DrmEventTime::Monotonic(time) if !time.is_zero() => Some(time),
-        _ => None,
-    });
+    let hw_time = stamped;
     // The vblank's number, when the kernel gives one.
     let seq = metadata.as_ref().map(|m| m.sequence as u64);
     // While an animation runs every vblank should show a new frame: the
@@ -991,6 +1006,40 @@ pub(super) fn frame_finish(
                 surface.crtc_state.frame_pending || surface.crtc_state.render_at.is_some();
             surface.crtc_state.back_to_back = back_to_back(animating, on_its_way);
         }
+    }
+}
+
+/// The kernel's timestamp of a page flip event, when it gives a monotonic one.
+fn flip_time(metadata: &Option<DrmEventMetadata>) -> Option<Duration> {
+    metadata.as_ref().and_then(|m| match m.time {
+        DrmEventTime::Monotonic(time) if !time.is_zero() => Some(time),
+        _ => None,
+    })
+}
+
+/// How far before its commit a page flip's timestamp may be and still be
+/// its own: none should (the flip shows at a vblank after the commit, and
+/// is stamped then), but a driver stamping a vblank's start could, for a
+/// commit made within it. An older commit's event is from before the CRTC
+/// was set up again, a modeset and a render earlier.
+const FLIP_STAMP_SLACK: Duration = Duration::from_millis(1);
+
+/// Whether a page flip event `stamped` then (monotonic, if the kernel gave
+/// a time) is from before the commit in flight, made at `committed`: an
+/// event of the CRTC's setup before it was cleared and set up again
+/// (`retrain_bad_links`, an output turned off and on), read only after the
+/// new setup queued its frame. Smithay's event names only the CRTC.
+/// Taken for the new commit's, it would show a frame that isn't yet, and
+/// its own event would then be ignored. A torn flip is stamped with the
+/// vblank before it, so says nothing.
+fn flip_predates_commit(
+    stamped: Option<Duration>,
+    committed: Option<Duration>,
+    torn: bool,
+) -> bool {
+    match (stamped, committed) {
+        (Some(stamped), Some(committed)) if !torn => stamped + FLIP_STAMP_SLACK < committed,
+        _ => false,
     }
 }
 
@@ -1237,6 +1286,27 @@ mod tests {
             !scanout_still_failed(&failed, [(&cursor, other)].into_iter()),
             "the window is gone"
         );
+    }
+
+    /// A page flip event stamped before the commit in flight is an older
+    /// commit's (from before the CRTC was set up again); one stamped after
+    /// it, or without a time, or torn (stamped with the vblank before), is
+    /// taken as the commit's own.
+    #[test]
+    fn a_page_flip_stamped_before_the_commit_in_flight_is_an_older_ones() {
+        let ms = Duration::from_millis;
+        let committed = Some(ms(10_000));
+        assert!(flip_predates_commit(Some(ms(9_950)), committed, false));
+        assert!(!flip_predates_commit(Some(ms(10_016)), committed, false));
+        // A driver stamping the start of the vblank the commit was made in.
+        assert!(!flip_predates_commit(
+            Some(ms(10_000) - Duration::from_micros(500)),
+            committed,
+            false
+        ));
+        assert!(!flip_predates_commit(Some(ms(9_950)), committed, true));
+        assert!(!flip_predates_commit(None, committed, false));
+        assert!(!flip_predates_commit(Some(ms(9_950)), None, false));
     }
 
     #[test]

@@ -157,7 +157,10 @@ fn commit_gamma_lut(
 pub(super) fn commit_pending_gamma(data: &mut UdevData, id: OutputId) -> bool {
     let active = data.session.is_active();
     let UdevData {
-        outputs, devices, ..
+        outputs,
+        devices,
+        clock,
+        ..
     } = data;
     let (Some(surface), Some(GpuDevice { drm, .. })) =
         (outputs.get_mut(&id), devices.get(&id.node))
@@ -178,9 +181,11 @@ pub(super) fn commit_pending_gamma(data: &mut UdevData, id: OutputId) -> bool {
     };
     let size = (ramp.len() / 3) as u32;
     if let Some(prop) = surface.gamma_lut {
+        let committed: Duration = clock.now().into();
         if commit_gamma_lut(drm.device(), crtc, prop, &ramp, size) {
             surface.crtc_state.frame_pending = true;
             surface.crtc_state.pending_since = Some(std::time::Instant::now());
+            surface.crtc_state.committed_at = Some(committed);
             surface.crtc_state.overdue_logged = false;
             surface.crtc_state.gamma_in_flight = true;
             return true;

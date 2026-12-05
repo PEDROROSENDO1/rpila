@@ -358,6 +358,10 @@ struct CrtcState {
     /// vblank never comes (a driver that lost it) freezes the output, said
     /// once in the log (`draw::flip_overdue`).
     pending_since: Option<std::time::Instant>,
+    /// The same, by the monotonic clock the kernel stamps vblanks with: a
+    /// page flip event stamped before it is an older commit's
+    /// (`draw::flip_predates_commit`).
+    committed_at: Option<Duration>,
     /// That was said for the commit in flight.
     overdue_logged: bool,
     /// The sequence number of the vblank that showed the last frame.
@@ -421,6 +425,7 @@ impl Default for CrtcState {
         Self {
             frame_pending: false,
             pending_since: None,
+            committed_at: None,
             overdue_logged: false,
             last_vblank: None,
             back_to_back: false,
