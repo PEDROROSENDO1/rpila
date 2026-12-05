@@ -15,6 +15,10 @@
 - **Fixed:** a config that turns every monitor off, or a closed lid while the external monitor
   fails to come on, no longer leaves the screen black with no way back but another VT: the
   leftmost monitor (or the one that was on) stays on, and a notification says why.
+- **Fixed:** on bare metal, a monitor that connects before it lists its modes is set up once it
+  does, instead of staying black until it's unplugged; and a different monitor behind a KVM switch
+  or a dock that keeps the port connected is set up as that monitor (its modes, its `[[output]]`
+  section), as is a monitor whose current mode goes away.
 - **Fixed:** on bare metal, a fullscreen game or video shown without compositing (direct scanout)
   whose frame the kernel refuses is drawn again at once, composited, instead of freezing for
   100 ms or more (longer each time it happened again).

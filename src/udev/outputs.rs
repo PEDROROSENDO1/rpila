@@ -466,6 +466,134 @@ fn scan_device(state: &mut Pila, node: DrmNode) {
             _ => {}
         }
     }
+    rescan_connected(state, node);
+}
+
+/// What a connector scan found on a connector that stayed connected, which
+/// the scanner says nothing about (`rescanned`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Rescan {
+    /// Nothing that matters changed.
+    Same,
+    /// Its modes changed, the current one still among them: the list is
+    /// taken (display tools see it).
+    Modes,
+    /// Another monitor (a KVM switch, a dock), or the current mode is gone:
+    /// the output is set up again, as if unplugged and plugged.
+    SetUpAgain,
+}
+
+/// What changed on a connector that stayed connected, from what Pila keeps
+/// of it (`stored_monitor`, from its EDID; `stored_modes`, `current`) and
+/// what the scan read (`scanned_monitor`, `scanned_modes`). No modes, or an
+/// EDID that couldn't be read, is taken as a moment of the switch, not as
+/// a change: the output isn't torn down for it.
+pub(super) fn rescanned<M: PartialEq>(
+    stored_monitor: Option<&Monitor>,
+    stored_modes: &[M],
+    current: &M,
+    scanned_monitor: Option<&Monitor>,
+    scanned_modes: &[M],
+) -> Rescan {
+    if scanned_modes.is_empty() {
+        return Rescan::Same;
+    }
+    if scanned_monitor.is_some() && scanned_monitor != stored_monitor {
+        return Rescan::SetUpAgain;
+    }
+    if scanned_modes == stored_modes {
+        Rescan::Same
+    } else if scanned_modes.contains(current) {
+        Rescan::Modes
+    } else {
+        Rescan::SetUpAgain
+    }
+}
+
+/// The connectors of `node` that stayed connected, which the scanner
+/// reports nothing for: one connected with no modes then (no output was
+/// made) gets its output once it lists some; one whose monitor or modes
+/// changed (`rescanned`) has them taken, or its output set up again.
+/// Outputs with a bad link are left to `retrain_bad_links`, which reads
+/// their modes again itself; with the session away nothing can be set up
+/// (the scan at `ActivateSession` sees it all).
+fn rescan_connected(state: &mut Pila, node: DrmNode) {
+    let Some(Backend::Udev(data)) = &mut state.backend else {
+        return;
+    };
+    if !data.session.is_active() {
+        return;
+    }
+    let Some(device) = data.devices.get(&node) else {
+        return;
+    };
+    // The scan just probed them: modes and EDID are fresh.
+    let connected: Vec<(connector::Info, crtc::Handle)> = device
+        .scanner
+        .crtcs()
+        .filter(|(info, _)| info.state() == connector::State::Connected)
+        .map(|(info, crtc)| (info.clone(), crtc))
+        .collect();
+    for (info, crtc) in connected {
+        let id = OutputId { node, crtc };
+        let Some(Backend::Udev(data)) = &state.backend else {
+            return;
+        };
+        let Some(device) = data.devices.get(&node) else {
+            return;
+        };
+        let Some(surface) = data.outputs.get(&id) else {
+            // Skipped when it connected: it had no modes.
+            if !info.modes().is_empty() && !is_non_desktop(&device.drm, &info) {
+                info!(
+                    name = connector_name(&info),
+                    modes = info.modes().len(),
+                    "a connector without modes lists some now"
+                );
+                connector_connected(state, info, id);
+            }
+            continue;
+        };
+        if surface.connector != info.handle()
+            || link_status(&device.drm, info.handle()).is_some_and(|(_, v)| v == LINK_STATUS_BAD)
+        {
+            continue;
+        }
+        let name = surface.output.name();
+        let scanned = read_monitor(&device.drm, &info);
+        let change = rescanned(
+            state.outputs.monitors.get(&name),
+            &surface.modes,
+            &surface.mode,
+            scanned.as_ref(),
+            info.modes(),
+        );
+        match change {
+            Rescan::Same => {}
+            Rescan::Modes => {
+                info!(
+                    name,
+                    modes = info.modes().len(),
+                    "the monitor's modes changed"
+                );
+                if let Some(Backend::Udev(data)) = &mut state.backend {
+                    if let Some(surface) = data.outputs.get_mut(&id) {
+                        surface.modes = info.modes().to_vec();
+                    }
+                }
+                state.refresh_output_heads();
+            }
+            Rescan::SetUpAgain => {
+                info!(
+                    name,
+                    monitor = ?scanned,
+                    "another monitor, or its mode gone: setting the output up again"
+                );
+                connector_disconnected(state, id);
+                connector_connected(state, info, id);
+            }
+        }
+    }
 }
 
 /// `link-status` values (`drm_mode.h`).
@@ -1138,6 +1266,42 @@ mod tests {
         // Pila's own: gamma ramps (`gamma.rs`), and anything else.
         assert_eq!(color_property_reset("GAMMA_LUT", 14, None), None);
         assert_eq!(color_property_reset("max bpc", 8, None), None);
+    }
+
+    /// A connector that stayed connected: its output is set up again for
+    /// another monitor or a mode gone, takes a changed list of modes that
+    /// still has its mode, and isn't touched for a scan that read no modes
+    /// or no EDID (a moment of a switch).
+    #[test]
+    fn a_connector_that_stayed_connected_is_set_up_again_for_another_monitor() {
+        let monitor = |model: &str| Monitor {
+            make: "DEL".into(),
+            model: model.into(),
+            serial: None,
+        };
+        let (a, b) = (monitor("U2720Q"), monitor("P2419H"));
+        let modes = [1, 2, 3];
+        let check = |scanned: Option<&Monitor>, scanned_modes: &[u32]| {
+            rescanned(Some(&a), &modes, &2, scanned, scanned_modes)
+        };
+        assert_eq!(check(Some(&a), &modes), Rescan::Same);
+        assert_eq!(check(Some(&b), &modes), Rescan::SetUpAgain);
+        assert_eq!(check(Some(&b), &[4, 5]), Rescan::SetUpAgain);
+        assert_eq!(check(Some(&a), &[1, 2]), Rescan::Modes);
+        assert_eq!(
+            check(Some(&a), &[1, 3]),
+            Rescan::SetUpAgain,
+            "its mode gone"
+        );
+        assert_eq!(check(Some(&a), &[]), Rescan::Same, "no modes read");
+        assert_eq!(check(Some(&b), &[]), Rescan::Same, "no modes read");
+        assert_eq!(check(None, &modes), Rescan::Same, "no EDID read");
+        assert_eq!(check(None, &[1, 2]), Rescan::Modes);
+        // An EDID read now that couldn't be when it connected.
+        assert_eq!(
+            rescanned(None, &modes, &2, Some(&a), &modes),
+            Rescan::SetUpAgain
+        );
     }
 
     #[test]

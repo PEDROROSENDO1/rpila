@@ -469,7 +469,15 @@ Key flows and invariants:
     may have left them on other CRTCs), resets `CrtcState`, reapplies gamma (`reapply_gamma`,
     dropping mismatched sizes via `ramp_fits` and notifying `Pila::gamma_control_lost`), powers on
     outputs requested while away (`power_on_when_active`, tracked by `output_power`), rescans
-    connectors, opens secondary GPUs (`apply_other_gpus`), and reapplies outputs. Removed outputs
+    connectors, opens secondary GPUs (`apply_other_gpus`), and reapplies outputs. The connector
+    scanner only reports connectors whose state changed, so after it each scan looks at those that
+    stayed connected (`rescan_connected`, session active): one that connected with no modes (no
+    output was made) gets its output once it lists some; on one with an output, another monitor
+    (its EDID, `edid::Monitor`) or the current mode gone sets the output up again
+    (`connector_disconnected` then `connector_connected`, as a KVM switch or a dock that keeps the
+    connector connected needs), and a changed list that keeps the mode is taken
+    (`outputs::rescanned`); a scan that read no modes or no EDID changes nothing, and an output with
+    a bad link is left to `retrain_bad_links`. Removed outputs
     run `Pila::output_removed` (`fixup_windows`, which first moves windows along with an output
     that moved since they were last fit to the outputs, `Outputs::places`: another plugged in to
     its left, a scale changed on one beside it; off the `Space` too, and their restored places;
