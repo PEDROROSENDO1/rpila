@@ -414,7 +414,13 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
 /// Set up newly connected monitors and drop disconnected ones, on the GPU
 /// `only` or on every GPU; then, with all of them seen, retrain bad links
 /// and keep a screen on.
+///
+/// It runs on the event loop at every udev change event of a GPU, and the
+/// kernel probes every connector for it (an EDID read over DDC for each
+/// monitor), which some drivers send in bursts: its time is logged
+/// (`pila::frames`, `connector scan`), the probe's apart.
 pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
+    let started = std::time::Instant::now();
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
@@ -424,8 +430,12 @@ pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
         .copied()
         .filter(|node| only.is_none_or(|only| only == *node))
         .collect();
+    let mut probe = Duration::ZERO;
+    let mut connectors = 0;
     for node in nodes {
-        scan_device(state, node);
+        let (took, count) = scan_device(state, node);
+        probe += took;
+        connectors += count;
     }
     retrain_bad_links(state);
     // With the lid closed, a monitor that came or went turns the built-in
@@ -437,21 +447,35 @@ pub(super) fn scan_connectors(state: &mut Pila, only: Option<DrmNode>) {
     keep_a_screen_on(state);
     // And the room for uploads, once for the outputs that came and went.
     state.reserve_uploads();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    debug!(
+        target: "pila::frames",
+        gpu = only.map(|node| node.to_string()),
+        connectors,
+        probe_ms = ms(probe),
+        total_ms = ms(started.elapsed()),
+        "connector scan"
+    );
 }
 
-/// Connectors connected and disconnected on one GPU.
-fn scan_device(state: &mut Pila, node: DrmNode) {
+/// Connectors connected and disconnected on one GPU. The time the kernel
+/// took to probe its connectors, and how many it has.
+fn scan_device(state: &mut Pila, node: DrmNode) -> (Duration, usize) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
-        return;
+        return Default::default();
     };
     let Some(GpuDevice { drm, scanner, .. }) = data.devices.get_mut(&node) else {
-        return;
+        return Default::default();
     };
-    let events = match scanner.scan_connectors(drm.device()) {
+    let started = std::time::Instant::now();
+    let scanned = scanner.scan_connectors(drm.device());
+    let probe = started.elapsed();
+    let connectors = scanner.connectors().len();
+    let events = match scanned {
         Ok(result) => result.into_iter().collect::<Vec<_>>(),
         Err(err) => {
             warn!(?err, "failed to scan connectors");
-            return;
+            return (probe, connectors);
         }
     };
     for event in events {
@@ -467,6 +491,7 @@ fn scan_device(state: &mut Pila, node: DrmNode) {
         }
     }
     rescan_connected(state, node);
+    (probe, connectors)
 }
 
 /// What a connector scan found on a connector that stayed connected, which

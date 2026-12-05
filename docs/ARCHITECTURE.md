@@ -748,7 +748,11 @@ Key flows and invariants:
   redraw asked for with something new (`CrtcState::request`) to the vblank that showed it
   (`latency_frames`, `latency_avg_ms`, `latency_max_ms`), and the part of the frames' CPU time
   their KMS commit took (`queue_avg_ms`, `queue_max_ms`: `queue_frame`, timed in `udev/draw.rs`
-  after any wait for the render, `Pila::record_queue`). `scripts/check` judges these
+  after any wait for the render, `Pila::record_queue`). Each connector scan on bare metal
+  (`udev::scan_connectors`, run on the event loop at every udev change event of a GPU, where the
+  kernel probes every connector, an EDID read over DDC for each monitor) is logged with its time,
+  `connector scan`: `probe_ms`, the kernel's probe, and `total_ms`, with the outputs set up or
+  dropped. `scripts/check` judges these
   lines and reports the idle redraws per output, the GPU time and latency per output and the
   loop's work.
 - **Profiling and the damage overlay** (`debug_damage.rs`, `profile-with-tracy`): the Cargo
