@@ -1412,6 +1412,13 @@ fn the_still_pointer_follows_windows_coming_going_and_rising_under_it() {
     // Locked and unlocked.
     let locker = pila.client();
     let lock = locker.lock_session();
+    pointer_now_in(
+        &mut pila,
+        &client,
+        "locked, no lock surface yet",
+        None,
+        None,
+    );
     locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 255, 255]);
     pointer_now_in(&mut pila, &client, "locked", None, Some("lock"));
     locker.wait(
@@ -1620,4 +1627,32 @@ fn the_still_pointer_follows_menus_drags_title_bars_and_outputs_under_it() {
     msg_ok(&pila, &["action", "reload-config"]);
     pila.wait("2 workspaces", |s| s["workspaces"] == 2);
     pointer_now_in_window(&mut pila, &client, "its workspace removed", Some("far"));
+
+    // Locked with the pointer on the other output, which has no window:
+    // unplugged, the pointer comes onto the lock surface left.
+    pila.move_to(STILL.0 + 1280.0, STILL.1);
+    pointer_now_in_window(&mut pila, &client, "on B, over no window", None);
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "A", [0, 0, 255, 255]);
+    locker.lock_surface(&lock, "B", [0, 0, 255, 255]);
+    locker.wait_logged("lock", "Locked");
+    pointer_now_in(
+        &mut pila,
+        &locker,
+        "locked on B",
+        Some("lock B"),
+        Some("lock"),
+    );
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pointer_now_in(
+        &mut pila,
+        &locker,
+        "the output under the pointer unplugged while locked",
+        Some("lock A"),
+        Some("lock"),
+    );
+    lock.unlock_and_destroy();
+    locker.flush();
+    pointer_now_in_window(&mut pila, &client, "unlocked on A", Some("far"));
 }
