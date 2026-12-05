@@ -761,7 +761,9 @@ fn unplugging_the_output_under_the_pointer_while_locked_moves_it_onto_a_lock_sur
     pila.wait("the keyboard on A's lock surface", |s| {
         s["keyboard_focus"] == "lock"
     });
-    assert_eq!(pila.pixel(10.0, 10.0), LOCK_RGBA);
+    // A's buffer may still be on its way: the lock is confirmed with A black
+    // (CI found it, as in an_output_without_a_lock_surface_shows_black).
+    pila.wait_pixel(10.0, 10.0, LOCK_RGBA);
 }
 
 /// The same with a button held on B's lock surface: the click's grab,
