@@ -1,0 +1,3 @@
+# .cargo/config.toml (na raiz do repositório, fora do git se preferir)
+[build]
+rustflags = ["-C", "target-cpu=native"]

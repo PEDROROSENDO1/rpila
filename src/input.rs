@@ -22,7 +22,7 @@ use smithay::{
 };
 
 use crate::{
-    config::{Action, WheelDirection},
+    config::{Action, OverviewAction, WheelDirection},
     decoration::{Decoration, TitleBarPart},
     fill::fill_state,
     grabs::resize_grab::ResizeEdge,
@@ -160,6 +160,14 @@ impl Pila {
                 | InputEvent::TouchDown { .. }
         ) {
             self.input.mod_tap = None;
+            if self
+                .input
+                .super_tap
+                .as_ref()
+                .is_some_and(|p| p.timer.is_none())
+            {
+                self.input.super_tap = None;
+            }
         }
         // A gesture's begin and end; its updates come at the touchpad's rate.
         let gesture = matches!(
@@ -308,6 +316,9 @@ impl Pila {
         // A forwarded modifier's tap: its action, run once the client got the
         // release.
         let mut tap_action = None;
+        // Set when the Super tap is the first of a double tap
+        // (`Pila::handle_super_tap`).
+        let mut arm_super_double_tap = false;
         // A key pressed for the client, not a modifier alone: typing
         // (`cursor_hide.rs`).
         let mut typed = false;
@@ -337,6 +348,14 @@ impl Pila {
                         .is_some_and(|tap| tap.keycode != keycode)
                 {
                     state.input.mod_tap = None;
+                    if state
+                        .input
+                        .super_tap
+                        .as_ref()
+                        .is_some_and(|p| p.timer.is_none())
+                    {
+                        state.input.super_tap = None;
+                    }
                 }
                 // A key that wakes the monitors does only that.
                 if key_state == KeyState::Pressed && state.wake_monitors() {
@@ -433,6 +452,15 @@ impl Pila {
                                 mods: *mods,
                             });
                         }
+                        if sym.is_some_and(|s| crate::config::tap_sym(s) == Some(Keysym::Super_L))
+                            && state
+                                .input
+                                .super_tap
+                                .as_ref()
+                                .is_some_and(|p| p.timer.is_some())
+                        {
+                            arm_super_double_tap = true;
+                        }
                     }
                     // Any key can be bound (media keys need no Mod), so
                     // every press is looked up.
@@ -506,12 +534,13 @@ impl Pila {
                             .mod_tap
                             .is_some_and(|tap| tap.keycode == keycode) =>
                     {
-                        tap_action = state
-                            .input
-                            .mod_tap
-                            .take()
-                            .and_then(|tap| state.config.tap_action(tap.sym, &tap.mods))
-                            .filter(|action| allowed(state, action, false));
+                        tap_action = state.input.mod_tap.take().and_then(|tap| {
+                            state
+                                .config
+                                .tap_action(tap.sym, &tap.mods)
+                                .filter(|action| allowed(state, action, false))
+                                .map(|action| (tap.sym, action))
+                        });
                     }
                     _ => {}
                 }
@@ -531,6 +560,14 @@ impl Pila {
                 None
             }
         };
+
+        if arm_super_double_tap {
+            if let Some(pending) = self.input.super_tap.as_mut() {
+                if let Some(token) = pending.timer.take() {
+                    self.loop_handle.remove(token);
+                }
+            }
+        }
 
         // Intercepted (`Some`), or forwarded to the client.
         let mut acted = taken.is_some();
@@ -571,11 +608,16 @@ impl Pila {
                 }
             }
         }
-        if let Some(action) = tap_action {
-            if action != Action::ShowShortcuts {
-                self.hide_shortcuts();
+        if let Some((sym, action)) = tap_action {
+            let is_super = crate::config::tap_sym(sym) == Some(Keysym::Super_L);
+            if is_super && !matches!(action, Action::Overview(_)) {
+                self.handle_super_tap(action, serial);
+            } else {
+                if action != Action::ShowShortcuts {
+                    self.hide_shortcuts();
+                }
+                self.run_action(action, serial);
             }
-            self.run_action(action, serial);
             acted = true;
         }
         // Mod+Tab ends once Ctrl/Alt/Super are all released.
@@ -587,6 +629,69 @@ impl Pila {
             }
         }
         acted
+    }
+
+    /// Handle a clean tap of Super: a single tap waits `SUPER_DOUBLE_TAP_WINDOW`
+    /// before running `action` (e.g. the launcher); a second tap within that
+    /// window cancels the pending action and toggles the overview instead.
+    fn handle_super_tap(&mut self, action: Action, serial: Serial) {
+        const SUPER_DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(260);
+        // While the overview is shown (or still gliding closed), a Super tap
+        // closes it: it must not open the launcher over it.
+        if self.overview_visible() {
+            if let Some(pending) = self.input.super_tap.take() {
+                if let Some(token) = pending.timer {
+                    self.loop_handle.remove(token);
+                }
+            }
+            if self.overview_open() {
+                self.close_overview();
+            }
+            return;
+        }
+        if let Some(pending) = self.input.super_tap.take() {
+            if let Some(token) = pending.timer {
+                self.loop_handle.remove(token);
+            }
+            self.hide_shortcuts();
+            self.run_action(Action::Overview(OverviewAction::Toggle), serial);
+            return;
+        }
+        let timer = Timer::from_duration(SUPER_DOUBLE_TAP_WINDOW);
+        let inserted = self.loop_handle.insert_source(timer, |_, _, state| {
+            if let Some(pending) = state.input.super_tap.take() {
+                // The overview may have opened meanwhile (another binding or
+                // the hot corner): then this tap closes it rather than opening
+                // the launcher over it.
+                if state.overview_visible() {
+                    if state.overview_open() {
+                        state.close_overview();
+                    }
+                    return TimeoutAction::Drop;
+                }
+                if pending.action != Action::ShowShortcuts {
+                    state.hide_shortcuts();
+                }
+                state.run_action(pending.action, pending.serial);
+            }
+            TimeoutAction::Drop
+        });
+        match inserted {
+            Ok(token) => {
+                self.input.super_tap = Some(crate::state::PendingSuperTap {
+                    action,
+                    serial,
+                    timer: Some(token),
+                });
+            }
+            Err(err) => {
+                tracing::warn!(?err, "can't schedule super double-tap timer");
+                if action != Action::ShowShortcuts {
+                    self.hide_shortcuts();
+                }
+                self.run_action(action, serial);
+            }
+        }
     }
 
     /// A binding with `repeat = true` was pressed and has run (or a key the
@@ -744,6 +849,14 @@ impl Pila {
         let time = InputTime::now();
         // A modifier held as focus went (the host's Alt+Tab) wasn't tapped.
         self.input.mod_tap = None;
+        if self
+            .input
+            .super_tap
+            .as_ref()
+            .is_some_and(|p| p.timer.is_none())
+        {
+            self.input.super_tap = None;
+        }
         self.stop_binding_repeat();
         for keycode in keyboard.pressed_keys() {
             let serial = SERIAL_COUNTER.next_serial();
