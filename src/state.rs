@@ -353,6 +353,9 @@ pub struct InputState {
     /// A modifier key pressed alone, which runs its tap binding when
     /// released if nothing else happened before (`Config::tap_action`).
     pub mod_tap: Option<ModTap>,
+    /// A Super tap waiting to see whether a second Super tap follows within
+    /// the double-tap window (`input.rs`).
+    pub super_tap: Option<PendingSuperTap>,
     /// Mouse wheel bindings: the `value120` scrolled toward a notch on each
     /// axis (horizontal, vertical), for wheels that send parts of one.
     pub wheel_v120: [f64; 2],
@@ -389,6 +392,16 @@ pub struct ModTap {
     pub keycode: Keycode,
     pub sym: smithay::input::keyboard::Keysym,
     pub mods: smithay::input::keyboard::ModifiersState,
+}
+
+/// A Super tap waiting for a possible second tap: one tap runs `action`
+/// (e.g. launcher), two taps toggle the overview.
+pub struct PendingSuperTap {
+    pub action: crate::config::Action,
+    pub serial: smithay::utils::Serial,
+    /// `Some` while waiting for the 2nd press; `None` once the 2nd Super
+    /// press has armed the double-tap.
+    pub timer: Option<calloop::RegistrationToken>,
 }
 
 /// The state of Smithay's protocols (`Pila::protocols`), which its handler

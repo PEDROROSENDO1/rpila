@@ -406,8 +406,16 @@ fn colors_are_drawn() {
     assert_eq!(pila.pixel(5.0, 795.0), [128, 64, 32, 255], "background");
     assert!(near(pila.pixel(plain.0, plain.1), [16, 32, 48, 255], 1));
     // Unhovered traffic-light circles: red close, green maximize.
-    assert!(near(pila.pixel(close_center.0, close_center.1), [255, 95, 87, 255], 3));
-    assert!(near(pila.pixel(maximize_center.0, maximize_center.1), [40, 200, 64, 255], 3));
+    assert!(near(
+        pila.pixel(close_center.0, close_center.1),
+        [255, 95, 87, 255],
+        3
+    ));
+    assert!(near(
+        pila.pixel(maximize_center.0, maximize_center.1),
+        [40, 200, 64, 255],
+        3
+    ));
 
     pila.move_to(close_center.0, close_center.1);
     pila.settle();

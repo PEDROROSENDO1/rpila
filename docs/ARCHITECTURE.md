@@ -113,7 +113,9 @@ Key flows and invariants:
     (`action_for` skips `tap_sym` keysyms); instead, press arms `InputState::mod_tap`. Any other key
     press, pointer button, scroll, gesture, touch, or `release_all_keys` disarms it. If still armed
     on release, `tap_action` runs after forwarding the release to the client (which already saw the
-    press).
+    press). A single Super tap waits `SUPER_DOUBLE_TAP_WINDOW` before running its action; a second
+    tap within it toggles the overview instead. While the overview is shown, a Super tap closes it
+    rather than running its action over it.
   - *Scroll-wheel bindings:* `on_pointer_axis` forwards scrolls (`value120` 120 + 15 px for wheels,
     pixel deltas + stop for touchpads) after checking `wheel_bindings` (`Trigger::Wheel`). Wheel
     `value120` accumulates in `InputState::wheel_v120` (reversing resets it) to support hi-res

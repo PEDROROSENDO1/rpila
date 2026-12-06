@@ -175,3 +175,9 @@ opt-level = 3
 # 2026-12-02: a 169 MB binary against 36 MB and a clean build 18% longer (125 s against
 # 106); the panic hook's backtrace keeps the function names without it.
 
+[profile.release]
+opt-level = 3
+lto = "thin"          # Meio-termo entre tempo de build e inlining entre crates
+codegen-units = 4     # Mais paralelismo de compilação que 1, sem perder quase nada de otimização
+panic = "abort"       # Evita unwinding tables extras em binário final (teste antes com `scripts/check`)
+strip = "symbols"     # Mantém o binário enxuto (~36 MB)

@@ -233,6 +233,8 @@ pub struct SceneOverview {
     /// Its outline's corners: the window's own, as it's shown, out by the
     /// outline's width (`None`: square, as the window is).
     pub rounding: Option<(f64, crate::rounded::Corners)>,
+    /// Corner radius for the workspace thumbnails in the strip.
+    pub thumb_radius: u32,
     /// How far it's shown (0 to 1): the dimming and outline fade with it.
     pub shown: f32,
     /// The close button of the window under the pointer, and whether the
@@ -444,6 +446,12 @@ impl Action {
 impl Pila {
     pub fn overview_open(&self) -> bool {
         self.overview.open.is_some()
+    }
+
+    /// Whether it's open or still gliding closed: a Super tap there closes it
+    /// instead of opening the launcher over it.
+    pub fn overview_visible(&self) -> bool {
+        self.overview_open() || self.overview.closing.is_some()
     }
 
     /// The `overview` action.
@@ -1137,6 +1145,7 @@ impl Pila {
                             layer: layer.clone(),
                             location: *location,
                             blur: Vec::new(),
+                            blur_rounding: None,
                             popup_blur: Vec::new(),
                             effect: None,
                             blocked_out: None,
@@ -1174,6 +1183,7 @@ impl Pila {
                 .collect(),
             selected,
             rounding,
+            thumb_radius: self.config.corner_radius.max(10),
             close: self.overview_close_button().map(|(_, rect)| {
                 let on = self.overview.open.as_ref().is_some_and(|o| o.on_close);
                 (rect, on)
@@ -1292,12 +1302,20 @@ pub fn overview_elements(
             * f64::from(thumb.rect.loc.y + thumb.rect.size.h - thumb.output_geo.loc.y);
         let rect = thumb.rect.to_f64();
         let dst = Rectangle::new((rect.loc.x, rect.loc.y - rise).into(), rect.size);
-        if let Some(element) = thumbnail(renderer, &mut thumbnails, buffers, thumb, colors, scale)
-            .map(|(buffer, size)| {
-                crate::render::texture_element(&buffer, size, dst, view.shown, origin, scale)
-            })
+        if let Some((buffer, size, y_inverted)) =
+            thumbnail(renderer, &mut thumbnails, buffers, thumb, colors, scale)
         {
-            elements.push(element);
+            elements.push(crate::render::rounded_texture_element(
+                renderer,
+                &buffer,
+                size,
+                dst,
+                view.thumb_radius,
+                y_inverted,
+                view.shown,
+                origin,
+                scale,
+            ));
         }
         let (width, color) = if thumb.active {
             (THUMB_BORDER_MARKED, crate::panel::accent(colors))
@@ -1308,13 +1326,20 @@ pub fn overview_elements(
         };
         let mut border = thumb_border_rect(thumb.rect, width);
         border.loc.y -= rise.round() as i32;
-        elements.push(crate::panel::keyed_solid(
-            &mut buffers.thumb_borders,
-            (thumb.output.clone(), thumb.workspace),
-            border,
-            color,
+        let border_buf = buffers
+            .thumb_borders
+            .entry((thumb.output.clone(), thumb.workspace))
+            .or_insert_with(|| SolidColorBuffer::new(border.size, color));
+        border_buf.update(border.size, color);
+        elements.push(crate::render::solid_element(
+            renderer,
+            border_buf,
+            border.loc - origin,
+            Some((
+                f64::from(view.thumb_radius) + f64::from(width),
+                crate::rounded::Corners::All,
+            )),
             view.shown,
-            origin,
             scale,
         ));
     }
@@ -1393,6 +1418,7 @@ fn thumbnail(
         smithay::backend::renderer::gles::GlesTexture,
     >,
     Size<i32, smithay::utils::Physical>,
+    bool,
 )> {
     let fit = f64::from(thumb.rect.size.w) / f64::from(thumb.area.size.w.max(1));
     let inner = Scale::from((scale.x * fit, scale.y * fit));
@@ -1421,7 +1447,7 @@ fn thumbnail(
     ) {
         return None;
     }
-    Some((target.buffer().clone(), size))
+    Some((target.buffer().clone(), size, target.is_y_inverted()))
 }
 
 #[cfg(test)]

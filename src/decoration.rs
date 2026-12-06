@@ -497,8 +497,18 @@ pub fn title_bar_elements(
     }
 
     for (slot, icon, part, loc) in [
-        (minimize, Icon::Minimize, TitleBarPart::Minimize, minimize_loc),
-        (maximize, Icon::Maximize, TitleBarPart::Maximize, maximize_loc),
+        (
+            minimize,
+            Icon::Minimize,
+            TitleBarPart::Minimize,
+            minimize_loc,
+        ),
+        (
+            maximize,
+            Icon::Maximize,
+            TitleBarPart::Maximize,
+            maximize_loc,
+        ),
         (close, Icon::Close, TitleBarPart::Close, close_loc),
     ] {
         if part == TitleBarPart::Maximize && !has_maximize {
@@ -512,11 +522,7 @@ pub fn title_bar_elements(
         };
         let (fill, glyph) = button_colors(part);
         let sunk = pressed && hover == Some(part);
-        let fill = if sunk {
-            fill.map(|c| c * SUNKEN)
-        } else {
-            fill
-        };
+        let fill = if sunk { fill.map(|c| c * SUNKEN) } else { fill };
         let key = (icon, fill, glyph, buffer_scale, corner, sunk);
         let make = || {
             Some(ButtonTexture {
@@ -675,12 +681,7 @@ fn rasterize_button(
             };
             let byte = |v: f32| (v.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
             let alpha_byte = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-            pixels.extend([
-                byte(color[2]),
-                byte(color[1]),
-                byte(color[0]),
-                alpha_byte,
-            ]);
+            pixels.extend([byte(color[2]), byte(color[1]), byte(color[0]), alpha_byte]);
         }
     }
     pixels
@@ -711,10 +712,7 @@ fn glyph_coverage(icon: Icon, p: (f64, f64), (cx, cy): (f64, f64), scale: f64) -
             let bl3 = segment_distance(p, (cx - 0.7, cy + 0.7), (cx - d, cy + d));
             stroke(tr1.min(tr2).min(tr3).min(bl1).min(bl2).min(bl3), 1.15)
         }
-        Icon::Minimize => stroke(
-            segment_distance(p, (cx - 3.0, cy), (cx + 3.0, cy)),
-            1.3,
-        ),
+        Icon::Minimize => stroke(segment_distance(p, (cx - 3.0, cy), (cx + 3.0, cy)), 1.3),
     }
 }
 

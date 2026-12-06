@@ -216,6 +216,13 @@ pub struct LayerProps {
     /// `true`: blur behind all of it; `false`: never; unset: where the
     /// client asks (ext-background-effect).
     pub blur: Option<bool>,
+    /// With `blur = true`: insets from the layer surface's edges, in
+    /// `[top, right, bottom, left]` logical pixels, so only a sub-region
+    /// (e.g. a floating dock pill) is blurred.
+    pub blur_insets: Option<[u32; 4]>,
+    /// With `blur = true`: the blurred region's corner radius, in logical
+    /// pixels, for clients that draw rounded corners themselves.
+    pub blur_radius: Option<u32>,
     /// Black in captures.
     pub block_out_from: Option<BlockOutFrom>,
 }
@@ -224,6 +231,8 @@ impl LayerProps {
     fn merge(&mut self, other: &LayerProps) {
         self.animations = other.animations.or(self.animations);
         self.blur = other.blur.or(self.blur);
+        self.blur_insets = other.blur_insets.or(self.blur_insets);
+        self.blur_radius = other.blur_radius.or(self.blur_radius);
         self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 }
@@ -244,6 +253,8 @@ pub struct LayerRule {
     namespace: Option<String>,
     animations: Option<bool>,
     blur: Option<bool>,
+    blur_insets: Option<[u32; 4]>,
+    blur_radius: Option<u32>,
     block_out_from: Option<BlockOutFrom>,
 }
 
@@ -354,6 +365,8 @@ pub fn resolve_layer(rules: &[LayerRule], namespace: &str) -> LayerProps {
             props.merge(&LayerProps {
                 animations: rule.animations,
                 blur: rule.blur,
+                blur_insets: rule.blur_insets,
+                blur_radius: rule.blur_radius,
                 block_out_from: rule.block_out_from,
             });
         }
@@ -718,18 +731,24 @@ mod tests {
                 namespace: Some("shell-*".into()),
                 animations: Some(false),
                 blur: None,
+                blur_insets: None,
+                blur_radius: None,
                 block_out_from: None,
             },
             LayerRule {
                 namespace: Some("shell-bar-*".into()),
                 animations: None,
                 blur: Some(true),
+                blur_insets: Some([8, 8, 0, 8]),
+                blur_radius: Some(12),
                 block_out_from: None,
             },
         ];
         let bar = resolve_layer(&rules, "shell-bar-main");
         assert_eq!(bar.animations, Some(false));
         assert_eq!(bar.blur, Some(true));
+        assert_eq!(bar.blur_insets, Some([8, 8, 0, 8]));
+        assert_eq!(bar.blur_radius, Some(12));
         let panel = resolve_layer(&rules, "shell-panel");
         assert_eq!(panel.blur, None);
         assert_eq!(resolve_layer(&rules, "launcher"), LayerProps::default());

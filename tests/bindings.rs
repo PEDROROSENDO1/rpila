@@ -734,6 +734,12 @@ fn runs(pila: &mut TestPila) -> u64 {
     pila.state()["children"].as_u64().unwrap()
 }
 
+fn wait_runs(pila: &mut TestPila, expected: u64) {
+    pila.wait("launcher runs", |s| {
+        s["children"].as_u64() == Some(expected)
+    });
+}
+
 #[test]
 fn tapping_mod_alone_runs_the_launcher_and_the_client_sees_mod() {
     let (mut pila, client, _, _) =
@@ -756,13 +762,51 @@ fn tapping_mod_alone_runs_the_launcher_and_the_client_sees_mod() {
 fn either_super_taps_and_holding_it_doesnt_cancel() {
     let mut pila = TestPila::with_config(STAYING_LAUNCHER);
     pila.key("Super_R");
-    assert_eq!(runs(&mut pila), 1);
+    wait_runs(&mut pila, 1);
     // Held a while (moving the pointer), then released.
     pila.key_press("Super");
     pila.move_by(50.0, 20.0);
     assert_eq!(runs(&mut pila), 1, "ran on the press");
     pila.key_release("Super");
-    assert_eq!(runs(&mut pila), 2);
+    wait_runs(&mut pila, 2);
+}
+
+#[test]
+fn double_super_tap_toggles_overview_without_running_launcher() {
+    let mut pila = TestPila::with_config(STAYING_LAUNCHER);
+    pila.key("Super_L");
+    pila.key("Super_L");
+    pila.wait("overview opens", |s| {
+        s["overview"]["open"].as_bool() == Some(true)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert_eq!(
+        runs(&mut pila),
+        0,
+        "launcher must not run on double Super tap"
+    );
+}
+
+#[test]
+fn super_tap_closes_overview_without_running_launcher() {
+    let mut pila = TestPila::with_config(STAYING_LAUNCHER);
+    // A double tap opens the overview.
+    pila.key("Super_L");
+    pila.key("Super_L");
+    pila.wait("overview opens", |s| {
+        s["overview"]["open"].as_bool() == Some(true)
+    });
+    // A tap while it's open closes it, rather than opening the launcher over it.
+    pila.key("Super_L");
+    pila.wait("overview closes", |s| {
+        s["overview"]["open"].as_bool() == Some(false)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert_eq!(
+        runs(&mut pila),
+        0,
+        "launcher must not run while closing the overview"
+    );
 }
 
 #[test]
@@ -783,7 +827,7 @@ fn mod_with_another_key_isnt_a_tap() {
     assert_eq!(runs(&mut pila), 1);
     // And a tap after them still is one.
     pila.key("Super");
-    assert_eq!(runs(&mut pila), 2);
+    wait_runs(&mut pila, 2);
 }
 
 #[test]

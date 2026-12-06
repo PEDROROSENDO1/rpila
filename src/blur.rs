@@ -204,16 +204,55 @@ fn region_rects(
 /// The parts of a layer surface to blur behind, surface-local, clipped to
 /// the surface. Empty without a region or a buffer.
 /// Layer rules may override the client: `blur = true` blurs behind all of
-/// it, `false` nowhere (`rules.rs`).
+/// it (or `blur-insets` of it), `false` nowhere (`rules.rs`).
 pub fn blur_rects(layer: &LayerSurface) -> Vec<Rectangle<i32, Logical>> {
     let Some((size, rects)) = client_blur(layer.wl_surface()) else {
         return Vec::new();
     };
-    match crate::rules::layer_props(layer).blur {
+    let props = crate::rules::layer_props(layer);
+    match props.blur {
         Some(false) => Vec::new(),
-        Some(true) => vec![Rectangle::from_size(size)],
+        Some(true) => {
+            let full = Rectangle::from_size(size);
+            let Some([top, right, bottom, left]) = props.blur_insets else {
+                return vec![full];
+            };
+            let x = full.loc.x.saturating_add_unsigned(left);
+            let y = full.loc.y.saturating_add_unsigned(top);
+            let w = full
+                .size
+                .w
+                .saturating_sub_unsigned(left)
+                .saturating_sub_unsigned(right);
+            let h = full
+                .size
+                .h
+                .saturating_sub_unsigned(top)
+                .saturating_sub_unsigned(bottom);
+            if w <= 0 || h <= 0 {
+                Vec::new()
+            } else {
+                vec![Rectangle::new((x, y).into(), (w, h).into())]
+            }
+        }
         None => rects.map_or(Vec::new(), |rects| rects.to_vec()),
     }
+}
+
+/// The rounded corners of a layer's rule-forced blur (`blur-radius`), in
+/// space coordinates (matching `blur_rects` once `location` is added).
+pub fn blur_rounding(layer: &LayerSurface, location: Point<i32, Logical>) -> Option<Rounding> {
+    let radius = crate::rules::layer_props(layer)
+        .blur_radius?
+        .min(crate::config::MAX_CORNER_RADIUS);
+    let rect = blur_rects(layer).into_iter().reduce(|a, b| a.merge(b))?;
+    Rounding::new(
+        Rectangle::new(rect.loc + location, rect.size),
+        None,
+        radius,
+        Corners::All,
+        false,
+    )
 }
 
 /// The parts of a window to blur behind, in space coordinates: its main surface
@@ -825,7 +864,7 @@ impl BlurCache {
                         layer.layer.wl_surface(),
                         Behind::Layer(index),
                         &rects,
-                        None,
+                        layer.blur_rounding.as_ref(),
                     );
                 }
                 for popup in layer.popup_blur.iter().rev() {

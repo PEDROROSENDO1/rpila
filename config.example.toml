@@ -556,6 +556,15 @@ tray = true
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
 #
+# # With blur = true, blur only a sub-region of the surface (e.g. a floating
+# # dock pill): insets from its edges, [top, right, bottom, left] in logical
+# # pixels, and the blurred region's corner radius in logical pixels.
+# [[layer-rule]]
+# namespace = "penguimde-dock"
+# blur = true
+# blur-insets = [27, 24, 10, 24]
+# blur-radius = 26
+#
 # [[layer-rule]]
 # namespace = "notifications"
 # block-out-from = "capture"       # keep notifications out of screen shares

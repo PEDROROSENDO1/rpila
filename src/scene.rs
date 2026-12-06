@@ -297,6 +297,7 @@ impl Pila {
                 .into_iter()
                 .map(|(layer, location)| SceneLayer {
                     blur: crate::blur::blur_rects(&layer),
+                    blur_rounding: crate::blur::blur_rounding(&layer, location),
                     popup_blur: if upper {
                         crate::blur::layer_popup_blurs(&layer, location)
                     } else {

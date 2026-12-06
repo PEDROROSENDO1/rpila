@@ -40,7 +40,8 @@ use crate::{
     cursor::{CursorTheme, MagnifiedCursor, NamedCursor},
     decoration::{self, TitleBarPart},
     rounded::{
-        self, Corners, RoundedSolid, RoundedSurface, Rounding, Shadow, ShadowElement, ShapeDamage,
+        self, Corners, RoundedSolid, RoundedSurface, RoundedTexture, Rounding, Shadow,
+        ShadowElement, ShapeDamage,
     },
     workspace_slide::SceneSlide,
 };
@@ -52,6 +53,7 @@ smithay::backend::renderer::element::render_elements! {
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Texture=TextureRenderElement<GlesTexture>,
     RoundedSurface=RoundedSurface,
+    RoundedTexture=RoundedTexture,
     RoundedSolid=RoundedSolid,
     ShapeDamage=ShapeDamage,
     Shadow=ShadowElement,
@@ -317,6 +319,9 @@ pub struct SceneLayer {
     pub location: Point<i32, Logical>,
     /// Where the screen behind it is blurred (surface-local; `blur.rs`).
     pub blur: Vec<Rectangle<i32, Logical>>,
+    /// The rounded corners of a rule-forced blur (`blur-radius`), in space
+    /// coordinates.
+    pub blur_rounding: Option<Rounding>,
     /// Its popups that ask for blur (upper layer surfaces only).
     pub popup_blur: Vec<PopupBlur>,
     /// While it appears: drawn through a texture (`animation.rs`).
@@ -1200,6 +1205,10 @@ impl OffscreenWindow {
         })
     }
 
+    pub(crate) fn is_y_inverted(&self) -> bool {
+        self.texture.is_y_inverted()
+    }
+
     /// A texture for the windows of the output at `rect`, cleared: created
     /// and drawn into once, so that its first use in a frame costs no more
     /// than any other (`workspace_slide.rs`, `SlidePool`).
@@ -1362,6 +1371,43 @@ pub(crate) fn texture_size(
 }
 
 /// A texture of `snapshot`-like content drawn at `dst` (space coordinates).
+pub(crate) fn rounded_texture_element(
+    renderer: &mut GlesRenderer,
+    buffer: &TextureRenderBuffer<GlesTexture>,
+    texture_size: Size<i32, Physical>,
+    dst: Rectangle<f64, Logical>,
+    radius: u32,
+    y_inverted: bool,
+    alpha: f32,
+    output_location: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> PilaRenderElement {
+    let location = (dst.loc - output_location.to_f64()).to_physical(scale);
+    let size: Size<i32, Logical> = dst.size.to_i32_round();
+    let src = Rectangle::from_size((f64::from(texture_size.w), f64::from(texture_size.h)).into());
+    let element = TextureRenderElement::from_texture_render_buffer(
+        location,
+        buffer,
+        Some(alpha),
+        Some(src),
+        Some((size.w.max(1), size.h.max(1)).into()),
+        Kind::Unspecified,
+    );
+    let rounding = Rounding::new(dst.to_i32_round(), None, radius, Corners::All, false);
+    match rounding.zip(rounded::Shaders::get(renderer)) {
+        Some((rounding, shaders)) => PilaRenderElement::RoundedTexture(rounded::clip_texture(
+            element,
+            &shaders,
+            &rounding,
+            (texture_size.w, texture_size.h).into(),
+            y_inverted,
+            output_location,
+            scale,
+        )),
+        None => PilaRenderElement::Texture(element),
+    }
+}
+
 pub(crate) fn texture_element(
     buffer: &TextureRenderBuffer<GlesTexture>,
     texture_size: Size<i32, Physical>,

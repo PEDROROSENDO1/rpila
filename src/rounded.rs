@@ -33,11 +33,12 @@ use smithay::{
         element::{
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
+            texture::TextureRenderElement,
             Element, Id, Kind, RenderElement, UnderlyingStorage,
         },
         gles::{
-            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform,
-            UniformName, UniformType, UniformValue,
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+            Uniform, UniformName, UniformType, UniformValue,
         },
         utils::{CommitCounter, DamageSet, OpaqueRegions},
         Texture,
@@ -362,6 +363,74 @@ pub fn clip_surfaces(
     })
 }
 
+/// Wrap a texture element in `RoundedTexture` so its corners are clipped to `rounding`.
+pub fn clip_texture(
+    inner: TextureRenderElement<GlesTexture>,
+    shaders: &Shaders,
+    rounding: &Rounding,
+    texture_size: Size<i32, Buffer>,
+    y_inverted: bool,
+    origin: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> RoundedTexture {
+    RoundedTexture {
+        inner,
+        program: shaders.texture.clone(),
+        shape: rounding.physical(origin, scale),
+        texture_size,
+        y_inverted,
+    }
+}
+
+/// Matrix mapping texture coordinates to physical pixels relative to `shape`.
+fn input_to_geo_for(
+    shape: &PhysicalShape,
+    src: Rectangle<f64, Buffer>,
+    dst: Rectangle<i32, Physical>,
+    texture_size: Size<i32, Buffer>,
+    transform: Transform,
+    y_inverted: bool,
+) -> Option<[f32; 9]> {
+    let tex = texture_matrix(src, dst, texture_size, transform, y_inverted);
+    let to_dst = invert(tex)?;
+    let offset = dst.loc - shape.rect.loc;
+    Some(to_column_major(multiply(
+        translation(offset.x as f32, offset.y as f32),
+        to_dst,
+    )))
+}
+
+/// Draw `draw_inner` with the rounding texture shader when `matrix` is available.
+fn draw_with_rounding(
+    frame: &mut GlesFrame<'_, '_>,
+    program: &GlesTexProgram,
+    shape: &PhysicalShape,
+    matrix: Option<[f32; 9]>,
+    draw_inner: impl FnOnce(&mut GlesFrame<'_, '_>) -> Result<(), GlesError>,
+) -> Result<(), GlesError> {
+    let Some(matrix) = matrix else {
+        return draw_inner(frame);
+    };
+    let size = shape.rect.size;
+    frame.override_default_tex_program(
+        program.clone(),
+        vec![
+            Uniform::new("geo_size", (size.w as f32, size.h as f32)),
+            Uniform::new("radii", shape.radii),
+            Uniform::new(
+                "input_to_geo",
+                UniformValue::Matrix3x3 {
+                    matrices: vec![matrix],
+                    transpose: false,
+                },
+            ),
+        ],
+    );
+    let result = draw_inner(frame);
+    frame.clear_tex_program_override();
+    result
+}
+
 /// A surface element drawn through the rounding texture shader.
 pub struct RoundedSurface {
     inner: WaylandSurfaceRenderElement<GlesRenderer>,
@@ -382,13 +451,14 @@ impl RoundedSurface {
         texture_size: Size<i32, Buffer>,
         y_inverted: bool,
     ) -> Option<[f32; 9]> {
-        let tex = texture_matrix(src, dst, texture_size, self.inner.transform(), y_inverted);
-        let to_dst = invert(tex)?;
-        let offset = dst.loc - self.shape.rect.loc;
-        Some(to_column_major(multiply(
-            translation(offset.x as f32, offset.y as f32),
-            to_dst,
-        )))
+        input_to_geo_for(
+            &self.shape,
+            src,
+            dst,
+            texture_size,
+            self.inner.transform(),
+            y_inverted,
+        )
     }
 }
 
@@ -475,35 +545,127 @@ impl RenderElement<GlesRenderer> for RoundedSurface {
             }
             WaylandSurfaceTexture::SolidColor(_) => None,
         };
-        let Some(matrix) = matrix else {
-            return self
-                .inner
-                .draw(frame, src, dst, damage, opaque_regions, cache);
-        };
-        let size = self.shape.rect.size;
-        frame.override_default_tex_program(
-            self.program.clone(),
-            vec![
-                Uniform::new("geo_size", (size.w as f32, size.h as f32)),
-                Uniform::new("radii", self.shape.radii),
-                Uniform::new(
-                    "input_to_geo",
-                    UniformValue::Matrix3x3 {
-                        matrices: vec![matrix],
-                        transpose: false,
-                    },
-                ),
-            ],
-        );
-        let result = self
-            .inner
-            .draw(frame, src, dst, damage, opaque_regions, cache);
-        frame.clear_tex_program_override();
-        result
+        draw_with_rounding(frame, &self.program, &self.shape, matrix, |frame| {
+            self.inner
+                .draw(frame, src, dst, damage, opaque_regions, cache)
+        })
     }
 
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         // Scanned out, the corners would show.
+        None
+    }
+}
+
+/// A texture element drawn through the rounding texture shader (used for
+/// overview workspace thumbnails).
+pub struct RoundedTexture {
+    inner: TextureRenderElement<GlesTexture>,
+    program: GlesTexProgram,
+    shape: PhysicalShape,
+    texture_size: Size<i32, Buffer>,
+    y_inverted: bool,
+}
+
+impl Element for RoundedTexture {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.inner.location(scale)
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        without_corners(
+            self.inner.opaque_regions(scale),
+            self.geometry(scale).loc,
+            self.shape.rect,
+            self.shape.radii,
+        )
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for RoundedTexture {
+    fn capture_framebuffer(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), GlesError> {
+        <TextureRenderElement<GlesTexture> as RenderElement<GlesRenderer>>::capture_framebuffer(
+            &self.inner,
+            frame,
+            src,
+            dst,
+            cache,
+        )
+    }
+
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let matrix = input_to_geo_for(
+            &self.shape,
+            src,
+            dst,
+            self.texture_size,
+            self.inner.transform(),
+            self.y_inverted,
+        );
+        draw_with_rounding(frame, &self.program, &self.shape, matrix, |frame| {
+            <TextureRenderElement<GlesTexture> as RenderElement<GlesRenderer>>::draw(
+                &self.inner,
+                frame,
+                src,
+                dst,
+                damage,
+                opaque_regions,
+                cache,
+            )
+        })
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
     }
 }
