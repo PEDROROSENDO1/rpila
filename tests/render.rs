@@ -20,7 +20,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 const BAR: i64 = 28;
 /// Width of each title bar button (`decoration::BUTTON_WIDTH`).
-const BUTTON: i64 = 36;
+const BUTTON: i64 = 26;
 const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
 const BAR_FOCUSED: [u8; 4] = [47, 49, 54, 255];
 const BAR_UNFOCUSED: [u8; 4] = [38, 39, 43, 255];
@@ -65,21 +65,22 @@ fn hovering_the_close_button_highlights_it() {
     client.window("a").size(400, 300).create();
     pila.wait_focus("a");
     let (x, y, w, _) = pila.geometry("a");
-    // A corner of the close button, away from its icon.
-    let (bx, by) = ((x + w - 3) as f64, (y - BAR + 3) as f64);
+    // Center of the close button circle (BUTTON_WIDTH = 26, center at x + w - 13).
+    let (bx, by) = ((x + w - BUTTON / 2) as f64, (y - BAR / 2) as f64);
     pila.settle();
     let before = pila.pixel(bx, by);
     pila.move_to(bx, by);
     pila.settle();
     let after = pila.pixel(bx, by);
     assert!(
-        near(after, [196, 43, 28, 255], 3),
+        before != after && near(after, [31, 31, 31, 255], 5),
         "{before:?} -> {after:?}"
     );
 }
 
-/// A close button `button-layout` puts at the left end lights up there when
-/// hovered, cut by the bar's rounded top-left corner, not the top-right.
+/// A close button `button-layout` puts at the left end shows its hover glyph
+/// there when hovered, with the bar's rounded top-left corner cut, not the
+/// top-right.
 #[test]
 fn a_close_button_at_the_left_end_is_lit_there_with_the_corner_cut() {
     let mut pila =
@@ -90,20 +91,23 @@ fn a_close_button_at_the_left_end_is_lit_there_with_the_corner_cut() {
     let (x, y, w, _) = pila.geometry("a");
     pila.move_to((x + BUTTON / 2) as f64, (y - BAR / 2) as f64);
     pila.settle();
-    // Lit across its cell, below the corner's curve.
-    let lit = pila.pixel((x + BUTTON - 3) as f64, (y - BAR + 3) as f64);
-    assert!(near(lit, [196, 43, 28, 255], 3), "{lit:?}");
-    let lit = pila.pixel((x + 3) as f64, (y - 3) as f64);
-    assert!(near(lit, [196, 43, 28, 255], 3), "{lit:?}");
+    // Hovered close circle at the left end shows its dark glyph at center,
+    // red fill around it, and plain bar in its cell corner.
+    let center = pila.pixel((x + BUTTON / 2) as f64, (y - BAR / 2) as f64);
+    assert!(near(center, [31, 31, 31, 255], 5), "{center:?}");
+    let ring = pila.pixel((x + BUTTON / 2 + 5) as f64, (y - BAR / 2) as f64);
+    assert!(near(ring, [255, 95, 87, 255], 3), "{ring:?}");
+    let cell_corner = pila.pixel((x + 3) as f64, (y - 3) as f64);
+    assert!(near(cell_corner, BAR_FOCUSED, 2), "{cell_corner:?}");
     // The corner itself shows what's behind.
     assert_eq!(pila.pixel(x as f64, (y - BAR) as f64), BACKGROUND);
-    // The right end has maximize, unlit.
-    let right = pila.pixel((x + w - 3) as f64, (y - 3) as f64);
-    assert!(near(right, BAR_FOCUSED, 2), "{right:?}");
+    // The right end has the unhovered green maximize circle.
+    let right = pila.pixel((x + w - BUTTON / 2) as f64, (y - BAR / 2) as f64);
+    assert!(near(right, [40, 200, 64, 255], 3), "{right:?}");
 }
 
-/// A title bar button held down sinks (a darker background) while the
-/// pointer is on it, and no other button lights up meanwhile.
+/// A title bar button held down sinks (darker circle fill) while the pointer
+/// is on it, and no other button shows a hover glyph meanwhile.
 #[test]
 fn a_held_title_bar_button_is_lit_only_while_the_pointer_is_on_it() {
     let mut pila = TestPila::start();
@@ -111,9 +115,12 @@ fn a_held_title_bar_button_is_lit_only_while_the_pointer_is_on_it() {
     client.window("a").size(400, 300).create();
     pila.wait_focus("a");
     let (x, y, w, _) = pila.geometry("a");
-    // Corners of the close and minimize buttons, away from their icons.
-    let close = ((x + w - 3) as f64, (y - BAR + 3) as f64);
-    let minimize = ((x + w - 3 * BUTTON + 3) as f64, (y - BAR + 3) as f64);
+    // Points on the close and minimize circle rings, away from their glyphs.
+    let close = ((x + w - BUTTON / 2 - 5) as f64, (y - BAR / 2) as f64);
+    let minimize = (
+        (x + w - 2 * BUTTON - BUTTON / 2 - 5) as f64,
+        (y - BAR / 2) as f64,
+    );
     pila.settle();
     let (close_off, minimize_off) = (
         pila.pixel(close.0, close.1),
@@ -125,8 +132,8 @@ fn a_held_title_bar_button_is_lit_only_while_the_pointer_is_on_it() {
     pila.wait("close held", |s| s["pointer"]["grab"] == "button");
     pila.settle();
     let lit = pila.pixel(close.0, close.1);
-    // `close-hover`, darker (`decoration::SUNKEN`).
-    assert!(near(lit, [157, 34, 22, 255], 3), "{close_off:?} -> {lit:?}");
+    // Close circle fill, darker (`decoration::SUNKEN`).
+    assert!(near(lit, [204, 76, 70, 255], 3), "{close_off:?} -> {lit:?}");
 
     pila.move_to(minimize.0, minimize.1);
     pila.settle();
