@@ -141,7 +141,7 @@ fn title_bar_true_decorates_a_window_that_draws_its_own() {
         rect(&window_in(s, "own").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
     });
     // Its maximize button maximizes it below the bar.
-    pila.click_at((x - 50 + w + 50 - 36 - 18) as f64, (y - BAR / 2) as f64);
+    pila.click_at((x - 50 + w + 50 - 26 - 13) as f64, (y - BAR / 2) as f64);
     client.wait_configure(a, "maximized", |c| {
         c.has(states::MAXIMIZED) && c.size == (1280, 800 - BAR as i32)
     });

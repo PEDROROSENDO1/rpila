@@ -429,8 +429,8 @@ fn a_resize_respects_the_minimum_size() {
 /// decorations has no such floor (`bindings::keyboard_resizes_stop_at_40`).
 #[test]
 fn a_window_with_a_title_bar_is_no_narrower_than_its_buttons() {
-    // The three buttons, 36 px each, and the title's padding on both sides.
-    const NARROWEST: i64 = 3 * 36 + 2 * 10;
+    // The three buttons, 26 px each, and the title's padding on both sides.
+    const NARROWEST: i64 = 3 * 26 + 2 * 10;
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
     let outside = pila.pixel((x - 3) as f64, (y - BAR / 2) as f64);
     pila.move_to((x + w - 10) as f64, (y + h - 10) as f64);
@@ -1136,7 +1136,7 @@ fn escape_puts_a_moved_window_back() {
 /// keeps the size and place it had to go back to.
 #[test]
 fn escape_maximizes_again_a_window_dragged_out_of_maximized() {
-    const BUTTON: i64 = 36;
+    const BUTTON: i64 = 26;
     let (mut pila, client, window, (x, y, w, h)) = one_window(Decorations::Server);
     pila.click_at((x + w - BUTTON - BUTTON / 2) as f64, (y - BAR / 2) as f64);
     pila.wait("maximized", |s| {

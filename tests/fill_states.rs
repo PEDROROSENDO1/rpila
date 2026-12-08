@@ -678,7 +678,7 @@ fn a_window_of_a_fixed_size_isnt_maximized_or_snapped() {
         .any(|c| c.has(states::MAXIMIZED)));
     // Its title bar: close, then minimize where maximize would be.
     let (x, y, w, _) = pila.geometry("a");
-    pila.click_at((x + w - 36 - 18) as f64, (y - BAR / 2) as f64);
+    pila.click_at((x + w - 26 - 13) as f64, (y - BAR / 2) as f64);
     pila.wait("minimized", |s| {
         window_in(s, "a").unwrap()["minimized"] == true
     });
