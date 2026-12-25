@@ -38,6 +38,7 @@
 //! (`clients::is_privileged`) may capture, as with other compositors.
 
 use crate::copy_thread::Job;
+use crate::render::Canvas;
 use crate::sync::Locked;
 use std::{
     cell::RefCell,
@@ -229,7 +230,7 @@ pub struct Captures {
     /// frame of an output's region, the next waiting for a later refresh
     /// (`screencopy.rs`).
     pub screencopies: Vec<ZwlrScreencopyFrameV1>,
-    pub screencopy_trackers: HashMap<crate::screencopy::TrackerKey, OutputDamageTracker>,
+    pub screencopy_trackers: HashMap<crate::screencopy::TrackerKey, CaptureTracker>,
     pub screencopy_presented: HashMap<crate::screencopy::PresentedKey, Duration>,
     /// When the frame being processed started to be built (its scene and
     /// elements, then the copy if it changed), for `Pila::record_capture`;
@@ -332,6 +333,7 @@ impl Captures {
         &mut self,
         output: &Output,
         elements: &[PilaRenderElement],
+        clear: [f32; 4],
         pointer_here: bool,
     ) -> Vec<Composited> {
         if output.current_transform() != Transform::Normal {
@@ -346,13 +348,13 @@ impl Captures {
             let ours = matches!(&session.target, Target::Output(o) if o.upgrade().as_ref() == Some(output));
             if !ours
                 || session.status != Status::Allowed
-                || !session.pending
+                || !session.pending()
                 || session.geometry != Some(geometry)
                 || (pointer_here && !session.paint_cursors)
             {
                 continue;
             }
-            let Some(frame) = session.frame.clone() else {
+            let Some(frame) = session.frame_resource() else {
                 continue;
             };
             let buffer = frame
@@ -362,7 +364,7 @@ impl Captures {
                 continue;
             };
             let (size, scale) = geometry;
-            let damage = session.take_damage(size, scale, elements);
+            let damage = session.take_damage(size, scale, elements, clear);
             session.composited = true;
             let Some(damage) = damage else {
                 continue;
@@ -421,6 +423,45 @@ pub(crate) fn output_pixels(output: &Output) -> Option<Size<i32, Physical>> {
     )
 }
 
+/// The damage tracker for a capture stream: Smithay's `OutputDamageTracker`
+/// tracks only elements, so this also remembers the last clear color and
+/// reports full damage when it changes (e.g. background color reload or
+/// locking an empty output).
+pub struct CaptureTracker {
+    tracker: OutputDamageTracker,
+    size: Size<i32, Physical>,
+    last_clear: Option<[f32; 4]>,
+}
+
+impl CaptureTracker {
+    pub(crate) fn new(size: Size<i32, Physical>, scale: Scale<f64>) -> Self {
+        Self {
+            tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+            size,
+            last_clear: None,
+        }
+    }
+
+    pub(crate) fn damage(
+        &mut self,
+        elements: &[PilaRenderElement],
+        clear: [f32; 4],
+        what: &str,
+    ) -> Damage {
+        let clear_changed = self.last_clear != Some(clear);
+        let result = damage_of(&mut self.tracker, elements, what);
+        if matches!(result, Damage::Unknown) {
+            return Damage::Unknown;
+        }
+        self.last_clear = Some(clear);
+        if clear_changed {
+            Damage::Rects(vec![Rectangle::from_size(self.size)])
+        } else {
+            result
+        }
+    }
+}
+
 /// What changed in a capture since its tracker's last frame (`damage_of`).
 pub(crate) enum Damage {
     Unchanged,
@@ -454,11 +495,9 @@ pub struct Session {
     geometry: Option<(Size<i32, Physical>, Scale<f64>)>,
     /// Damage since the last copied frame; `None` before the first (or
     /// after `start_over`): a new tracker's first damage is the whole frame.
-    tracker: Option<OutputDamageTracker>,
+    tracker: Option<CaptureTracker>,
     /// The session's frame object, if the client has one.
-    frame: Option<ExtImageCopyCaptureFrameV1>,
-    /// `frame` asked to be captured and hasn't been yet.
-    pending: bool,
+    frame: Option<SessionFrame>,
     status: Status,
     /// The frame its output just composited filled or checked its pending
     /// frame in this event-loop iteration (`Captures::take_composited`):
@@ -477,6 +516,13 @@ enum Status {
     Waiting,
     Allowed,
     Stopped,
+}
+
+/// A session's frame object, and whether it asked to be captured and
+/// hasn't been yet.
+struct SessionFrame {
+    resource: ExtImageCopyCaptureFrameV1,
+    pending: bool,
 }
 
 /// A frame's buffer and whether `capture` was sent.
@@ -508,7 +554,6 @@ impl Session {
             geometry: None,
             tracker: None,
             frame: None,
-            pending: false,
             status: Status::Waiting,
             composited: false,
             last_presented: None,
@@ -533,14 +578,14 @@ impl Session {
         }
         self.status = Status::Stopped;
         self.resource.stopped();
-        if self.pending {
+        if self.pending() {
             self.fail(FailureReason::Stopped);
         }
     }
 
-    /// A copy failed after the damage tracker saw its changes: the next
-    /// frame is copied at once and whole, as a session's first is, or a
-    /// still source would never send it.
+    /// A copy failed, or was given up on, after the damage tracker saw its
+    /// changes: the next frame is copied at once and whole, as a session's
+    /// first is, or a still source would never send it.
     fn start_over(&mut self) {
         self.tracker = None;
     }
@@ -553,11 +598,12 @@ impl Session {
         size: Size<i32, Physical>,
         scale: Scale<f64>,
         elements: &[PilaRenderElement],
+        clear: [f32; 4],
     ) -> Option<Vec<Rectangle<i32, Physical>>> {
         let tracker = self
             .tracker
-            .get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
-        match damage_of(tracker, elements, "capture") {
+            .get_or_insert_with(|| CaptureTracker::new(size, scale));
+        match tracker.damage(elements, clear, "capture") {
             Damage::Unchanged => None,
             Damage::Rects(rects) => Some(rects),
             Damage::Unknown => {
@@ -568,10 +614,26 @@ impl Session {
     }
 
     fn fail(&mut self, reason: FailureReason) {
-        self.pending = false;
-        if let Some(frame) = &self.frame {
-            frame.failed(reason);
+        if let Some(frame) = &mut self.frame {
+            frame.pending = false;
+            frame.resource.failed(reason);
         }
+    }
+
+    /// Its frame asked to be captured and hasn't been yet.
+    fn pending(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.pending)
+    }
+
+    /// Its frame was captured (or failed): no longer pending.
+    fn done(&mut self) {
+        if let Some(frame) = &mut self.frame {
+            frame.pending = false;
+        }
+    }
+
+    fn frame_resource(&self) -> Option<ExtImageCopyCaptureFrameV1> {
+        self.frame.as_ref().map(|frame| frame.resource.clone())
     }
 
     /// Advertise the buffer constraints for `geometry`.
@@ -760,12 +822,12 @@ impl Pila {
     /// capture that needs it (`after_frames` shares it with the screencopies).
     #[profiling::function]
     pub fn process_captures(&mut self, input: &mut Option<crate::render::FrameInput>) {
-        if !self.capture.sessions.iter().any(|s| s.pending) {
+        if !self.capture.sessions.iter().any(Session::pending) {
             return;
         }
         let mut sessions = std::mem::take(&mut self.capture.sessions);
         for session in sessions.iter_mut() {
-            if std::mem::take(&mut session.composited) || !session.pending {
+            if std::mem::take(&mut session.composited) || !session.pending() {
                 continue;
             }
             self.process_capture(session, input);
@@ -804,8 +866,7 @@ impl Pila {
         if self.is_locked() && matches!(session.target, Target::Toplevel(_)) {
             return;
         }
-        let Some(frame) = session.frame.clone() else {
-            session.pending = false;
+        let Some(frame) = session.frame_resource() else {
             return;
         };
         let Some(frame_data) = frame.data::<FrameData>() else {
@@ -866,27 +927,29 @@ impl Pila {
         };
         let renderer = &mut *renderer;
 
+        let canvas = Canvas { origin, scale };
         let mut elements: Vec<PilaRenderElement> = Vec::new();
         if with_pointer {
-            elements = render::pointer_elements(renderer, input, cursor_theme, origin, scale);
+            elements = render::pointer_elements(renderer, input, cursor_theme, canvas);
         }
         match &view {
             View::Window(window) => elements.extend(window_elements(renderer, window, scale)),
             // Blurred backdrops are part of the screen; they're prepared
             // for this output as the backends do.
             View::Screen { name, geo, .. } => elements.extend(render::output_elements(
-                renderer, blur, scene, name, *geo, origin, scale,
+                renderer, blur, scene, name, *geo, canvas,
             )),
         }
 
         // Changes since the last copied frame; later frames wait for one.
-        let Some(damage) = session.take_damage(size, scale, &elements) else {
+        let Some(damage) = session.take_damage(size, scale, &elements, clear) else {
             return;
         };
 
         let source = Source::Elements {
             elements: &elements,
             clear,
+            transform: Transform::Normal,
         };
         let copied = match copy_frame(renderer, &buffer, capture, size, scale, source) {
             Ok(copied) => copied,
@@ -896,7 +959,7 @@ impl Pila {
                 return;
             }
         };
-        session.pending = false;
+        session.done();
         let resource = session.resource.clone();
         session.last_presented = Some(shown);
         self.send_copied(resource, frame, damage, copied, shown);
@@ -922,6 +985,8 @@ impl Pila {
                 if let Err(err) = result {
                     if let Some(session) = state.capture.session_mut(&resource) {
                         session.start_over();
+                        // Its next frame may wait already.
+                        state.capture_due = true;
                     }
                     frame.failed(copy_failure(err));
                     return;
@@ -964,7 +1029,7 @@ impl Pila {
             self.request_redraw_as(output, crate::redraw::Content::Maybe);
             return;
         }
-        session.pending = false;
+        session.done();
         session.last_presented = Some(presented);
         self.send_copied(job.resource, job.frame, job.damage, copied, presented);
     }
@@ -1097,9 +1162,10 @@ impl Pila {
     /// waiting on the event loop. A copy still on the GPU or the copy thread
     /// never completes within this call, so `then` may look up the sessions
     /// `process_captures` holds meanwhile. If `wanted` says the client gave
-    /// up on the frame by then (destroyed it), neither the rest of the copy
-    /// (writing into its shm buffer, which it may have reused) nor `then`
-    /// runs; a write already on the copy thread is done, `then` isn't.
+    /// up on the frame by then (destroyed it), the rest of the copy (writing
+    /// into its shm buffer, which it may have reused) doesn't run, but for a
+    /// write already on the copy thread, and `then` gets
+    /// `CopyError::Unwanted`: the changes it carried weren't delivered.
     pub(crate) fn when_copied(
         &mut self,
         copied: Copied,
@@ -1121,8 +1187,7 @@ impl Pila {
             let taken = pending.borrow_mut().take();
             if let Some((finish, wanted, then)) = taken {
                 if !wanted() {
-                    trace!("capture: the frame is gone; its copy is dropped");
-                    return;
+                    return then(state, Err(CopyError::Unwanted));
                 }
                 let started = Instant::now();
                 let result = match state.backend.as_mut().and_then(|b| b.renderer()) {
@@ -1156,8 +1221,7 @@ impl Pila {
         }
     }
 
-    /// Write a copy on the copy thread, then `then` if the frame is still
-    /// `wanted`.
+    /// Write a copy on the copy thread, then `then` (`when_copied`).
     fn write_then(
         &mut self,
         job: Job,
@@ -1165,19 +1229,46 @@ impl Pila {
         then: impl FnOnce(&mut Pila, Result<(), CopyError>) + 'static,
     ) {
         self.write_off_loop(job, move |state, result| {
-            if wanted() {
-                then(state, result);
+            let result = if wanted() {
+                result
             } else {
-                trace!("capture: the frame is gone; its copy is dropped");
-            }
+                Err(CopyError::Unwanted)
+            };
+            then(state, result);
         });
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum CopyError {
     /// The buffer isn't shm, or doesn't match the size or formats.
     Constraints,
     Render(String),
+    /// Its client gave up on it meanwhile (`Pila::when_copied`).
+    Unwanted,
+}
+
+impl std::fmt::Display for CopyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CopyError::Constraints => f.write_str("the buffer doesn't match the size or formats"),
+            CopyError::Render(err) => f.write_str(err),
+            CopyError::Unwanted => f.write_str("the frame is gone; its copy is dropped"),
+        }
+    }
+}
+
+impl CopyError {
+    /// Log a copy into an app's buffer that failed, `what` ("screencopy")
+    /// naming it: a buffer that doesn't match is the app's mistake (debug),
+    /// a render that failed Pila's (warn), one given up on nobody's.
+    pub(crate) fn log(&self, what: &str) {
+        match self {
+            CopyError::Constraints => debug!("{what}: {self}"),
+            CopyError::Unwanted => trace!("{what}: {self}"),
+            CopyError::Render(_) => warn!("{what} failed: {self}"),
+        }
+    }
 }
 
 /// A timestamp as protocols send it: seconds (high and low 32 bits) and
@@ -1210,12 +1301,14 @@ pub(crate) fn copy_frame(
 }
 
 /// How a copy draws its frame into the buffer it fills, all of it, top row
-/// first (`Transform::Normal`).
+/// first.
 pub(crate) enum Source<'a> {
-    /// Render these elements over `clear`, as the backends draw an output.
+    /// Render these elements over `clear`, as the backends draw an output of
+    /// `transform` (`Normal`: upright).
     Elements {
         elements: &'a [PilaRenderElement],
         clear: [f32; 4],
+        transform: Transform,
     },
     /// Some other way: the frame a DRM output just composited, blitted
     /// (`udev/draw.rs`). The error is logged.
@@ -1231,8 +1324,12 @@ fn draw(
     source: Source<'_>,
 ) -> Result<SyncPoint, CopyError> {
     match source {
-        Source::Elements { elements, clear } => {
-            let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+        Source::Elements {
+            elements,
+            clear,
+            transform,
+        } => {
+            let mut tracker = OutputDamageTracker::new(size, scale, transform);
             tracker
                 .render_output(renderer, target, 0, elements, clear)
                 .map(|result| result.sync)
@@ -1257,15 +1354,11 @@ fn dmabuf_offered(target: Option<&DmabufTarget>, code: Fourcc, modifier: u64) ->
 
 /// Why a frame failed, for a copy that did, logged.
 fn copy_failure(err: CopyError) -> FailureReason {
+    err.log("capture");
     match err {
-        CopyError::Constraints => {
-            debug!("capture: buffer doesn't match the constraints");
-            FailureReason::BufferConstraints
-        }
-        CopyError::Render(err) => {
-            warn!(err, "capture failed");
-            FailureReason::Unknown
-        }
+        CopyError::Constraints => FailureReason::BufferConstraints,
+        // (A frame that's gone hears nothing.)
+        CopyError::Render(_) | CopyError::Unwanted => FailureReason::Unknown,
     }
 }
 
@@ -1819,7 +1912,11 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Pila {
                     );
                     return;
                 };
-                if session.frame.as_ref().is_some_and(|f| f.is_alive()) {
+                if session
+                    .frame
+                    .as_ref()
+                    .is_some_and(|f| f.resource.is_alive())
+                {
                     resource.post_error(
                         session::Error::DuplicateFrame,
                         "create_frame before the previous frame was destroyed",
@@ -1833,8 +1930,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Pila {
                         state: Default::default(),
                     },
                 );
-                session.frame = Some(frame);
-                session.pending = false;
+                session.frame = Some(SessionFrame {
+                    resource: frame,
+                    pending: false,
+                });
             }
             session::Request::Destroy => {}
             _ => {}
@@ -1842,6 +1941,12 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Pila {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, resource: &ExtImageCopyCaptureSessionV1, _: &()) {
+        // The frame it leaves lives on: told, if it waits, that nothing comes.
+        if let Some(session) = state.capture.session_mut(resource) {
+            if session.pending() {
+                session.fail(FailureReason::Stopped);
+            }
+        }
         state.capture.sessions.retain(|s| s.resource != *resource);
         state.cancel_pending_capture_session(resource);
     }
@@ -1899,7 +2004,10 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Pila {
                     resource.failed(FailureReason::Stopped);
                     return;
                 }
-                session.pending = true;
+                match &mut session.frame {
+                    Some(frame) if frame.resource == *resource => frame.pending = true,
+                    _ => return,
+                }
                 // Processed in `after_frames` of this very iteration, frame
                 // drawn or not: a first frame is copied right away.
                 state.capture_due = true;
@@ -1923,9 +2031,12 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Pila {
         _: &FrameData,
     ) {
         for session in &mut state.capture.sessions {
-            if session.frame.as_ref() == Some(resource) {
+            if session
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.resource == *resource)
+            {
                 session.frame = None;
-                session.pending = false;
             }
         }
     }
@@ -1942,6 +2053,54 @@ mod tests {
         for format in SHM_FORMATS {
             assert!(shm_read_order(format).is_some(), "{format:?}");
         }
+        // One it doesn't copy into has none.
+        assert_eq!(shm_read_order(wl_shm::Format::Rgb565), None);
+    }
+
+    /// A read-back is written top row first (GL's bottom-up rows turned),
+    /// red and blue swapped where GL read the other order, each row at its
+    /// stride, the bytes between rows left alone; a buffer too small for it,
+    /// or a stride shorter than a row, takes nothing.
+    #[test]
+    fn a_read_back_is_flipped_swapped_and_kept_inside_its_buffer() {
+        // 2×2: the bottom row first, as GL reads.
+        let pixels: Vec<u8> = (1..=16).collect();
+        let read_back = |bottom_up, swap_rb| ReadBack {
+            pixels: &pixels,
+            width: 2,
+            height: 2,
+            bottom_up,
+            swap_rb,
+        };
+        let mut dst = [0u8; 24];
+        read_back(true, true).write_into(&mut dst, 0, 12).unwrap();
+        assert_eq!(
+            dst,
+            [11, 10, 9, 12, 15, 14, 13, 16, 0, 0, 0, 0, 3, 2, 1, 4, 7, 6, 5, 8, 0, 0, 0, 0]
+        );
+        let mut dst = [0u8; 20];
+        read_back(false, false).write_into(&mut dst, 4, 8).unwrap();
+        assert_eq!(dst[..4], [0; 4]);
+        assert_eq!(dst[4..], pixels[..]);
+
+        let mut dst = [0u8; 24];
+        assert!(matches!(
+            read_back(false, false).write_into(&mut dst, 0, 4),
+            Err(CopyError::Constraints)
+        ));
+        assert!(matches!(
+            read_back(false, false).write_into(&mut dst, 8, 12),
+            Err(CopyError::Constraints)
+        ));
+        assert_eq!(dst, [0; 24]);
+        let empty = ReadBack {
+            pixels: &[],
+            width: 2,
+            height: 0,
+            bottom_up: true,
+            swap_rb: false,
+        };
+        empty.write_into(&mut [], 0, 0).unwrap();
     }
 
     #[test]

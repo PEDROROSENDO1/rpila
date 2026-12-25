@@ -134,6 +134,7 @@ impl Pila {
     /// `power-off-monitors`: every display that's on goes off, until any
     /// input (`wake_monitors`) or `power-on-monitors`.
     pub fn power_off_monitors(&mut self) {
+        self.outputs.wake_failed = false;
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         for output in outputs {
             let on = self.backend.as_ref().and_then(|b| b.output_power(&output));
@@ -146,10 +147,15 @@ impl Pila {
     /// `power-on-monitors`: every display that's off comes back.
     pub fn power_on_monitors(&mut self) {
         self.outputs.off_until_input.clear();
+        self.outputs.wake_failed = false;
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        self.power_on(outputs);
+    }
+
+    /// Those of `outputs` that are off come back on.
+    fn power_on(&mut self, outputs: Vec<Output>) {
         for output in outputs {
-            let on = self.backend.as_ref().and_then(|b| b.output_power(&output));
-            if on == Some(false) {
+            if self.output_off(&output) {
                 self.set_output_power(&output, true);
             }
         }
@@ -157,7 +163,9 @@ impl Pila {
 
     /// Input after `power-off-monitors`: the displays it turned off come
     /// back (not those a client turned off: that client says when). `true`
-    /// if this input did it, so a key or click can be kept from apps.
+    /// if this input did it, so a key or click can be kept from apps (not if
+    /// they're all gone, unplugged meanwhile). With none on after that (the
+    /// backend couldn't), they wait for the next press.
     pub fn wake_monitors(&mut self) -> bool {
         let names = std::mem::take(&mut self.outputs.off_until_input);
         if names.is_empty() {
@@ -169,14 +177,15 @@ impl Pila {
             .filter(|o| names.contains(&o.name()))
             .cloned()
             .collect();
-        for output in outputs {
-            let on = self.backend.as_ref().and_then(|b| b.output_power(&output));
-            if on == Some(false) {
-                self.set_output_power(&output, true);
-            }
+        let woken = outputs.iter().any(|output| self.output_off(output));
+        self.power_on(outputs);
+        self.outputs.wake_failed = woken && self.space.outputs().all(|o| self.output_off(o));
+        if self.outputs.wake_failed {
+            warn!("no monitor came on; trying again at the next press");
+            self.outputs.off_until_input = names;
         }
         self.queue_redraw();
-        true
+        woken
     }
 
     /// An output went away: its power objects are over. Off until input,

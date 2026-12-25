@@ -54,22 +54,34 @@ Package names on common distros (names may vary slightly between releases):
 | Arch | `seatd libinput systemd-libs mesa libxkbcommon libpipewire clang xorg-xwayland pkgconf` |
 | Debian, Ubuntu | `libseat-dev libinput-dev libudev-dev libgbm-dev libxkbcommon-dev libpipewire-0.3-dev libclang-dev libegl1 xwayland pkg-config` |
 | Fedora | `libseat-devel libinput-devel systemd-devel mesa-libgbm-devel libxkbcommon-devel pipewire-devel clang-devel mesa-libEGL xorg-x11-server-Xwayland pkgconf-pkg-config` |
-| openSUSE | `libseat-devel libinput-devel libudev-devel libgbm-devel libxkbcommon-devel pipewire-devel clang-devel Mesa-libEGL1 xwayland pkg-config` |
+| openSUSE | `seatd-devel libinput-devel libudev-devel libgbm-devel libxkbcommon-devel pipewire-devel clang-devel Mesa-libEGL1 xwayland pkg-config` |
 | Void | `libseat-devel libinput-devel eudev-libudev-devel libgbm-devel libxkbcommon-devel pipewire-devel clang mesa xorg-server-xwayland pkg-config` |
 | Alpine | `libseat-dev libinput-dev eudev-dev mesa-dev libxkbcommon-dev pipewire-dev clang-dev xwayland pkgconf` |
 
+The settings app, [`pila-settings`](MANUAL.md#the-settings-app) (`settings/`, a cargo workspace of
+its own), needs **Rust 1.92 or newer** and GTK 4 (4.10 or newer) and libadwaita (1.5 or newer)
+with their development files: `gtk4 libadwaita` on Arch, `libgtk-4-dev libadwaita-1-dev` on
+Debian and Ubuntu, `gtk4-devel libadwaita-devel` on Fedora. Build it with
+`cargo build --release --manifest-path settings/Cargo.toml`; `scripts/install` builds it when
+they're there, and installs Pila alone otherwise.
+
 Build with `cargo build --release`, or run `scripts/install` to build and install everything.
 For a build without network access (a distro's build system), each release has
-`pila-<version>-vendor.tar.xz`: extracted in the source tree, it holds every crate and the
-`.cargo/config.toml` that uses them, so `cargo build --release --offline --locked` works.
+`pila-<version>-vendor.tar.xz`: extracted in the source tree, it holds every crate Pila builds from (not the
+settings app's, which has its own `settings/Cargo.lock`) and the `.cargo/config.toml` that uses them, so `cargo build --release --offline --locked` works.
 `scripts/install` checks for these dependencies before compiling and prints any missing ones (set
 `LIBCLANG_PATH` if your `libclang` lives in a non-standard directory).
 
 ## Debian, Ubuntu, and Fedora
 
-Signed x86_64 repositories are available for **Ubuntu 24.04+**, **Debian 13+**, and
-**Fedora 44+**. Add the repository once and install either `pila-desktop` (Pila plus the
-[default session tools](#packages-for-a-full-session)) or `pila` (the compositor only). Updates
+Signed x86_64 repositories are available for the latest release of each: **Ubuntu 26.04 LTS**,
+**Debian 13**, and **Fedora 45**. Only that release is supported: when a distro ships a new one, the
+next Pila release moves to it, and the previous one stops getting updates (on Ubuntu 24.04 or
+Fedora 44, the last release that installs is 0.15.0, kept while the repositories have it; upgrade
+the distro to get newer ones; on Ubuntu 24.04, newer ones also build [from
+source](#building-from-source)). Add the repository once and install either `pila-desktop` (Pila, its settings app
+and the [default session tools](#packages-for-a-full-session)) or `pila` (the compositor only;
+`pila-settings` adds the [settings app](MANUAL.md#the-settings-app)). Updates
 then arrive through normal `apt upgrade` or `dnf upgrade`.
 
 **Debian and Ubuntu:**
@@ -113,8 +125,9 @@ nix run github:igalmarino/pila                             # try nested or from 
 nix profile install github:igalmarino/pila#pila-desktop    # or: github:igalmarino/pila
 ```
 
-`pila-desktop` includes Pila and the [default session tools](#packages-for-a-full-session);
-`pila` (the default output) provides only the compositor.
+`pila-desktop` includes Pila, its settings app and the
+[default session tools](#packages-for-a-full-session); `pila` (the default output) provides only
+the compositor, and `pila-settings` the [settings app](MANUAL.md#the-settings-app).
 
 To configure Pila as a NixOS login session, add the flake input
 (`inputs.pila.url = "github:igalmarino/pila";`) and add the following to your NixOS configuration:
@@ -142,7 +155,7 @@ in
 ```
 
 From a local checkout, `nix develop` drops you into a dev shell with everything needed to run
-`cargo build --release`. Don't use `scripts/install` on NixOS, as it installs to FHS paths that
+`cargo build --release` for Pila (not the settings app, whose GTK 4 and libadwaita it lacks). Don't use `scripts/install` on NixOS, as it installs to FHS paths that
 NixOS display managers don't read.
 
 `nix run` has been verified on NixOS, while the full login session config above hasn't been tested
@@ -161,9 +174,11 @@ less PKGBUILD    # review before building
 makepkg -si
 ```
 
-That installs the compositor alone. [`pila-desktop`](https://aur.archlinux.org/packages/pila-desktop)
-pulls in the [default session tools](#packages-for-a-full-session) from the official Arch repos. Repeat
-the steps above for `pila-desktop`, or use an AUR helper (`yay -S pila-git pila-desktop`).
+That installs the compositor alone. [`pila-settings-git`](https://aur.archlinux.org/packages/pila-settings-git)
+builds Pila's [settings app](MANUAL.md#the-settings-app) from the same commit, and
+[`pila-desktop`](https://aur.archlinux.org/packages/pila-desktop) pulls it in with the
+[default session tools](#packages-for-a-full-session) from the official Arch repos. Repeat the
+steps above for each, or use an AUR helper (`yay -S pila-git pila-settings-git pila-desktop`).
 
 To update later, run `git pull && makepkg -si`. You can also build directly from
 `packaging/aur/pila-git` in a source checkout. If you previously installed Pila manually with
@@ -171,8 +186,9 @@ To update later, run `git pull && makepkg -si`. You can also build directly from
 
 For maintainers publishing AUR updates: regenerate `.SRCINFO`
 (`makepkg --printsrcinfo > .SRCINFO`) and commit both files in `packaging/aur/<pkg>/`. The
-`aur.yml` workflow validates them and publishes after maintainer approval. Because `pila-git` tracks
-`main`, its `PKGBUILD` only needs updating when dependencies or installed files change.
+`aur.yml` workflow validates them and publishes after maintainer approval. Because the packages track
+`main`, their `PKGBUILD`s only need updating when dependencies or installed files change, and at
+each release, when `pila-git`, `pila-settings-git` and `pila-desktop` all take its `pkgver`.
 
 ## Installing as a login session
 
@@ -194,6 +210,10 @@ This installs:
   `$SYSCONFDIR/xdg/xdg-desktop-portal/pila-portals.conf`)
 - Noctalia's template for Pila's colors, `$PREFIX/share/pila/noctalia-template.toml` (see "Using
   Noctalia" in the manual)
+- the licenses of the Rust crates built into Pila, `$PREFIX/share/licenses/pila/third-party.txt`
+- `pila-settings`, its desktop entry, `pila-settings(1)` and its crates' licenses
+  (`$PREFIX/share/licenses/pila-settings/third-party.txt`), when the settings app was built (GTK 4
+  and libadwaita present)
 
 `PREFIX` defaults to `/usr/local` and `SYSCONFDIR` defaults to `/etc`; set `DESTDIR` to stage files
 for packaging (see `scripts/install-paths`). GDM searches `/usr/local`, whereas LightDM and some
@@ -240,8 +260,9 @@ TTYs with `Ctrl+Alt+F1..F12` and quit with `Mod+Shift+E`.
 
 Pila is just a compositor. Its default configuration launches standard Wayland tools and quietly
 skips any that aren't installed, so you only need to install the ones you want. The `pila-desktop`
-metapackage (APT, DNF, AUR, Nix flake) installs all of them together and owns no files of its own,
-so removing `pila-desktop` or swapping out individual tools won't disturb Pila.
+metapackage (APT, DNF, AUR, Nix flake) installs all of them together, with Pila's
+[settings app](MANUAL.md#the-settings-app) (`pila-settings`), and owns no files of its own, so
+removing `pila-desktop` or swapping out individual tools won't disturb Pila.
 
 Default tools (package names are similar across most distros):
 

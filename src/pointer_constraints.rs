@@ -143,17 +143,12 @@ impl Pila {
         }
     }
 
-    /// Release the active constraint when keyboard focus moves to `focused`,
-    /// unless that's still the constrained surface's window (or its menu).
-    pub fn release_constraint_for_focus(&mut self, focused: Option<&WlSurface>) {
-        let Some(surface) = self.input.constrained.clone() else {
+    /// Release any active pointer constraint (focus left, the overview or a
+    /// modal panel opened).
+    pub fn release_constraint(&mut self) {
+        let Some(surface) = self.input.constrained.take() else {
             return;
         };
-        let focused_root = focused.map(|f| self.popup_root(f).unwrap_or_else(|| f.clone()));
-        if surface.is_alive() && focused_root.as_ref() == Some(&root_surface(&surface)) {
-            return;
-        }
-        self.input.constrained = None;
         if !surface.is_alive() {
             return;
         }
@@ -165,6 +160,19 @@ impl Pila {
                 constraint.deactivate();
             }
         });
+    }
+
+    /// Release the active constraint when keyboard focus moves to `focused`,
+    /// unless that's still the constrained surface's window (or its menu).
+    pub fn release_constraint_for_focus(&mut self, focused: Option<&WlSurface>) {
+        let Some(surface) = self.input.constrained.as_ref() else {
+            return;
+        };
+        let focused_root = focused.map(|f| self.popup_root(f).unwrap_or_else(|| f.clone()));
+        if surface.is_alive() && focused_root.as_ref() == Some(&root_surface(surface)) {
+            return;
+        }
+        self.release_constraint();
     }
 
     /// Where a pointer confined to `surface` (origin `origin`, inside
@@ -189,6 +197,16 @@ impl Pila {
         if inside(to) {
             return to;
         }
+        // A rectangle (the surface, or a region of one rectangle in it, as
+        // games ask): the bisection below would find `to` clamped to it, axis
+        // by axis; checked once, instead of some sixty hit tests per motion
+        // while the pointer pushes against the edge. Covered, or another shape:
+        // the bisection.
+        if let Some(clamped) = self.clamped_into(surface, origin, region, to) {
+            if inside(clamped) {
+                return clamped;
+            }
+        }
         // The farthest point from `a` toward `b` that's inside, within a
         // sixty-fourth of a pixel on a whole screen's way.
         let farthest = |a: Point<f64, Logical>, b: Point<f64, Logical>| {
@@ -211,13 +229,49 @@ impl Pila {
         farthest(along_x, Point::from((along_x.x, to.y)))
     }
 
+    /// `to` clamped into what `surface` (at `origin`) shows, within
+    /// `region` if it's one rectangle; `None` for a region of another shape.
+    fn clamped_into(
+        &self,
+        surface: &WlSurface,
+        origin: Point<f64, Logical>,
+        region: Option<&RegionAttributes>,
+        to: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        use smithay::wayland::compositor::RectangleKind;
+        let (_, shown) = self.surface_origin(surface)?;
+        let area = match region.map(|r| r.rects.as_slice()) {
+            None => shown,
+            Some([(RectangleKind::Add, rect)]) => rect.intersection(shown)?,
+            Some(_) => return None,
+        };
+        if area.is_empty() {
+            return None;
+        }
+        // Just inside the far edges, as close as the bisection gets.
+        let clamp = |v: f64, start: i32, len: i32| {
+            v.clamp(f64::from(start), f64::from(start + len) - 1.0 / 64.0)
+        };
+        let local = to - origin;
+        Some(
+            origin
+                + Point::from((
+                    clamp(local.x, area.loc.x, area.size.w),
+                    clamp(local.y, area.loc.y, area.size.h),
+                )),
+        )
+    }
+
     /// Where the pointer at `pos` goes back to when the surface whose
     /// constraint is active no longer is under it (its window shrank away:
     /// a game left fullscreen): the nearest point of what the surface shows
     /// (in the constraint's region: its first rectangle there), so it isn't
     /// left free while the client believes it's held. `None` while it's
-    /// still on it, or during one of Pila's own grabs.
+    /// still on it, or during one of Pila's own grabs or panels.
     pub fn pull_into_constraint(&self, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        if self.is_locked() || self.modal_panel_open() || self.overview_open() {
+            return None;
+        }
         let surface = self.input.constrained.clone().filter(|s| s.is_alive())?;
         let pointer = self.seat.get_pointer()?;
         if pointer.is_grabbed() {
@@ -262,11 +316,34 @@ impl Pila {
 
     /// Global origin of a window's or layer surface's main surface, and
     /// the part of it that's shown (surface-local: a window's geometry, a
-    /// layer surface's size).
+    /// layer surface's size); of a subsurface of one (a game's drawing area),
+    /// its place in its tree's and its size.
     pub(crate) fn surface_origin(
         &self,
         surface: &WlSurface,
     ) -> Option<(Point<f64, Logical>, Rectangle<i32, Logical>)> {
+        use smithay::wayland::compositor::{get_parent, with_states, SubsurfaceCachedState};
+        if get_parent(surface).is_some() {
+            let mut offset = Point::<i32, Logical>::from((0, 0));
+            let mut at = surface.clone();
+            while let Some(parent) = get_parent(&at) {
+                offset += with_states(&at, |states| {
+                    states
+                        .cached_state
+                        .get::<SubsurfaceCachedState>()
+                        .current()
+                        .location
+                });
+                at = parent;
+            }
+            let (root, _) = self.surface_origin(&at)?;
+            let size =
+                smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
+                    state.surface_size()
+                })
+                .flatten()?;
+            return Some((root + offset.to_f64(), Rectangle::from_size(size)));
+        }
         let window = self
             .space
             .elements()

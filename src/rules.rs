@@ -74,8 +74,11 @@ pub struct WindowRuleFile {
     open_focused: Option<bool>,
     open_maximized: Option<bool>,
     open_fullscreen: Option<bool>,
-    size: Option<[i32; 2]>,
-    position: Option<[i32; 2]>,
+    // The old names (`config::RENAMED`).
+    #[serde(alias = "size")]
+    open_size: Option<[i32; 2]>,
+    #[serde(alias = "position")]
+    open_position: Option<[i32; 2]>,
     title_bar: Option<bool>,
     corner_radius: Option<u32>,
     opacity: Option<f64>,
@@ -83,8 +86,10 @@ pub struct WindowRuleFile {
     popup_blur: Option<bool>,
     popup_corner_radius: Option<u32>,
     shadow: Option<bool>,
-    always_on_top: Option<bool>,
-    all_workspaces: Option<bool>,
+    #[serde(alias = "always-on-top")]
+    open_always_on_top: Option<bool>,
+    #[serde(alias = "all-workspaces")]
+    open_on_all_workspaces: Option<bool>,
     block_out_from: Option<BlockOutFrom>,
 }
 
@@ -99,7 +104,7 @@ pub enum BlockOutFrom {
 /// The range of `opacity`: never fully transparent.
 const OPACITIES: std::ops::RangeInclusive<f64> = 0.1..=1.0;
 
-/// The largest `size` a rule may give (logical pixels).
+/// The largest `open-size` a rule may give (logical pixels).
 const MAX_RULE_SIZE: i32 = 16384;
 
 /// A window's animations as rules set them (`None`: not set, they play).
@@ -135,10 +140,10 @@ pub struct WindowProps {
     pub open_maximized: Option<bool>,
     pub open_fullscreen: Option<bool>,
     /// Its size when it opens (logical; the client may adjust it).
-    pub size: Option<(i32, i32)>,
+    pub open_size: Option<(i32, i32)>,
     /// Where its top-left (title bar included) goes when it opens,
     /// relative to the usable area of the output it opens on.
-    pub position: Option<(i32, i32)>,
+    pub open_position: Option<(i32, i32)>,
     /// `false`: pila draws no title bar (the client doesn't either).
     pub title_bar: Option<bool>,
     /// Instead of `corner-radius`.
@@ -159,13 +164,13 @@ pub struct WindowProps {
     /// never; unset: `[shadow]`, for a window that doesn't draw its own.
     pub shadow: Option<bool>,
     /// When it opens: above the others, or on all workspaces (`stacking.rs`).
-    pub always_on_top: Option<bool>,
-    pub all_workspaces: Option<bool>,
+    pub open_always_on_top: Option<bool>,
+    pub open_on_all_workspaces: Option<bool>,
     /// Black in captures, as it and its popups are.
     pub block_out_from: Option<BlockOutFrom>,
     /// Where its app asked it to open, in global coordinates (an X11
     /// window's USPosition or PPosition: `map_window_request`): never from a
-    /// rule, whose `position` wins over it.
+    /// rule, whose `open-position` wins over it.
     pub app_position: Option<smithay::utils::Point<i32, smithay::utils::Logical>>,
 }
 
@@ -177,8 +182,8 @@ impl WindowProps {
         self.open_focused = other.open_focused.or(self.open_focused);
         self.open_maximized = other.open_maximized.or(self.open_maximized);
         self.open_fullscreen = other.open_fullscreen.or(self.open_fullscreen);
-        self.size = other.size.or(self.size);
-        self.position = other.position.or(self.position);
+        self.open_size = other.open_size.or(self.open_size);
+        self.open_position = other.open_position.or(self.open_position);
         self.title_bar = other.title_bar.or(self.title_bar);
         self.corner_radius = other.corner_radius.or(self.corner_radius);
         self.opacity = other.opacity.or(self.opacity);
@@ -186,8 +191,8 @@ impl WindowProps {
         self.popup_blur = other.popup_blur.or(self.popup_blur);
         self.popup_corner_radius = other.popup_corner_radius.or(self.popup_corner_radius);
         self.shadow = other.shadow.or(self.shadow);
-        self.always_on_top = other.always_on_top.or(self.always_on_top);
-        self.all_workspaces = other.all_workspaces.or(self.all_workspaces);
+        self.open_always_on_top = other.open_always_on_top.or(self.open_always_on_top);
+        self.open_on_all_workspaces = other.open_on_all_workspaces.or(self.open_on_all_workspaces);
         self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 
@@ -209,10 +214,13 @@ impl WindowProps {
 }
 
 /// What the matching layer rules set, merged (`None`: not set).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LayerProps {
     /// `false`: it neither fades in nor out.
     pub animations: Option<bool>,
+    /// Its surfaces' (its popups' too) opacity; unset, as the app draws it.
+    /// Not its blur's, nor a black box in its place in captures.
+    pub opacity: Option<f64>,
     /// `true`: blur behind all of it; `false`: never; unset: where the
     /// client asks (ext-background-effect).
     pub blur: Option<bool>,
@@ -230,6 +238,7 @@ pub struct LayerProps {
 impl LayerProps {
     fn merge(&mut self, other: &LayerProps) {
         self.animations = other.animations.or(self.animations);
+        self.opacity = other.opacity.or(self.opacity);
         self.blur = other.blur.or(self.blur);
         self.blur_insets = other.blur_insets.or(self.blur_insets);
         self.blur_radius = other.blur_radius.or(self.blur_radius);
@@ -246,16 +255,34 @@ pub struct WindowRule {
     props: WindowProps,
 }
 
-/// A `[[layer-rule]]` (nothing in it to validate).
+/// A `[[layer-rule]]` (`validate` checks it).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LayerRule {
     namespace: Option<String>,
     animations: Option<bool>,
+    opacity: Option<f64>,
     blur: Option<bool>,
     blur_insets: Option<[u32; 4]>,
     blur_radius: Option<u32>,
     block_out_from: Option<BlockOutFrom>,
+}
+
+impl LayerRule {
+    /// The rule, or what's wrong with it (`index` counts from 1, for the
+    /// message).
+    pub fn validate(self, index: usize) -> Result<LayerRule, String> {
+        if let Some(opacity) = self.opacity {
+            if !OPACITIES.contains(&opacity) {
+                return Err(format!(
+                    "layer-rule {index}: opacity = {opacity}: must be {} to {}",
+                    OPACITIES.start(),
+                    OPACITIES.end()
+                ));
+            }
+        }
+        Ok(self)
+    }
 }
 
 impl WindowRuleFile {
@@ -300,19 +327,19 @@ impl WindowRuleFile {
                 ));
             }
         }
-        if let Some([w, h]) = self.size {
+        if let Some([w, h]) = self.open_size {
             if !(1..=MAX_RULE_SIZE).contains(&w) || !(1..=MAX_RULE_SIZE).contains(&h) {
                 return Err(format!(
-                    "window-rule {index}: size = [{w}, {h}]: each must be 1 to {MAX_RULE_SIZE}"
+                    "window-rule {index}: open-size = [{w}, {h}]: each must be 1 to {MAX_RULE_SIZE}"
                 ));
             }
         }
         // As far as an output may be placed (`[[output]] position`).
-        if let Some([x, y]) = self.position {
+        if let Some([x, y]) = self.open_position {
             let max = crate::config::MAX_OUTPUT_POSITION;
             if !(-max..=max).contains(&x) || !(-max..=max).contains(&y) {
                 return Err(format!(
-                    "window-rule {index}: position = [{x}, {y}]: each must be -{max} to {max}"
+                    "window-rule {index}: open-position = [{x}, {y}]: each must be -{max} to {max}"
                 ));
             }
         }
@@ -337,8 +364,8 @@ impl WindowRuleFile {
                 open_focused: self.open_focused,
                 open_maximized: self.open_maximized,
                 open_fullscreen: self.open_fullscreen,
-                size: self.size.map(|[w, h]| (w, h)),
-                position: self.position.map(|[x, y]| (x, y)),
+                open_size: self.open_size.map(|[w, h]| (w, h)),
+                open_position: self.open_position.map(|[x, y]| (x, y)),
                 title_bar: self.title_bar,
                 corner_radius: self.corner_radius,
                 opacity: self.opacity,
@@ -346,8 +373,8 @@ impl WindowRuleFile {
                 popup_blur: self.popup_blur,
                 popup_corner_radius: self.popup_corner_radius,
                 shadow: self.shadow,
-                always_on_top: self.always_on_top,
-                all_workspaces: self.all_workspaces,
+                open_always_on_top: self.open_always_on_top,
+                open_on_all_workspaces: self.open_on_all_workspaces,
                 block_out_from: self.block_out_from,
                 app_position: None,
             },
@@ -373,6 +400,7 @@ pub fn resolve_layer(rules: &[LayerRule], namespace: &str) -> LayerProps {
         if matches(&rule.namespace, namespace) {
             props.merge(&LayerProps {
                 animations: rule.animations,
+                opacity: rule.opacity,
                 blur: rule.blur,
                 blur_insets: rule.blur_insets,
                 blur_radius: rule.blur_radius,
@@ -455,7 +483,7 @@ impl Pila {
         let props = self.resolve_window_rules(window);
         self.apply_title_bar_rule(window);
         let app_id = crate::foreign_toplevel::app_id(window);
-        if let (Some((w, h)), Some(toplevel)) = (props.size, window.toplevel()) {
+        if let (Some((w, h)), Some(toplevel)) = (props.open_size, window.toplevel()) {
             debug!(target: "pila::rules", app_id, w, h, "initial size");
             toplevel.with_pending_state(|state| state.size = Some((w, h).into()));
         }
@@ -552,14 +580,52 @@ impl Pila {
             .user_data()
             .get::<WindowRuleProps>()
             .map(|stored| stored.0.borrow().clone());
+        // Measured before resolving: a rule hiding the title bar drops it
+        // from `window_visual_rect`, and the bar may have sat on another
+        // output.
+        let before_rect = self.window_visual_rect(window);
         let after = self.resolve_window_rules(window);
         if before.as_ref() == Some(&after) {
             return;
         }
-        if before.is_some_and(|before| before.title_bar != after.title_bar) {
+        if let Some(rect) = before_rect {
+            self.queue_redraw_rect(rect);
+        }
+        if before
+            .as_ref()
+            .is_some_and(|before| before.title_bar != after.title_bar)
+        {
             self.apply_title_bar_rule(window);
             // A title bar shown or hidden changes where filled windows go.
             self.refit_to_usable_area();
+        }
+        // Open X11 menus and tooltips (override-redirect) inherit
+        // `block-out-from` from their app's managed window
+        // (`x11_app_blocks_out`): resolve them again if that changed.
+        if window
+            .x11_surface()
+            .is_some_and(|surface| !surface.is_override_redirect())
+            && before.as_ref().map(|b| b.block_out_from) != Some(after.block_out_from)
+        {
+            let popups: Vec<Window> = self
+                .all_windows()
+                .filter(|other| {
+                    other
+                        .x11_surface()
+                        .is_some_and(|surface| surface.is_override_redirect())
+                })
+                .cloned()
+                .collect();
+            for popup in popups {
+                let popup_before = popup
+                    .user_data()
+                    .get::<WindowRuleProps>()
+                    .map(|stored| stored.0.borrow().clone());
+                let popup_after = self.resolve_window_rules(&popup);
+                if popup_before.as_ref() != Some(&popup_after) {
+                    self.queue_redraw_window(&popup);
+                }
+            }
         }
         self.queue_redraw_window(window);
     }
@@ -686,26 +752,26 @@ mod tests {
             app-id = "mpv"
             open-on-workspace = 3
             open-on-output = "eDP-1"
-            size = [800, 450]
-            position = [20, 30]
+            open-size = [800, 450]
+            open-position = [20, 30]
 
             [[window-rule]]
             app-id = "mpv"
             title = "*fullscreen*"
             open-fullscreen = true
             open-focused = false
-            size = [1280, 720]
+            open-size = [1280, 720]
             "#,
         );
         let mpv = resolve_window(&rules, "mpv", "film", "");
         assert_eq!(mpv.open_on_workspace, Some(2));
-        assert_eq!(mpv.size, Some((800, 450)));
-        assert_eq!(mpv.position, Some((20, 30)));
+        assert_eq!(mpv.open_size, Some((800, 450)));
+        assert_eq!(mpv.open_position, Some((20, 30)));
         assert_eq!(mpv.open_fullscreen, None);
         assert_eq!(mpv.open_on_output.as_deref(), Some("eDP-1"));
         assert_eq!(mpv.open_focused, None);
         let full = resolve_window(&rules, "mpv", "fullscreen film", "");
-        assert_eq!(full.size, Some((1280, 720)));
+        assert_eq!(full.open_size, Some((1280, 720)));
         assert_eq!(full.open_fullscreen, Some(true));
         assert_eq!(full.open_on_workspace, Some(2));
         assert_eq!(full.open_on_output.as_deref(), Some("eDP-1"));
@@ -727,13 +793,27 @@ mod tests {
         };
         assert!(invalid("[[window-rule]]\nopen-on-workspace = 5").contains("1 to 4"));
         assert!(invalid("[[window-rule]]\nopen-on-workspace = 0").contains("1 to 4"));
-        assert!(invalid("[[window-rule]]\nsize = [0, 300]").contains("size"));
+        assert!(invalid("[[window-rule]]\nopen-size = [0, 300]").contains("open-size"));
         // As far as an output may be placed.
-        assert!(invalid("[[window-rule]]\nposition = [0, 2147483647]").contains("position"));
-        assert!(invalid("[[window-rule]]\nposition = [-1000001, 0]").contains("position"));
+        assert!(
+            invalid("[[window-rule]]\nopen-position = [0, 2147483647]").contains("open-position")
+        );
+        assert!(invalid("[[window-rule]]\nopen-position = [-1000001, 0]").contains("open-position"));
         assert!(invalid("[[window-rule]]\nopen-on-output = \" \"").contains("open-on-output"));
         assert!(invalid("[[window-rule]]\nopacity = 0").contains("opacity"));
         assert!(invalid("[[window-rule]]\nopacity = 1.5").contains("opacity"));
+        let invalid_layer = |toml_text: &str| {
+            #[derive(Deserialize)]
+            struct File {
+                #[serde(rename = "layer-rule")]
+                rules: Vec<LayerRule>,
+            }
+            let file: File = toml::from_str(toml_text).unwrap();
+            let mut rules = file.rules.into_iter();
+            rules.next().unwrap().validate(1).unwrap_err()
+        };
+        assert!(invalid_layer("[[layer-rule]]\nopacity = 0").contains("layer-rule 1: opacity"));
+        assert!(invalid_layer("[[layer-rule]]\nopacity = 1.5").contains("opacity"));
         assert!(invalid("[[window-rule]]\ncorner-radius = 100").contains("corner-radius"));
         assert!(invalid("[[window-rule]]\npopup-corner-radius = 100")
             .contains("popup-corner-radius = 100"));
@@ -745,18 +825,16 @@ mod tests {
             LayerRule {
                 namespace: Some("shell-*".into()),
                 animations: Some(false),
-                blur: None,
-                blur_insets: None,
-                blur_radius: None,
-                block_out_from: None,
+                opacity: Some(0.9),
+                ..LayerRule::default()
             },
             LayerRule {
                 namespace: Some("shell-bar-*".into()),
-                animations: None,
                 blur: Some(true),
                 blur_insets: Some([8, 8, 0, 8]),
                 blur_radius: Some(12),
-                block_out_from: None,
+                opacity: Some(0.5),
+                ..LayerRule::default()
             },
         ];
         let bar = resolve_layer(&rules, "shell-bar-main");
@@ -764,8 +842,11 @@ mod tests {
         assert_eq!(bar.blur, Some(true));
         assert_eq!(bar.blur_insets, Some([8, 8, 0, 8]));
         assert_eq!(bar.blur_radius, Some(12));
+        // The later rule wins.
+        assert_eq!(bar.opacity, Some(0.5));
         let panel = resolve_layer(&rules, "shell-panel");
         assert_eq!(panel.blur, None);
+        assert_eq!(panel.opacity, Some(0.9));
         assert_eq!(resolve_layer(&rules, "launcher"), LayerProps::default());
     }
 

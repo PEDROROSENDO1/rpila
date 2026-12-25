@@ -496,6 +496,61 @@ fn a_modal_dialog_has_no_place_of_its_own() {
     assert_eq!(pila.settle()["focused"], "dialog");
 }
 
+/// A modal dialog on another output than its window's is drawn with its
+/// window's place: a change of the dialog redraws that output.
+#[test]
+fn a_modal_dialog_on_another_output_is_live_over_its_windows_place() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    pila.move_to(300.0, 300.0);
+    let client = pila.client();
+    let parent = client.window("parent").size(600, 400).create();
+    pila.wait_focus("parent");
+    let manager: XdgWmDialogV1 = client.bind("xdg_wm_dialog_v1", 1);
+    let toplevel = client.toplevel(parent);
+    let dialog = client
+        .window("dialog")
+        .size(200, 120)
+        .color([255, 30, 200, 30])
+        .before_commit(|t| {
+            t.set_parent(Some(&toplevel));
+            manager
+                .get_xdg_dialog(t, &client.qh, "dialog".to_string())
+                .set_modal();
+        })
+        .create();
+    let state = pila.wait_focus("dialog");
+    let (x, y) = center(geometry_in(&state, "dialog"));
+    pila.move_to(x, y);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
+    pila.move_to(1900.0, 400.0);
+    pila.release("left");
+    pila.key_release("Super");
+    pila.wait("the dialog on B", |s| {
+        window_in(s, "dialog").unwrap()["output"] == "B"
+            && window_in(s, "parent").unwrap()["output"] == "A"
+    });
+    let state = open(&mut pila);
+    // To the right of its window, so drawn at its place's right edge.
+    let (left, top, w, h) = slot(&state, "parent");
+    let (x, y) = ((left + w - 50) as f64, (top + h / 2) as f64);
+    pila.wait_pixel_is(x, y, "the dialog over its window", |px| {
+        px[1] > 150 && px[0] < 80
+    });
+    // Nothing else redraws A.
+    pila.settle();
+    client.with_window(dialog, |w| w.color = [255, 30, 30, 200]);
+    client.draw(dialog, None);
+    client.flush();
+    pila.wait_pixel_is(x, y, "the dialog's new color", |px| {
+        px[2] > 150 && px[1] < 80
+    });
+}
+
 #[test]
 fn a_minimized_window_has_a_place_and_picking_it_brings_it_back() {
     let mut pila = TestPila::start();
@@ -528,6 +583,38 @@ fn a_window_opening_or_closing_meanwhile_takes_or_leaves_its_place() {
     let places: Vec<_> = slots(&state).iter().map(|s| rect(&s["rect"])).collect();
     assert_eq!(places.len(), 2);
     assert!(!overlap(places[0], places[1]));
+}
+
+/// A window closing in the overview goes from its place: it doesn't fade
+/// out full size where it is on the desktop, over the others.
+#[test]
+fn a_window_closing_in_it_doesnt_fade_out_at_its_desktop_place() {
+    let mut pila = TestPila::with_config("workspaces = 1\n[animations]\nwindow-close = 3000\n");
+    let client = pila.client();
+    client
+        .window("b")
+        .size(300, 200)
+        .color([255, 30, 30, 200])
+        .create();
+    pila.wait_focus("b");
+    let a = client
+        .window("a")
+        .size(900, 600)
+        .color([255, 230, 20, 20])
+        .create();
+    pila.wait_focus("a");
+    open(&mut pila);
+    let state = pila.wait("all the way", |s| s["overview"]["shown"] == 1.0);
+    let (x, y, w, h) = geometry_in(&state, "a");
+    client.destroy(a);
+    pila.wait("closing", |s| s["animations"]["ghosts"] == 1);
+    for (across, down) in [(1, 1), (9, 1), (1, 9), (9, 9), (5, 9)] {
+        let (px, py) = (x + w * across / 10, y + h * down / 10);
+        let p = pila.pixel(px as f64, py as f64);
+        assert!(p[0] < 120, "it shows at {px},{py}: {p:?}");
+    }
+    let state = pila.state();
+    assert_eq!(state["animations"]["ghosts"], 1, "over too soon");
 }
 
 #[test]
@@ -603,7 +690,7 @@ fn with_animations_the_windows_glide_to_their_places_and_back() {
         s["overview"]["open"] == false && s["overview"]["shown"].as_f64().unwrap() > 0.0
     });
     assert_eq!(state["focused"], "b");
-    let (x, y, w, h) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (x, y, w, h) = geometry_in(&state, "b");
     pila.wait("closed", |s| s["overview"]["shown"] == 0.0);
     // The windows are back where they were, and get clicks again.
     pila.click_at((x + w / 2) as f64, (y + h / 2) as f64);
@@ -637,9 +724,6 @@ fn strip(state: &Value) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
 }
-
-/// The accent color, `[colors] snap-preview` made opaque.
-const ACCENT: [u8; 4] = [68, 119, 204, 255];
 
 #[test]
 fn the_strip_has_a_thumbnail_per_workspace_above_the_windows_the_active_one_marked() {
@@ -760,7 +844,7 @@ fn a_thumbnail_shows_its_workspaces_windows_live() {
     pila.wait("workspace 2", |s| s["workspace"] == 2);
     let b = client.window("b").color([255, 200, 30, 30]).create();
     let state = pila.wait_focus("b");
-    let (bx, by, bw, bh) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (bx, by, bw, bh) = geometry_in(&state, "b");
     pila.combo("Super+1");
     pila.wait_focus("a");
     let state = open(&mut pila);
@@ -939,6 +1023,31 @@ fn a_minimized_window_dragged_to_a_workspace_stays_minimized_there() {
     assert_eq!(window_in(&state, "b").unwrap()["minimized"], true);
 }
 
+/// A window minimized by `show-desktop` and then moved to another workspace
+/// in the overview stays minimized on that other workspace when `show-desktop`
+/// is toggled back on the first workspace.
+#[test]
+fn show_desktop_doesnt_restore_a_window_moved_to_another_workspace() {
+    let mut pila = TestPila::start();
+    let _client = windows(&mut pila, &["a", "b"]);
+    pila.combo("Super+h");
+    pila.wait("desktop shown", |s| stacking(s).is_empty());
+    let state = open(&mut pila);
+    let to = thumb_center(&state, 2);
+    drag(&mut pila, center(slot(&state, "b")), to);
+    pila.wait("b dragged", |s| s["overview"]["dragging"] == "b");
+    pila.release("left");
+    pila.wait("b on workspace 2", |s| {
+        window_in(s, "b").unwrap()["workspace"] == 2
+    });
+    pila.key("Escape");
+    pila.wait("overview closed", |s| s["overview"]["open"] == false);
+    pila.combo("Super+h");
+    let state = pila.wait("a restored on 1", |s| stacking(s) == ["a"]);
+    assert_eq!(window_in(&state, "b").unwrap()["workspace"], 2);
+    assert_eq!(window_in(&state, "b").unwrap()["minimized"], true);
+}
+
 #[test]
 fn the_hot_corner_opens_it_and_again_closes_it_once_each_time() {
     let mut pila = TestPila::start();
@@ -968,7 +1077,7 @@ fn the_hot_corner_can_be_turned_off() {
 }
 
 /// Whether the top-left corner of the screen shows the accent (the default
-/// `snap-preview`, #4477cc, made opaque): the hot corner's ripple.
+/// `snap-preview`, #6b9be6, made opaque): the hot corner's ripple.
 fn ripple_shown(pila: &mut TestPila) -> bool {
     let r =
         pila.request(serde_json::json!({ "cmd": "pixels", "x": 0, "y": 0, "w": 110, "h": 110 }));
@@ -1005,7 +1114,7 @@ fn no_ripple_for(pila: &mut TestPila, duration: Duration) {
 #[test]
 fn the_hot_corner_leaves_a_ripple_that_fades_when_it_opens_or_closes_it() {
     // Slowed down to be seen: a 4 s ripple.
-    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let mut pila = TestPila::with_config("[animations]\nslowness = 4.0\nhot-corner = 1000\n");
     let _client = windows(&mut pila, &["a"]);
     pila.move_to(100.0, 100.0);
     // Opened and closed by the shortcut: no ripple either way.
@@ -1037,7 +1146,7 @@ fn the_hot_corner_leaves_a_ripple_that_fades_when_it_opens_or_closes_it() {
 
 #[test]
 fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
-    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = false\n");
+    let mut pila = TestPila::with_config("[animations]\nslowness = 4.0\nhot-corner = false\n");
     let _client = windows(&mut pila, &["a"]);
     pila.move_to(100.0, 100.0);
     pila.move_to(0.0, 0.0);
@@ -1045,7 +1154,7 @@ fn the_hot_corner_ripple_can_be_turned_off_and_isnt_shown_when_refused() {
     no_ripple_for(&mut pila, Duration::from_millis(300));
 
     // On, but refused (a button held): no ripple either.
-    let mut pila = TestPila::with_config("[animations]\nspeed = 4.0\nhot-corner = 1000\n");
+    let mut pila = TestPila::with_config("[animations]\nslowness = 4.0\nhot-corner = 1000\n");
     let _client = windows(&mut pila, &["a"]);
     pila.move_to(100.0, 100.0);
     pila.press("left");
@@ -1077,7 +1186,7 @@ fn a_ripple_on_an_output_unplugged_meanwhile_ends() {
     let mut pila = TestPila::start_with(Options {
         outputs: Some("A:1280x800,B:1024x768".into()),
         config: "[overview]\nhot-corner-position = \"top-right\"\n\
-                 [animations]\nspeed = 4.0\nhot-corner = 1000\n"
+                 [animations]\nslowness = 4.0\nhot-corner = 1000\n"
             .into(),
         ..Options::default()
     });
@@ -1109,7 +1218,7 @@ fn the_hot_corner_does_nothing_over_a_fullscreen_window_or_with_a_button_held() 
     let state = pila.wait("back", |s| {
         window_in(s, "a").unwrap()["fullscreen"] == false
     });
-    let (x, y) = center(rect(&window_in(&state, "a").unwrap()["geometry"]));
+    let (x, y) = center(geometry_in(&state, "a"));
     pila.move_to(x, y);
     pila.press("left");
     pila.move_to(0.0, 0.0);
@@ -1119,6 +1228,21 @@ fn the_hot_corner_does_nothing_over_a_fullscreen_window_or_with_a_button_held() 
         Duration::from_millis(300),
         |s| s["overview"]["open"] == false,
     );
+}
+
+/// Nor does it close the overview on a window dragged in it that goes by
+/// the corner: the drag goes on.
+#[test]
+fn the_hot_corner_leaves_a_window_dragged_in_the_overview() {
+    let mut pila = TestPila::start();
+    let _client = windows(&mut pila, &["a", "b"]);
+    let state = open(&mut pila);
+    drag(&mut pila, center(slot(&state, "a")), (0.0, 0.0));
+    pila.stays("still dragged", Duration::from_millis(300), |s| {
+        s["overview"]["open"] == true && s["overview"]["dragging"] == "a"
+    });
+    pila.release("left");
+    pila.wait("dropped", |s| s["overview"]["dragging"].is_null());
 }
 
 /// A window kept on top over a fullscreen one (a picture in picture)
@@ -1871,7 +1995,7 @@ fn a_centered_fullscreen_window_shows_without_its_black() {
     });
     client.draw(a, Some((400, 300)));
     pila.wait("a centered", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (440, 250, 400, 300)
+        geometry_in(s, "a") == (440, 250, 400, 300)
     });
     pila.wait_pixel(10.0, 10.0, [0, 0, 0, 255]);
     let state = open(&mut pila);
@@ -1908,4 +2032,49 @@ fn a_held_escape_clears_the_text_and_leaves_the_overview_open() {
         s["overview"]["open"] == true
     });
     pila.key_release("Escape");
+}
+
+/// An overlay layer overlapping an overview workspace thumbnail takes clicks
+/// over the thumbnail instead of letting the overview switch workspaces.
+#[test]
+fn an_overlay_layer_over_an_overview_thumbnail_gets_the_click() {
+    use common::client::Ev;
+    use common::protocols::LayerSpec;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+    let mut pila = TestPila::start();
+    let (client, _) = windows(&mut pila, &["a"]);
+    let state = open(&mut pila);
+    let (tx, ty) = thumb_center(&state, 2);
+    let blue = [255, 0, 0, 255];
+    let (overlay, _) = client.layer_surface(
+        "toast",
+        &LayerSpec {
+            layer: Layer::Overlay,
+            anchor: Anchor::Top | Anchor::Left,
+            size: (80, 80),
+            margin: ((ty as i32 - 40).max(0), 0, 0, (tx as i32 - 40).max(0)),
+            ..LayerSpec::default()
+        },
+        blue,
+    );
+    client.wait_surface_configured(overlay);
+    pila.wait_pixel(tx, ty, [0, 0, 255, 255]);
+
+    let before = client.buttons().len();
+    pila.click_at(tx, ty);
+    client.wait("click on overlay layer", |s| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, Ev::Button { .. }))
+            .count()
+            > before
+    });
+    let state = pila.settle();
+    assert_eq!(
+        state["workspace"], 1,
+        "overlay click didn't switch workspace"
+    );
+    assert_eq!(state["overview"]["open"], true);
 }

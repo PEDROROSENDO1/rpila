@@ -12,7 +12,7 @@ use std::time::Duration;
 const ON: &str = "[cursor]\nshake-to-find = true\n";
 /// Animations off, but the cursor stays big four times as long (1.6 s), so
 /// a test sees it before it shrinks.
-const LONG_HOLD: &str = "[animations]\nenabled = false\nspeed = 4\n";
+const LONG_HOLD: &str = "[animations]\nenabled = false\nslowness = 4\n";
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -69,7 +69,7 @@ fn moving_without_shaking_leaves_the_cursor_alone() {
 #[test]
 fn it_grows_while_shaken_and_shrinks_back_gradually() {
     // Growing all the way takes 2 s of shaking at speed 4, more than the shake.
-    let mut pila = start(&format!("{ON}[animations]\nenabled = true\nspeed = 4\n"));
+    let mut pila = start(&format!("{ON}[animations]\nenabled = true\nslowness = 4\n"));
     pila.move_to(640.0, 400.0);
     pila.shake_pointer(640.0, 400.0);
     let grown = magnification(&pila.state());
@@ -120,30 +120,32 @@ fn a_magnified_named_cursor_is_drawn_bigger_around_its_hotspot() {
     pila.wait_pixel(641.0, 440.0, background);
 }
 
+/// Two outputs in one place (mirrored) both show the pointer: on both the
+/// cursor goes back to its size. The harness checks each change is redrawn.
+#[test]
+fn a_magnified_cursor_shrinks_on_every_output_that_shows_it() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        config: format!(
+            "{ON}{LONG_HOLD}[[output]]\nname = \"A\"\nposition = [0, 0]\n\
+             [[output]]\nname = \"B\"\nposition = [0, 0]\n"
+        ),
+        ..Options::default()
+    });
+    pila.move_to(640.0, 400.0);
+    pila.shake_pointer(640.0, 400.0);
+    pila.wait("magnified", |s| magnification(s) == 3.0);
+    pila.wait("back to its size", |s| magnification(s) == 1.0);
+    pila.stays("nothing left to redraw", Duration::from_millis(300), |s| {
+        magnification(s) == 1.0
+    });
+}
+
 #[test]
 fn a_client_cursor_surface_is_drawn_bigger_too() {
     let mut pila = start(&format!("{ON}{LONG_HOLD}"));
     let client = pila.client();
-    client.window("a").size(500, 400).create();
-    pila.wait_focus("a");
-    let (x, y, ..) = pila.geometry("a");
-    let (px, py) = ((x + 300) as f64, (y + 150) as f64);
-    pila.move_to(px, py);
-    client.wait("pointer enter", |s| s.pointer_name.as_deref() == Some("a"));
-    let serial = client.lock().pointer_enter_serial;
-    let cursor = {
-        let compositor = client.lock().compositor.clone().unwrap();
-        let surface = compositor.create_surface(&client.qh, ());
-        let shm = client.lock().shm.clone().unwrap();
-        common::client::paint(&shm, &client.qh, &surface, WHITE, (16, 16));
-        surface
-    };
-    let pointer = client.lock().pointer.clone().expect("a pointer");
-    pointer.set_cursor(serial, Some(&cursor), 0, 0);
-    client.flush();
-    pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
-    pila.wait_pixel(px + 8.0, py + 8.0, WHITE);
-    let window = pila.pixel(px + 30.0, py + 30.0);
+    let (px, py, window) = white_cursor_over_a_window(&mut pila, &client);
     assert_ne!(window, WHITE);
     // Within the window, so the cursor stays the client's.
     pila.shake_pointer(px, py);
@@ -214,6 +216,22 @@ fn the_cursor_theme_and_size_come_from_the_config_and_reach_spawned_apps() {
     pila.wait("the new cursor", |s| {
         s["pointer"]["cursor_theme"] == "Bibata" && s["pointer"]["cursor_size"] == 48
     });
+}
+
+/// A theme named that has no cursors (not installed, misspelled) is said,
+/// not only drawn as the built-in arrow; the default one, unset, isn't.
+#[test]
+fn a_cursor_theme_with_no_cursors_is_warned_of() {
+    let mut pila = start("[cursor]\ntheme = \"no-such-theme\"\n");
+    pila.wait_log("the cursor theme has no cursors");
+    assert!(pila.log().contains("no-such-theme"), "{}", pila.log_tail());
+    let mut pila = start("");
+    pila.wait_log("cursor theme loaded");
+    assert!(
+        !pila.log().contains("has no cursors"),
+        "{}",
+        pila.log_tail()
+    );
 }
 
 /// Unset, the theme is the default one at 24, as with no XCURSOR_* (the
@@ -301,11 +319,11 @@ fn typing_leaves_the_cursor_by_default() {
     });
 }
 
-/// `hide-after-inactive-ms`: no pointer input for that long hides the
+/// `hide-after-inactive`: no pointer input for that long hides the
 /// cursor; the pointer moving shows it again, and starts counting anew.
 #[test]
 fn the_cursor_hides_after_the_pointer_rests() {
-    let mut pila = start("[cursor]\nhide-after-inactive-ms = 400\n");
+    let mut pila = start("[cursor]\nhide-after-inactive = 400\n");
     pila.move_to(640.0, 400.0);
     pila.wait("hidden", |s| cursor(s) == "hidden");
     pila.move_by(5.0, 0.0);
@@ -319,20 +337,20 @@ fn the_cursor_hides_after_the_pointer_rests() {
     pila.wait("hidden after resting", |s| cursor(s) == "hidden");
 }
 
-/// `hide-after-inactive-ms` counts from the start too: a pointer never used
+/// `hide-after-inactive` counts from the start too: a pointer never used
 /// since hides.
 #[test]
 fn the_cursor_hides_after_resting_since_the_start() {
-    let mut pila = start("[cursor]\nhide-after-inactive-ms = 400\n");
+    let mut pila = start("[cursor]\nhide-after-inactive = 400\n");
     pila.wait("hidden", |s| cursor(s) == "hidden");
 }
 
-/// A reload that shortens `hide-after-inactive-ms` counts the new time, not
+/// A reload that shortens `hide-after-inactive` counts the new time, not
 /// the rest of the old one.
 #[test]
 fn a_reload_shortening_the_rest_before_hiding_applies_at_once() {
-    let mut pila = start("[cursor]\nhide-after-inactive-ms = 600000\n");
+    let mut pila = start("[cursor]\nhide-after-inactive = 600000\n");
     pila.move_to(640.0, 400.0);
-    pila.write_config("[cursor]\nhide-after-inactive-ms = 400\n");
+    pila.write_config("[cursor]\nhide-after-inactive = 400\n");
     pila.wait("hidden", |s| cursor(s) == "hidden");
 }

@@ -25,8 +25,6 @@ use wayland_protocols_wlr::{
     },
 };
 
-const BAR: i64 = 28;
-
 fn two_outputs() -> TestPila {
     TestPila::start_with(Options {
         outputs: Some("A:1280x800,B:1024x768".into()),
@@ -57,7 +55,7 @@ fn all_on_a_and_clicks_work(pila: &mut TestPila, client: &Client) {
         s["pointer"]["grabbed"] == false && s["keyboard_grabbed"] == false
     });
     let state = pila.wait("a on A", |s| window_in(s, "a").unwrap()["output"] == "A");
-    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, w, h) = geometry_in(&state, "a");
     assert!(
         x >= 0 && y >= 0 && x + w <= 1280 && y + h <= 800,
         "a whole on A: {:?}",
@@ -118,11 +116,208 @@ fn unplugging_the_output_of_a_window_being_resized() {
     assert_eq!((w, h), (400, 300), "the size it had");
 }
 
+/// Both monitors go and come back (powered off, a dock pulled), in either
+/// order: a window the first left on the second goes back to the first, not
+/// to the one it was on in between.
+#[test]
+fn windows_go_back_to_their_own_monitor_when_two_went() {
+    for (gone, back) in [
+        (["A", "B"], ["A:1280x800", "B:1024x768"]),
+        (["A", "B"], ["B:1024x768", "A:1280x800"]),
+        (["B", "A"], ["A:1280x800", "B:1024x768"]),
+        (["B", "A"], ["B:1024x768", "A:1280x800"]),
+    ] {
+        let what = format!("{gone:?} gone, {back:?} back");
+        let mut pila = two_outputs();
+        let client = pila.client();
+        // The pointer on the other output: windows go there.
+        pila.move_to(300.0, 300.0);
+        client.window("on-a").size(400, 300).create();
+        pila.wait_focus("on-a");
+        pila.move_to(1500.0, 300.0);
+        client.window("on-b").size(300, 200).create();
+        pila.wait_focus("on-b");
+        pila.settle();
+        let was = pila.state();
+        assert_eq!(window_in(&was, "on-a").unwrap()["output"], "A");
+        assert_eq!(window_in(&was, "on-b").unwrap()["output"], "B");
+        for name in gone {
+            pila.request(json!({ "cmd": "output_remove", "name": name }));
+            pila.wait("it gone", |s| {
+                !s["outputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|o| o["name"] == name)
+            });
+            pila.settle();
+        }
+        for spec in back {
+            pila.request(json!({ "cmd": "output_add", "spec": spec }));
+            pila.settle();
+        }
+        let now = pila.wait(&what, |s| s["outputs"].as_array().unwrap().len() == 2);
+        // Their places may be the other way around: relative to each.
+        let place = |state: &Value, app: &str| {
+            let window = window_in(state, app).unwrap();
+            let output = state["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["name"] == window["output"])
+                .unwrap()
+                .clone();
+            let (x, y, w, h) = rect(&window["geometry"]);
+            let (ox, oy, ..) = rect(&output["geometry"]);
+            (output["name"].to_string(), (x - ox, y - oy, w, h))
+        };
+        for app in ["on-a", "on-b"] {
+            assert_eq!(place(&now, app), place(&was, app), "{app}: {what}");
+        }
+    }
+}
+
+/// Those off the screen meanwhile (minimized, on another workspace) go back
+/// too: they come back on the monitor they were on.
+#[test]
+fn windows_off_the_screen_go_back_to_their_own_monitor_when_two_went() {
+    for back in [["A:1280x800", "B:1024x768"], ["B:1024x768", "A:1280x800"]] {
+        let mut pila = two_outputs();
+        let client = pila.client();
+        pila.move_to(300.0, 300.0);
+        client.window("parked").size(400, 300).create();
+        pila.wait_focus("parked");
+        client.window("minimized").size(300, 200).create();
+        let was = pila.wait_focus("minimized");
+        for app in ["parked", "minimized"] {
+            assert_eq!(window_in(&was, app).unwrap()["output"], "A");
+        }
+        pila.combo("Super+n");
+        pila.wait_focus("parked");
+        pila.combo("Super+Shift+2");
+        pila.wait("nothing shown", |s| s["focused"].is_null());
+        for (left, name) in [(1, "A"), (0, "B")] {
+            pila.request(json!({ "cmd": "output_remove", "name": name }));
+            pila.wait("it gone", |s| {
+                s["outputs"].as_array().unwrap().len() == left
+            });
+            pila.settle();
+        }
+        for spec in back {
+            pila.request(json!({ "cmd": "output_add", "spec": spec }));
+            pila.settle();
+        }
+        pila.combo("Super+Tab");
+        let state = pila.wait_focus("minimized");
+        assert_eq!(
+            window_in(&state, "minimized").unwrap()["output"],
+            "A",
+            "minimized: {back:?}"
+        );
+        pila.combo("Super+2");
+        let state = pila.wait_focus("parked");
+        assert_eq!(
+            window_in(&state, "parked").unwrap()["output"],
+            "A",
+            "parked: {back:?}"
+        );
+    }
+}
+
+/// A window whose monitor went, sent on to a third one with its minimized
+/// dialog: the monitor back, the dialog stays with its window.
+#[test]
+fn a_minimized_dialog_sent_to_another_monitor_stays_with_its_window() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800,C:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(300.0, 300.0);
+    let main = client.window("main").size(400, 300).create();
+    pila.wait_focus("main");
+    let parent = client.toplevel(main);
+    client
+        .window("dialog")
+        .size(200, 150)
+        .before_commit(|t| t.set_parent(Some(&parent)))
+        .create();
+    pila.wait_focus("dialog");
+    pila.combo("Super+n");
+    pila.wait_focus("main");
+    pila.request(json!({ "cmd": "output_remove", "name": "A" }));
+    pila.wait("on B", |s| window_in(s, "main").unwrap()["output"] == "B");
+    pila.combo("Super+Shift+o");
+    pila.wait("on C", |s| window_in(s, "main").unwrap()["output"] == "C");
+    pila.request(json!({ "cmd": "output_add", "spec": "A:1280x800" }));
+    pila.wait("A back", |s| s["outputs"].as_array().unwrap().len() == 3);
+    pila.settle();
+    pila.combo("Super+Tab");
+    let state = pila.wait_focus("dialog");
+    for app in ["main", "dialog"] {
+        assert_eq!(window_in(&state, app).unwrap()["output"], "C", "{app}");
+    }
+}
+
+/// A window on B resized by its edge when A, on its left, is unplugged: the
+/// layout moves left with the window and the pointer, which isn't a drag
+/// (the window took it for one, a screen's width long); the resize ends at
+/// the size it had, the window where it was on B.
+#[test]
+fn unplugging_another_output_while_a_window_is_resized() {
+    for edge in ["w-resize", "e-resize"] {
+        let mut pila = two_outputs();
+        let client = pila.client();
+        let (_, (x, y, w, h)) = a_window_on_b(&mut pila, &client);
+        let at = if edge == "w-resize" { x - 3 } else { x + w + 2 };
+        pila.move_to(at as f64, (y + h / 2) as f64);
+        pila.wait("a resize cursor", |s| s["pointer"]["cursor"] == edge);
+        pila.press("left");
+        pila.wait("a resize", |s| s["pointer"]["grab"] == "resize");
+        pila.request(json!({ "cmd": "output_remove", "name": "A" }));
+        pila.wait("A gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+        pila.move_by(-30.0, 0.0);
+        pila.move_by(-30.0, 0.0);
+        pila.release("left");
+        pila.wait("the grab over", |s| s["pointer"]["grabbed"] == false);
+        pila.settle();
+        client.roundtrip();
+        pila.settle();
+        assert_eq!(pila.geometry("a"), (x - 1280, y, w, h), "{edge}");
+    }
+}
+
+/// The same for a window moved: Escape after it doesn't put the window back
+/// where the layout was.
+#[test]
+fn unplugging_another_output_while_a_window_is_moved() {
+    let mut pila = two_outputs();
+    let client = pila.client();
+    let (_, (x, y, w, h)) = a_window_on_b(&mut pila, &client);
+    pila.move_to((x + 50) as f64, (y + 50) as f64);
+    pila.key_press("Super");
+    pila.press("left");
+    pila.move_by(30.0, 20.0);
+    pila.wait("a move", |s| s["pointer"]["grab"] == "move");
+    pila.request(json!({ "cmd": "output_remove", "name": "A" }));
+    pila.wait("A gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.key("Escape");
+    pila.release("left");
+    pila.key_release("Super");
+    pila.wait("the grab over", |s| s["pointer"]["grabbed"] == false);
+    pila.settle();
+    assert_eq!(
+        pila.geometry("a"),
+        (x - 1280 + 30, y + 20, w, h),
+        "where it was on B"
+    );
+}
+
 /// A drag and drop from a window on B when B is unplugged: dropped (on
 /// nothing that takes it), the drag is over.
 #[test]
 fn unplugging_the_output_a_drag_started_on() {
-    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
     let mut pila = two_outputs();
     let client = pila.client();
     let (window, (x, y, ..)) = a_window_on_b(&mut pila, &client);
@@ -131,15 +326,7 @@ fn unplugging_the_output_a_drag_started_on() {
     client.wait_pressed();
     let source = client.data_source("drag", "dragged text");
     source.set_actions(DndAction::Copy);
-    let manager: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
-    device.start_drag(
-        Some(&source),
-        &client.surface(window),
-        None,
-        client.last_serial(),
-    );
-    client.flush();
+    client.start_drag(&source, window, None);
     client.roundtrip();
     pila.wait("the drag", |s| s["pointer"]["grabbed"] == true);
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
@@ -215,7 +402,8 @@ fn enabled(state: &Value, name: &str) -> bool {
 }
 
 /// A laptop docked: closing its lid turns its built-in screen off, its
-/// windows go to the monitor, and opening it turns the screen back on.
+/// windows go to the monitor, and opening it turns the screen back on, its
+/// windows on it again.
 #[test]
 fn closing_the_lid_with_a_monitor_turns_the_built_in_screen_off() {
     let mut pila = TestPila::start_with(Options {
@@ -233,6 +421,41 @@ fn closing_the_lid_with_a_monitor_turns_the_built_in_screen_off() {
     assert_eq!(window_in(&state, "a").unwrap()["output"], "DP-1");
     lid(&mut pila, false);
     pila.wait("eDP-1 on", |s| enabled(s, "eDP-1") && enabled(s, "DP-1"));
+    pila.wait("its window back on it", |s| {
+        window_in(s, "a").unwrap()["output"] == "eDP-1"
+    });
+}
+
+/// A display tool (wdisplays, kanshi) that applies what it's shown while the
+/// lid keeps the built-in screen off says that screen is off: that's the
+/// lid's, not what was asked for it, so opening the lid brings it back, beside
+/// the monitor.
+#[test]
+fn a_tool_applying_the_outputs_with_the_lid_closed_leaves_the_built_in_screen_to_it() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("eDP-1:1280x800,DP-1:1920x1080".into()),
+        ..Options::default()
+    });
+    lid(&mut pila, true);
+    pila.wait("eDP-1 off", |s| !enabled(s, "eDP-1"));
+    let (client, manager) = manager(&pila);
+    let config = configuration(&client, &manager);
+    config.enable_head(&head(&client, "DP-1"), &client.qh, "config_head".into());
+    config.disable_head(&head(&client, "eDP-1"));
+    config.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+    lid(&mut pila, false);
+    let state = pila.wait("eDP-1 on", |s| enabled(s, "eDP-1") && enabled(s, "DP-1"));
+    let place = |name: &str| {
+        let output = state["outputs"].as_array().unwrap().iter();
+        rect(&output.clone().find(|o| o["name"] == name).unwrap()["geometry"])
+    };
+    let (builtin, monitor) = (place("eDP-1"), place("DP-1"));
+    assert!(
+        builtin.0 >= monitor.0 + monitor.2 || monitor.0 >= builtin.0 + builtin.2,
+        "one over the other: {builtin:?} {monitor:?}"
+    );
 }
 
 /// Undocked, the lid leaves the built-in screen alone (the system suspends
@@ -289,10 +512,7 @@ fn unplugging_an_output_moves_its_windows_and_the_pointer() {
         window_in(s, "b").unwrap()["output"] == "A"
     });
     // Centered on A (where the pointer went).
-    assert_eq!(
-        rect(&window_in(&state, "b").unwrap()["geometry"]),
-        (440, 264, 400, 300)
-    );
+    assert_eq!(geometry_in(&state, "b"), (440, 264, 400, 300));
     let px = state["pointer"]["x"].as_f64().unwrap();
     assert!(px < 1280.0, "the pointer is still off every output: {px}");
 }
@@ -310,17 +530,14 @@ fn windows_go_back_to_a_monitor_plugged_in_again() {
     pila.wait_focus("m");
     pila.combo("Super+m");
     let on_b = (1280, BAR, 1024, 768 - BAR);
-    pila.wait("m maximized on B", |s| {
-        rect(&window_in(s, "m").unwrap()["geometry"]) == on_b
-    });
+    pila.wait("m maximized on B", |s| geometry_in(s, "m") == on_b);
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
     pila.wait("both on A", |s| {
         window_in(s, "b").unwrap()["output"] == "A" && window_in(s, "m").unwrap()["output"] == "A"
     });
     pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
     pila.wait("both back on B", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == b
-            && rect(&window_in(s, "m").unwrap()["geometry"]) == on_b
+        geometry_in(s, "b") == b && geometry_in(s, "m") == on_b
     });
     // Restored, the maximized one is on B too.
     pila.combo("Super+m");
@@ -387,11 +604,11 @@ fn windows_off_the_screen_go_back_to_a_monitor_plugged_in_again() {
         .unwrap();
     let on_a = |(x, y, w, h): (i64, i64, i64, i64)| (a.0 + x, a.1 + y, w, h);
     pila.wait("the shown window back on A", |s| {
-        rect(&window_in(s, "s").unwrap()["geometry"]) == on_a(shown)
+        geometry_in(s, "s") == on_a(shown)
     });
     // Where the minimized one comes back when shown: where it was, on A.
     pila.wait("the minimized one back on A", |s| {
-        rect(&window_in(s, "m").unwrap()["geometry"]) == on_a(hidden)
+        geometry_in(s, "m") == on_a(hidden)
     });
 }
 
@@ -416,17 +633,15 @@ fn a_window_mostly_on_a_monitor_that_goes_is_moved_whole() {
     let state = pila.wait("30 px on A", |s| {
         window_in(s, "b").unwrap()["geometry"]["x"] == 1250
     });
-    let placed = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let placed = geometry_in(&state, "b");
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
     let state = pila.wait("moved onto A", |s| {
         window_in(s, "b").unwrap()["geometry"]["x"] != 1250
     });
-    let (x, _, w, _) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (x, _, w, _) = geometry_in(&state, "b");
     assert!(x >= 0 && x + w <= 1280, "{x} {w}");
     pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
-    pila.wait("back where it was", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == placed
-    });
+    pila.wait("back where it was", |s| geometry_in(s, "b") == placed);
 }
 
 /// A window moved after its monitor went stays where it was put when the
@@ -442,15 +657,13 @@ fn a_window_moved_after_its_monitor_went_stays_where_it_was_put() {
     pila.wait("b on A", |s| window_in(s, "b").unwrap()["output"] == "A");
     pila.combo("Super+Left");
     let snapped = (0, BAR, 640, 800 - BAR);
-    pila.wait("b snapped left", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == snapped
-    });
+    pila.wait("b snapped left", |s| geometry_in(s, "b") == snapped);
     pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
     pila.wait("two outputs", |s| {
         s["outputs"].as_array().unwrap().len() == 2
     });
     pila.stays("b where it was put", Duration::from_millis(300), |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == snapped
+        geometry_in(s, "b") == snapped
     });
 }
 
@@ -504,17 +717,17 @@ fn a_maximized_window_on_an_unplugged_output_refits_and_restores_onto_another() 
     pila.wait_focus("b");
     pila.combo("Super+m");
     pila.wait("maximized on B", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == (1280, BAR, 1024, 768 - BAR)
+        geometry_in(s, "b") == (1280, BAR, 1024, 768 - BAR)
     });
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
     pila.wait("maximized on A", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+        geometry_in(s, "b") == (0, BAR, 1280, 800 - BAR)
     });
     pila.combo("Super+m");
     let state = pila.wait("restored", |s| {
         window_in(s, "b").unwrap()["geometry"]["w"] == 400
     });
-    let (x, y, w, h) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (x, y, w, h) = geometry_in(&state, "b");
     assert!(
         x >= 0 && x + w <= 1280 && y >= BAR && y + h <= 800,
         "{x},{y} {w}x{h}"
@@ -601,7 +814,7 @@ fn windows_opened_with_no_output_come_onto_the_next_one() {
             .all(|app| window_in(s, app).unwrap()["output"] == "OTHER")
     });
     let inside = |state: &Value, app: &str| {
-        let (x, y, w, h) = rect(&window_in(state, app).unwrap()["geometry"]);
+        let (x, y, w, h) = geometry_in(state, app);
         assert!(
             x >= 0 && y >= 0 && x + w <= 1024 && y + h <= 768,
             "{app}: {x},{y} {w}x{h}"
@@ -611,8 +824,7 @@ fn windows_opened_with_no_output_come_onto_the_next_one() {
     inside(&state, "before");
     assert_eq!(inside(&state, "plain").2, 500);
     let state = pila.wait("max and full fill OTHER", |s| {
-        rect(&window_in(s, "max").unwrap()["geometry"]).2 > 900
-            && rect(&window_in(s, "full").unwrap()["geometry"]) == (0, 0, 1024, 768)
+        geometry_in(s, "max").2 > 900 && geometry_in(s, "full") == (0, 0, 1024, 768)
     });
     inside(&state, "max");
     assert_eq!(window_in(&state, "max").unwrap()["maximized"], true);
@@ -800,7 +1012,7 @@ fn a_configuration_succeeds_before_the_heads_are_done() {
 fn a_layout_starting_left_of_the_origin_is_shifted_to_it() {
     let mut pila = TestPila::start_with(Options {
         outputs: Some("A:1280x800,B:1280x800".into()),
-        config: "[[window-rule]]\napp-id = \"b\"\ntitle-bar = false\nposition = [100, 100]\n"
+        config: "[[window-rule]]\napp-id = \"b\"\ntitle-bar = false\nopen-position = [100, 100]\n"
             .into(),
         ..Options::default()
     });
@@ -822,10 +1034,7 @@ fn a_layout_starting_left_of_the_origin_is_shifted_to_it() {
     let state = pila.settle();
     assert_eq!(rect(&state["outputs"][0]["geometry"]), (0, 0, 1280, 800));
     assert_eq!(rect(&state["outputs"][1]["geometry"]), (1280, 0, 1280, 800));
-    assert_eq!(
-        rect(&window_in(&state, "b").unwrap()["geometry"]),
-        (1380, 100, 400, 300)
-    );
+    assert_eq!(geometry_in(&state, "b"), (1380, 100, 400, 300));
     assert_eq!(
         (
             state["pointer"]["x"].as_f64(),
@@ -866,10 +1075,7 @@ fn a_layout_starting_left_of_the_origin_is_shifted_to_it() {
     let state = pila.settle();
     assert_eq!(rect(&state["outputs"][0]["geometry"]), (1280, 0, 1280, 800));
     assert_eq!(rect(&state["outputs"][1]["geometry"]), (0, 0, 1280, 800));
-    assert_eq!(
-        rect(&window_in(&state, "b").unwrap()["geometry"]),
-        (100, 100, 400, 300)
-    );
+    assert_eq!(geometry_in(&state, "b"), (100, 100, 400, 300));
     assert_eq!(
         (
             state["pointer"]["x"].as_f64(),
@@ -1092,6 +1298,60 @@ fn stopping_the_manager_finishes_it() {
     manager.stop();
     client.flush();
     client.wait_logged("zwlr_output_manager_v1", "Finished");
+}
+
+/// A head and a mode a client released (`release`, version 3) hear no
+/// more: the output changing afterwards reaches the client's manager alone,
+/// and the client stays connected.
+#[test]
+fn a_head_and_mode_released_by_their_client_hear_no_more() {
+    let mut pila = two_outputs();
+    let (client, own_manager) = manager(&pila);
+    let b = head(&client, "B");
+    let a = head(&client, "A");
+    mode(&client, &a, (1280, 800)).release();
+    b.release();
+    client.roundtrip();
+    let serial = last_serial(&client);
+    let heard = |client: &Client| client.events_of(&b).len();
+    let heard_before = heard(&client);
+
+    let (other, other_manager) = manager(&pila);
+    let config = configuration(&other, &other_manager);
+    config
+        .enable_head(&head(&other, "B"), &other.qh, "config_head".into())
+        .set_scale(2.0);
+    config.enable_head(&head(&other, "A"), &other.qh, "config_head".into());
+    config.apply();
+    other.flush();
+    other.wait_logged("config", "Succeeded");
+    pila.wait("B scaled", |s| s["outputs"][1]["scale"] == 2.0);
+    client.wait("a new serial", |s| {
+        serial_in(s).is_some_and(|n| n != serial)
+    });
+    assert_eq!(heard(&client), heard_before, "nothing to a released head");
+    client.roundtrip();
+    drop(own_manager);
+}
+
+/// A configuration head set after its configuration was applied changes
+/// nothing, and is no error: the configuration is used up.
+#[test]
+fn a_configuration_head_set_after_its_configuration_was_applied_changes_nothing() {
+    let mut pila = two_outputs();
+    let (client, manager) = manager(&pila);
+    let config = configuration(&client, &manager);
+    let a = config.enable_head(&head(&client, "A"), &client.qh, "config_head".into());
+    config.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+    config.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+    a.set_scale(2.0);
+    client.roundtrip();
+    pila.stays("A at scale 1", Duration::from_millis(200), |s| {
+        s["outputs"][0]["scale"] == 1.0
+    });
+    assert!(client.lock().error.is_none());
 }
 
 #[test]
@@ -1550,6 +1810,93 @@ fn a_tools_setting_stays_until_the_monitors_section_is_edited() {
     pila.wait("B at 1.25", |s| scale_of(s, "B") == 1.25);
 }
 
+/// When a head's mode list changes, wlr-output-management finishes the old
+/// (immutable) mode objects and advertises fresh ones rather than mutating old
+/// modes in place; a finished mode passed to `set_mode` is rejected.
+#[test]
+fn changing_a_heads_modes_finishes_the_old_modes_and_sends_new_ones() {
+    let mut pila = two_outputs();
+    let (client, manager) = manager(&pila);
+    let a = head(&client, "A");
+    let old_mode = mode(&client, &a, (1280, 800));
+    let old_events_before = client.events_of(&old_mode).len();
+    let serial_before = last_serial(&client);
+
+    pila.request(json!({
+        "cmd": "output_modes",
+        "name": "A",
+        "modes": [[1600, 900, 60_000], [1024, 768, 60_000]]
+    }));
+    client.wait("new done serial", |s| {
+        serial_in(s).is_some_and(|n| n != serial_before)
+    });
+
+    let old_after = client.events_of(&old_mode);
+    let added = &old_after[old_events_before..];
+    assert!(
+        added.iter().any(|e| e == "Finished"),
+        "old mode was not finished: {added:?}"
+    );
+    assert!(
+        !added.iter().any(|e| e.starts_with("Size ")),
+        "old mode was mutated in place: {added:?}"
+    );
+    let fresh = mode(&client, &a, (1600, 900));
+    assert_ne!(fresh.id(), old_mode.id(), "reused old mode resource");
+    let head_events = client.events_of(&a);
+    let fresh_id = format!("zwlr_output_mode_v1@{}", fresh.id().protocol_id());
+    assert!(
+        head_events
+            .iter()
+            .any(|e| e.starts_with("CurrentMode ") && e.contains(&fresh_id)),
+        "head current_mode not updated to fresh mode: {head_events:?}"
+    );
+
+    // Passing the finished mode to set_mode on a new configuration must fail
+    // with InvalidMode rather than indexing into the new mode list.
+    let cfg = configuration(&client, &manager);
+    let cfg_a = cfg.enable_head(&a, &client.qh, "config_head".into());
+    client.expect_error();
+    cfg_a.set_mode(&old_mode);
+    client.flush();
+    let error = client.wait_error();
+    let expected = format!(
+        "Protocol error {} on object zwlr_output_configuration_head_v1",
+        ConfigHeadError::InvalidMode as u32
+    );
+    assert!(error.contains(&expected), "{error}");
+}
+
+/// Editing an EDID-named `[[output]]` section while that monitor is
+/// disconnected still drops the saved tool override for it, so plugging it
+/// back in uses the edited section.
+#[test]
+fn editing_an_edid_outputs_section_while_disconnected_drops_its_saved_override() {
+    let mut pila = with_monitor_on("B", "[[output]]\nname = \"GSM 27GL850\"\nscale = 2.0\n");
+    pila.wait("the monitor at 2", |s| scale_of(s, "B") == 2.0);
+    let (client, manager) = manager(&pila);
+    let cfg = configuration(&client, &manager);
+    let setup = cfg.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+    setup.set_scale(1.5);
+    cfg.enable_head(&head(&client, "A"), &client.qh, "config_head".into());
+    cfg.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+    pila.wait("B at 1.5", |s| scale_of(s, "B") == 1.5);
+
+    // Unplug B, edit its EDID-named section while it's away, then plug it back in.
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("B gone", |s| s["outputs"].as_array().unwrap().len() == 1);
+    pila.write_config("[[output]]\nname = \"GSM 27GL850\"\nscale = 1.25\n");
+    assert!(pila.msg(&["action", "reload-config"]).status.success());
+    pila.request(json!({
+        "cmd": "output_add",
+        "spec": format!("B:1024x768{MONITOR}")
+    }));
+    pila.wait("B back", |s| s["outputs"].as_array().unwrap().len() == 2);
+    pila.wait("B at 1.25 after reconnect", |s| scale_of(s, "B") == 1.25);
+}
+
 #[test]
 fn clients_get_the_monitors_make_model_and_serial() {
     let mut pila = TestPila::start_with(Options {
@@ -1566,6 +1913,45 @@ fn clients_get_the_monitors_make_model_and_serial() {
     client.wait_logged("head", "Model { model: \"27GL850\" }");
     client.wait_logged("head", "SerialNumber { serial_number: \"ABC\" }");
     client.wait_logged("head", "Make { make: \"pila\" }");
+}
+
+/// A serial identifies a person's hardware, and logs get shared: clients are
+/// told it, the log isn't, neither as the monitor connects nor with the
+/// settings saved for it, taken or left out.
+#[test]
+fn a_monitors_serial_isnt_logged() {
+    const SERIAL: &str = "SECRET42";
+    let state_home = std::env::temp_dir().join(format!("pila-serial-{}", std::process::id()));
+    std::fs::create_dir_all(state_home.join("pila")).unwrap();
+    let saved = json!({ "monitor-sets": {
+        format!("B GSM 27GL850 {SERIAL}"): { "B": { "name": "B", "scale": 1.5 } },
+        format!("C GSM 27GL850 {SERIAL}"): { "C": { "name": "C", "scale": 99.0 } },
+    }});
+    std::fs::write(state_home.join("pila/outputs.json"), saved.to_string()).unwrap();
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some(format!("B:1024x768=GSM/27GL850/{SERIAL}")),
+        env: vec![("XDG_STATE_HOME".into(), state_home.display().to_string())],
+        ..Options::default()
+    });
+    pila.wait("B at 1.5", |s| scale_of(s, "B") == 1.5);
+    let (client, _manager) = manager(&pila);
+    client.wait_logged(
+        "head",
+        &format!("SerialNumber {{ serial_number: \"{SERIAL}\" }}"),
+    );
+    let log = pila.log();
+    // What would have it, there to be checked.
+    for message in [
+        "Creating new Output",
+        "monitor settings saved for these monitors",
+        "saved monitor settings left out",
+    ] {
+        assert!(log.contains(message), "{message:?} isn't in the log: {log}");
+    }
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(SERIAL)).collect();
+    assert!(lines.is_empty(), "the serial is logged: {lines:#?}");
+    drop(pila);
+    let _ = std::fs::remove_dir_all(&state_home);
 }
 
 // --- Power and gamma -------------------------------------------------------------
@@ -1728,9 +2114,10 @@ fn memfd(data: &[u8]) -> std::os::fd::OwnedFd {
 fn memfd_at_end(data: &[u8]) -> std::os::fd::OwnedFd {
     use std::io::Write;
     use std::os::fd::FromRawFd;
-    // SAFETY: a new fd, owned by the File.
+    // SAFETY: a name and flags, as memfd_create wants.
     let fd = unsafe { libc::memfd_create(c"ramp".as_ptr(), libc::MFD_CLOEXEC) };
     assert!(fd >= 0);
+    // SAFETY: just made, and owned by the File alone.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     file.write_all(data).unwrap();
     file.into()
@@ -1808,6 +2195,51 @@ fn a_click_wakes_the_monitors_and_does_nothing_else() {
     pila.wait("every monitor on", |s| powered(s) == [true, true]);
     app.roundtrip();
     assert_eq!(app.buttons().len(), buttons, "{:?}", app.buttons());
+}
+
+/// The one monitor turned off is unplugged, and the laptop's own screen
+/// comes on in its place: with nothing left to wake, the next key is the
+/// app's.
+#[test]
+fn a_key_with_no_monitor_left_to_wake_reaches_the_app() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("eDP-1:1280x800,DP-1:1920x1080".into()),
+        ..Options::default()
+    });
+    lid(&mut pila, true);
+    pila.wait("eDP-1 off", |s| !enabled(s, "eDP-1"));
+    let app = pila.client();
+    app.window("app").create();
+    pila.wait_focus("app");
+    pila.msg(&["action", "power-off-monitors"]);
+    pila.wait("DP-1 dark", |s| powered(s) == [false, false]);
+    pila.request(json!({ "cmd": "output_remove", "name": "DP-1" }));
+    pila.wait("eDP-1 lit", |s| powered(s) == [true]);
+    pila.settle();
+    app.roundtrip();
+    pila.key("a");
+    app.wait("the key", |s| {
+        s.events.iter().any(|e| matches!(e, Ev::Key { .. }))
+    });
+}
+
+/// Every monitor dark as they didn't come on with the input that should have
+/// woken them: the next key tries again, or nothing would light them.
+#[test]
+fn monitors_that_didnt_wake_are_tried_again_by_the_next_key() {
+    let mut pila = TestPila::start_with(Options {
+        config: "[bindings]\n\"Mod+x\" = \"power-off-monitors\"\n".into(),
+        ..Options::default()
+    });
+    pila.combo("Super+x");
+    pila.wait("the monitor off", |s| powered(s) == [false]);
+    pila.request(json!({ "cmd": "power_fail_next" }));
+    pila.key("a");
+    pila.stays("the monitor off", Duration::from_millis(100), |s| {
+        powered(s) == [false]
+    });
+    pila.key("a");
+    pila.wait("the monitor on", |s| powered(s) == [true]);
 }
 
 #[test]
@@ -2067,8 +2499,8 @@ fn a_configuration_made_before_the_outputs_changed_is_cancelled() {
 /// too (where it comes back), rather than staying where B was, off it.
 #[test]
 fn windows_follow_their_output_when_it_moves() {
-    let rules = "[[window-rule]]\napp-id = \"b\"\ntitle-bar = false\nposition = [100, 100]\n\
-                 [[window-rule]]\napp-id = \"c\"\ntitle-bar = false\nposition = [220, 200]\n";
+    let rules = "[[window-rule]]\napp-id = \"b\"\ntitle-bar = false\nopen-position = [100, 100]\n\
+                 [[window-rule]]\napp-id = \"c\"\ntitle-bar = false\nopen-position = [220, 200]\n";
     let mut pila = TestPila::start_with(Options {
         outputs: Some("A:1280x800,B:1024x768".into()),
         config: rules.into(),
@@ -2088,8 +2520,7 @@ fn windows_follow_their_output_when_it_moves() {
     });
     pila.write_config(&format!("{rules}[[output]]\nname = \"A\"\nscale = 2\n"));
     pila.wait("b moved with B", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == (740, 100, 400, 300)
-            && window_in(s, "b").unwrap()["output"] == "B"
+        geometry_in(s, "b") == (740, 100, 400, 300) && window_in(s, "b").unwrap()["output"] == "B"
     });
     pila.combo("Super+Tab");
     pila.wait("c back where it was on B", |s| {
@@ -2105,7 +2536,7 @@ fn windows_follow_their_output_when_it_moves() {
 fn a_title_bar_stays_inside_an_output_that_shrinks() {
     let mut pila = TestPila::start_with(Options {
         outputs: Some("A:1280x800,B:1024x768".into()),
-        config: "[[window-rule]]\napp-id = \"b\"\nposition = [300, 100]\n".into(),
+        config: "[[window-rule]]\napp-id = \"b\"\nopen-position = [300, 100]\n".into(),
         ..Options::default()
     });
     pila.move_to(1500.0, 300.0);
@@ -2117,7 +2548,7 @@ fn a_title_bar_stays_inside_an_output_that_shrinks() {
     set_scale_with_a_tool(&mut pila, "B", 2.0);
     // B is 512 wide now: b's right edge on it.
     pila.wait("b back inside B", |s| {
-        rect(&window_in(s, "b").unwrap()["geometry"]) == (1280 + 512 - 400, 100 + BAR, 400, 300)
+        geometry_in(s, "b") == (1280 + 512 - 400, 100 + BAR, 400, 300)
     });
 }
 
@@ -2166,4 +2597,175 @@ fn a_config_that_turns_every_output_off_keeps_one_on_and_says_so() {
         .map(|o| o["name"].as_str().unwrap())
         .collect();
     assert_eq!(on, ["A"], "{}", state["outputs"]);
+}
+
+/// A fullscreen window moved off an unplugged monitor returns fullscreen to
+/// that monitor when it's plugged back in (`FullscreenOn` isn't left stuck
+/// on the fallback monitor).
+#[test]
+fn a_fullscreen_window_returns_to_its_monitor_when_it_comes_back() {
+    let mut pila = two_outputs();
+    pila.move_to(1500.0, 300.0);
+    let client = pila.client();
+    client.window("b").size(400, 300).create();
+    pila.wait_focus("b");
+    pila.combo("Super+f");
+    pila.wait("fullscreen on B", |s| {
+        geometry_in(s, "b") == (1280, 0, 1024, 768)
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("fullscreen on A", |s| {
+        geometry_in(s, "b") == (0, 0, 1280, 800)
+    });
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("back fullscreen on B", |s| {
+        let b = window_in(s, "b").unwrap();
+        b["fullscreen"] == true && rect(&b["geometry"]) == (1280, 0, 1024, 768)
+    });
+}
+
+/// A snapped window's saved pre-snap geometry follows output removal, output
+/// layout shifts, and `move-to-output` (even across fullscreen) so unsnapping
+/// doesn't send it off-screen or back to the old output.
+#[test]
+fn a_snapped_window_keeps_its_restore_geometry_across_output_changes() {
+    // 1. Snapped on B, B unplugs -> refits on A -> unsnapping stays on A.
+    {
+        let mut pila = two_outputs();
+        pila.move_to(1500.0, 300.0);
+        let client = pila.client();
+        client.window("b").size(400, 300).create();
+        pila.wait_focus("b");
+        pila.combo("Super+Left");
+        pila.wait("snapped on B", |s| {
+            geometry_in(s, "b") == (1280, BAR, 512, 768 - BAR)
+        });
+        pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+        pila.wait("snapped on A", |s| {
+            geometry_in(s, "b") == (0, BAR, 640, 800 - BAR)
+        });
+        pila.combo("Super+Left");
+        let state = pila.wait("unsnapped", |s| {
+            let b = window_in(s, "b").unwrap();
+            b["snapped"].is_null() && b["geometry"]["w"] == 400
+        });
+        let (x, y, w, h) = geometry_in(&state, "b");
+        assert!(
+            x >= 0 && x + w <= 1280 && y >= BAR && y + h <= 800,
+            "unsnapped on A: {x},{y} {w}x{h}"
+        );
+    }
+
+    // 2. Snapped on B while A at (0,0) unplugs (shifting B to (0,0)) ->
+    //    unsnapping stays on B, not at B's old x >= 1280.
+    {
+        let mut pila = two_outputs();
+        pila.move_to(1500.0, 300.0);
+        let client = pila.client();
+        client.window("b").size(400, 300).create();
+        pila.wait_focus("b");
+        pila.combo("Super+Left");
+        pila.wait("snapped on B", |s| {
+            geometry_in(s, "b") == (1280, BAR, 512, 768 - BAR)
+        });
+        pila.request(json!({ "cmd": "output_remove", "name": "A" }));
+        pila.wait("B at origin", |s| {
+            geometry_in(s, "b") == (0, BAR, 512, 768 - BAR)
+        });
+        pila.combo("Super+Left");
+        let state = pila.wait("unsnapped on shifted B", |s| {
+            let b = window_in(s, "b").unwrap();
+            b["snapped"].is_null() && b["geometry"]["w"] == 400
+        });
+        let (x, y, w, h) = geometry_in(&state, "b");
+        assert!(
+            x >= 0 && x + w <= 1024 && y >= BAR && y + h <= 768,
+            "unsnapped on B: {x},{y} {w}x{h}"
+        );
+    }
+
+    // 3. Snapped on A -> fullscreen -> move-to-output B -> unfullscreen ->
+    //    unsnap: restores on B, not back on A.
+    {
+        let mut pila = two_outputs();
+        pila.move_to(300.0, 300.0);
+        let client = pila.client();
+        client.window("a").size(400, 300).create();
+        pila.wait_focus("a");
+        pila.combo("Super+Left");
+        pila.wait("snapped on A", |s| {
+            window_in(s, "a").unwrap()["snapped"] == "left"
+        });
+        pila.combo("Super+f");
+        pila.wait("fullscreen on A", |s| {
+            geometry_in(s, "a") == (0, 0, 1280, 800)
+        });
+        pila.combo("Super+Shift+o");
+        pila.wait("fullscreen on B", |s| {
+            geometry_in(s, "a") == (1280, 0, 1024, 768)
+        });
+        pila.combo("Super+f");
+        pila.wait("resnapped on B", |s| {
+            let a = window_in(s, "a").unwrap();
+            a["snapped"] == "left" && rect(&a["geometry"]) == (1280, BAR, 512, 768 - BAR)
+        });
+        pila.combo("Super+Left");
+        let state = pila.wait("unsnapped on B", |s| {
+            let a = window_in(s, "a").unwrap();
+            a["snapped"].is_null() && a["geometry"]["w"] == 400
+        });
+        let (x, y, w, h) = geometry_in(&state, "a");
+        assert!(
+            x >= 1280 && x + w <= 1280 + 1024 && y >= BAR && y + h <= 768,
+            "unsnapped on B: {x},{y} {w}x{h}"
+        );
+    }
+}
+
+/// Editing a monitor's section leaves alone what a tool set for another one
+/// that doesn't say which it is (no EDID), though the edited one was once on
+/// its connector.
+#[test]
+fn editing_a_section_keeps_a_tools_setting_of_a_monitor_without_edid() {
+    let mut pila = with_monitor_on("B", "[[output]]\nname = \"GSM 27GL850\"\nscale = 2.0\n");
+    pila.wait("the monitor at 2", |s| scale_of(s, "B") == 2.0);
+    let scale_b = |pila: &mut TestPila, scale: f64| {
+        let (client, manager) = manager(pila);
+        let cfg = configuration(&client, &manager);
+        let setup = cfg.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+        setup.set_scale(scale);
+        cfg.enable_head(&head(&client, "A"), &client.qh, "config_head".into());
+        cfg.apply();
+        client.flush();
+        client.wait_logged("config", "Succeeded");
+        pila.wait("B's new scale", |s| scale_of(s, "B") == scale);
+    };
+    scale_b(&mut pila, 1.5);
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.request(json!({ "cmd": "output_add", "spec": "B:1024x768" }));
+    pila.wait("another B", |s| s["outputs"].as_array().unwrap().len() == 2);
+    scale_b(&mut pila, 1.75);
+    pila.write_config("[[output]]\nname = \"GSM 27GL850\"\nscale = 1.25\n");
+    assert!(pila.msg(&["action", "reload-config"]).status.success());
+    assert_eq!(scale_of(&pila.settle(), "B"), 1.75);
+}
+
+/// A tool that wants no more events (`stop`) can still finish the
+/// configuration it was building, modes included.
+#[test]
+fn a_configuration_goes_on_after_its_manager_stops() {
+    let mut pila = two_outputs();
+    let (client, manager) = manager(&pila);
+    let a = head(&client, "A");
+    let b = head(&client, "B");
+    let extra = mode(&client, &a, (1024, 768));
+    let cfg = configuration(&client, &manager);
+    let setup = cfg.enable_head(&a, &client.qh, "config_head".into());
+    cfg.enable_head(&b, &client.qh, "config_head".into());
+    manager.stop();
+    setup.set_mode(&extra);
+    cfg.apply();
+    client.flush();
+    client.wait_logged("config", "Succeeded");
+    pila.wait("A's new mode", |s| s["outputs"][0]["mode"]["w"] == 1024);
 }

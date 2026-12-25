@@ -8,7 +8,8 @@
 //!   a pixel wider, to follow the curve. Square where the corners' shaders
 //!   didn't compile.
 //! - The accent, `snap-preview` made opaque (`accent`): what's selected sits
-//!   on a block of it.
+//!   on a block of it, its text in whichever reads better there
+//!   (`on_accent`).
 //! - The dim a modal one draws over every output (`DIM`, `dim`).
 //! - Their content image (`Item`, `TextKey`, `draw_text`, `ContentImage`):
 //!   texts and keycaps drawn on a thread into one image the size of the
@@ -37,6 +38,7 @@ use smithay::{
 };
 use tracing::warn;
 
+use crate::render::Canvas;
 use crate::{
     config::{Colors, Config},
     render::PilaRenderElement,
@@ -131,6 +133,35 @@ pub fn accent(colors: &Colors) -> [f32; 4] {
     opaque(colors.snap_preview)
 }
 
+/// What's written on the accent: `hover-icon`, or the panel's own
+/// `bar-inactive` on a light accent, whichever reads better.
+pub fn on_accent(colors: &Colors) -> [f32; 3] {
+    let [r, g, b, _] = accent(colors);
+    let [dr, dg, db, _] = opaque(colors.bar_inactive);
+    let (light, dark) = (colors.hover_icon, [dr, dg, db]);
+    if contrast(dark, [r, g, b]) > contrast(light, [r, g, b]) {
+        dark
+    } else {
+        light
+    }
+}
+
+/// WCAG's contrast ratio of two opaque colors: 1 to 21.
+pub fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let luminance = |c: [f32; 3]| {
+        let [r, g, b] = c.map(|v| {
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (l1, l2) = (luminance(a), luminance(b));
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
 /// A panel's background and border, kept between frames: an unchanged
 /// panel adds no damage.
 #[derive(Default)]
@@ -158,9 +189,9 @@ pub fn frame(
     rect: Rectangle<i32, Logical>,
     rounding: Shape,
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> [PilaRenderElement; 2] {
+    let Canvas { origin, scale } = canvas;
     let background = solid_buffer(
         &mut buffers.background,
         rect.size,
@@ -216,17 +247,15 @@ pub fn unarmed_veil<K: Eq + std::hash::Hash>(
     key: K,
     rect: Rectangle<i32, Logical>,
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> PilaRenderElement {
     let background = opaque(colors.bar_inactive);
-    keyed_solid(buffers, key, rect, background, VEIL_ALPHA, origin, scale)
+    keyed_solid(buffers, key, rect, background, VEIL_ALPHA, canvas)
 }
 
 /// `elements` of a modal panel (`modal_elements`) with its consent control
 /// at `rect` veiled in front until it's `armed`: where the panel is drawn
 /// (`here`, its output) once its text is in.
-#[allow(clippy::too_many_arguments)]
 pub fn veil_until_armed(
     elements: &mut Vec<PilaRenderElement>,
     armed: bool,
@@ -234,18 +263,10 @@ pub fn veil_until_armed(
     here: bool,
     rect: Rectangle<i32, Logical>,
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) {
     if !armed && here && elements.len() > 1 {
-        let veil = unarmed_veil(
-            &mut buffers.solids,
-            "consent-veil",
-            rect,
-            colors,
-            origin,
-            scale,
-        );
+        let veil = unarmed_veil(&mut buffers.solids, "consent-veil", rect, colors, canvas);
         elements.insert(0, veil);
     }
 }
@@ -369,7 +390,7 @@ pub fn button_label(
 }
 
 /// The labels of a dialog's two buttons (`buttons`): the primary's on the
-/// accent, the secondary's in the text's color.
+/// accent (`on_accent`), the secondary's in the text's color.
 pub fn button_labels(
     panel: Rectangle<i32, Logical>,
     (primary, primary_label): (Rectangle<i32, Logical>, &str),
@@ -377,7 +398,7 @@ pub fn button_labels(
     colors: &Colors,
 ) -> [Item; 2] {
     [
-        button_label(panel, primary, primary_label, colors.hover_icon),
+        button_label(panel, primary, primary_label, on_accent(colors)),
         button_label(panel, secondary, secondary_label, text_colors(colors).0),
     ]
 }
@@ -411,7 +432,10 @@ impl ModalText {
 /// A modal dialog's elements for the output `output_name` at `output_geo`,
 /// front to back: on its output `on`, once its text is drawn, the panel at
 /// `rect` (its text, `solids`, its frame); the dim on every output.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the panel's buffers, shape and contents, and the output"
+)]
 pub fn modal_elements(
     renderer: &mut GlesRenderer,
     buffers: &mut ModalBuffers,
@@ -424,19 +448,15 @@ pub fn modal_elements(
     output_geo: Rectangle<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
-    let origin = output_geo.loc;
-    let dim = dim(
-        &mut buffers.dims,
-        output_name,
-        output_geo,
-        1.0,
-        origin,
+    let canvas = Canvas {
+        origin: output_geo.loc,
         scale,
-    );
+    };
+    let dim = dim(&mut buffers.dims, output_name, output_geo, 1.0, canvas);
     let Some(text) = buffers.text.as_mut().filter(|_| output_name == on) else {
         return vec![dim];
     };
-    let solids = self::solids(renderer, &mut buffers.solids, solids, origin, scale);
+    let solids = self::solids(renderer, &mut buffers.solids, solids, canvas);
     let mut elements = body(
         renderer,
         text,
@@ -444,8 +464,7 @@ pub fn modal_elements(
         &mut buffers.frame,
         (rect, rounding),
         colors,
-        origin,
-        scale,
+        canvas,
     );
     elements.push(dim);
     elements
@@ -455,7 +474,6 @@ pub fn modal_elements(
 /// text, shown at the panel's size (smaller than drawn where it was shrunk
 /// to fit its output), what goes `between` (its buttons' solids), and its
 /// frame.
-#[allow(clippy::too_many_arguments)]
 pub fn body(
     renderer: &mut GlesRenderer,
     text: &mut ContentImage,
@@ -463,13 +481,10 @@ pub fn body(
     frame_buffers: &mut FrameBuffers,
     (rect, rounding): (Rectangle<i32, Logical>, Shape),
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
-    let mut elements: Vec<PilaRenderElement> = text
-        .element(renderer, rect, origin, scale)
-        .into_iter()
-        .collect();
+    let mut elements: Vec<PilaRenderElement> =
+        text.element(renderer, rect, canvas).into_iter().collect();
     elements.extend(between);
     elements.extend(frame(
         renderer,
@@ -477,8 +492,7 @@ pub fn body(
         rect,
         rounding,
         colors,
-        origin,
-        scale,
+        canvas,
     ));
     elements
 }
@@ -487,7 +501,10 @@ pub fn body(
 /// at `at` (global), drawn relative to `origin`: its texture kept in
 /// `cache` under `key` (which says what it shows, at what scale). None until
 /// the fonts have loaded; then the next frame draws it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the label's cache key, text, color and size, and where it's drawn"
+)]
 pub fn label<K: Eq + std::hash::Hash>(
     renderer: &mut GlesRenderer,
     cache: &mut HashMap<K, MemoryRenderBuffer>,
@@ -496,9 +513,9 @@ pub fn label<K: Eq + std::hash::Hash>(
     color: [f32; 3],
     (width, height): (i32, i32),
     at: Point<i32, Logical>,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Option<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let buffer_scale = crate::scale::buffer_scale(scale);
     let buffer = match cache.entry(key) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -527,9 +544,9 @@ pub fn solids(
     renderer: &mut GlesRenderer,
     buffers: &mut HashMap<&'static str, SolidColorBuffer>,
     solids: impl IntoIterator<Item = Solid>,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     solids
         .into_iter()
         .map(|(name, rect, color, shape)| {
@@ -569,10 +586,9 @@ pub fn dim(
     name: &str,
     geo: Rectangle<i32, Logical>,
     alpha: f32,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> PilaRenderElement {
-    keyed_solid(dims, name.to_string(), geo, DIM, alpha, origin, scale)
+    keyed_solid(dims, name.to_string(), geo, DIM, alpha, canvas)
 }
 
 /// A square-cornered solid at `rect` (global) in `color` at `alpha`, drawn
@@ -583,9 +599,9 @@ pub fn keyed_solid<K: Eq + std::hash::Hash>(
     rect: Rectangle<i32, Logical>,
     color: [f32; 4],
     alpha: f32,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> PilaRenderElement {
+    let Canvas { origin, scale } = canvas;
     let buffer = buffers
         .entry(key)
         .or_insert_with(|| SolidColorBuffer::new(rect.size, color));
@@ -759,7 +775,10 @@ pub fn footer(note: &str, y: i32, width: i32, colors: &Colors) -> Item {
 
 /// A keycap `cap_w` wide at (`x`, `y`) (physical pixels) with `text` on
 /// it: its fill inside an edge a pixel wide.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a keycap's pixels: the image, the text, its box and colors"
+)]
 fn draw_cap(
     pixels: &mut [u8],
     width: i32,
@@ -984,10 +1003,9 @@ impl crate::Pila {
         // Texts its layout didn't find measured: once they are, it's laid
         // out and drawn again.
         self.measure_missing_texts();
-        if drawn.is_some_and(|image| image.key == key) || pending(self).as_ref() == Some(&key) {
+        if !to_draw(&key, drawn.map(|image| &image.key), pending(self)) {
             return;
         }
-        *pending(self) = Some(key.clone());
         let job = key.clone();
         let what = thread.to_string();
         let started = self.off_loop(
@@ -1017,6 +1035,21 @@ impl crate::Pila {
             *pending(self) = None;
         }
     }
+}
+
+/// Whether `key` is to be drawn, neither `drawn` nor `pending` (on its way)
+/// already: then it's what's pending. Something else on its way when `key` is
+/// what's drawn isn't wanted any more: it mustn't replace it once it's back.
+fn to_draw<K: Clone + PartialEq>(key: &K, drawn: Option<&K>, pending: &mut Option<K>) -> bool {
+    if drawn == Some(key) {
+        *pending = None;
+        return false;
+    }
+    if pending.as_ref() == Some(key) {
+        return false;
+    }
+    *pending = Some(key.clone());
+    true
 }
 
 /// `key`'s items drawn into one image. On a thread: shaping and rasterizing
@@ -1120,9 +1153,9 @@ impl ContentImage {
         &mut self,
         renderer: &mut GlesRenderer,
         rect: Rectangle<i32, Logical>,
-        origin: Point<i32, Logical>,
-        scale: Scale<f64>,
+        canvas: Canvas,
     ) -> Option<PilaRenderElement> {
+        let Canvas { origin, scale } = canvas;
         let (width, height) = self.key.size;
         let text_scale = self.key.scale;
         let pixels = &mut self.pixels;
@@ -1159,6 +1192,45 @@ impl ContentImage {
 
 #[cfg(test)]
 mod tests {
+    /// A tab gone to and back from before its text was drawn: what's on its
+    /// way isn't wanted any more, and mustn't replace the first's.
+    #[test]
+    fn going_back_to_whats_drawn_forgets_whats_on_its_way() {
+        let mut pending = None;
+        assert!(super::to_draw(&"b", Some(&"a"), &mut pending));
+        assert_eq!(pending, Some("b"));
+        assert!(!super::to_draw(&"b", Some(&"a"), &mut pending), "asked");
+        assert_eq!(pending, Some("b"));
+        assert!(!super::to_draw(&"a", Some(&"a"), &mut pending), "drawn");
+        assert_eq!(pending, None);
+    }
+
+    /// With the default colors, the panels' texts read (WCAG's 4.5:1) and
+    /// what's selected stands out from the panel (3:1).
+    #[test]
+    fn panels_read_with_the_default_colors() {
+        let colors = crate::config::Config::default().colors;
+        let rgb = |[r, g, b, _]: [f32; 4]| [r, g, b];
+        let panel = rgb(super::opaque(colors.bar_inactive));
+        let accent = rgb(super::accent(&colors));
+        let (text, dimmed, heading) = super::text_colors(&colors);
+        for (what, color, on, least) in [
+            ("text", text, panel, 4.5),
+            ("dimmed text", dimmed, panel, 4.5),
+            ("a heading", heading, panel, 4.5),
+            (
+                "what's on the accent",
+                super::on_accent(&colors),
+                accent,
+                4.5,
+            ),
+            ("the accent", accent, panel, 3.0),
+        ] {
+            let ratio = super::contrast(color, on);
+            assert!(ratio >= least, "{what}: {ratio:.2}:1, under {least}:1");
+        }
+    }
+
     /// The lines across a panel grow it, by the widest's overflow; a
     /// button's label (in the right half) and a text not measured don't.
     #[test]

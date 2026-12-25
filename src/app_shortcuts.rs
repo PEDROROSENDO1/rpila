@@ -22,6 +22,7 @@
 //! and every output is dimmed under it.
 
 use crate::i18n::{tr, tr_with};
+use crate::render::Canvas;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -493,15 +494,18 @@ impl Pila {
         self.ask_app_shortcuts(session, app, rows, None);
     }
 
-    /// `rows` with the keys Pila's bindings or another session's shortcuts
-    /// have taken away (left unset).
+    /// `rows` with the keys Pila's bindings, another session's shortcuts or
+    /// a row before have taken away (left unset).
     fn free_keys(&self, mut rows: Vec<Bound>, session: &str) -> Vec<Bound> {
+        let mut given: Vec<KeyCombo> = Vec::new();
         for row in &mut rows {
-            if row
-                .keys
-                .is_some_and(|keys| self.keys_taken(&keys, session).is_some())
-            {
+            let Some(keys) = row.keys else {
+                continue;
+            };
+            if given.contains(&keys) || self.keys_taken(&keys, session).is_some() {
                 row.keys = None;
+            } else {
+                given.push(keys);
             }
         }
         rows
@@ -572,6 +576,15 @@ impl Pila {
         self.app_shortcuts.panel.is_some()
     }
 
+    /// Whether the app the panel asks for gave up
+    /// (`portal::Request::GivenUp`).
+    pub(crate) fn app_shortcuts_given_up(&self) -> bool {
+        let panel = self.app_shortcuts.panel.as_ref();
+        panel
+            .and_then(|panel| panel.reply.as_ref())
+            .is_some_and(|reply| reply.given_up())
+    }
+
     fn take_app_shortcuts_panel(&mut self) -> Option<Panel> {
         let panel = self.app_shortcuts.panel.take()?;
         self.app_shortcuts.text.reset();
@@ -595,9 +608,11 @@ impl Pila {
 
     /// Save (Enter): the keys are bound, and remembered for the app.
     fn save_app_shortcuts(&mut self) {
-        let Some(panel) = self.take_app_shortcuts_panel() else {
+        let Some(mut panel) = self.take_app_shortcuts_panel() else {
             return;
         };
+        // Those another app bound while it was open are that app's.
+        panel.rows = self.free_keys(panel.rows, &panel.session);
         let Some(session) = self
             .app_shortcuts
             .sessions
@@ -762,6 +777,14 @@ impl Pila {
         true
     }
 
+    /// Release any held portal global shortcuts (`Deactivated` for each), e.g.
+    /// when synthetic key releases clear keyboard state on nested focus loss.
+    pub(crate) fn release_all_app_shortcuts(&mut self) {
+        for (_, shortcut) in std::mem::take(&mut self.app_shortcuts.held) {
+            self.emit_app_shortcut(&shortcut, Signal::Deactivated);
+        }
+    }
+
     fn emit_app_shortcut(&mut self, (session, id): &(String, String), signal: Signal) {
         let Some(connection) = self.screencast.portal.clone() else {
             return;
@@ -769,21 +792,31 @@ impl Pila {
         debug!(session, id, ?signal, "portal: shortcut");
         let timestamp = self.clock.now();
         let millis = Into::<std::time::Duration>::into(timestamp).as_millis() as u64;
-        let sender = self.app_shortcuts.signals.get_or_insert_with(|| {
-            let (sender, receiver) = std::sync::mpsc::channel::<(String, String, Signal, u64)>();
-            let spawned = std::thread::Builder::new()
-                .name("pila-shortcut-signals".into())
-                .spawn(move || {
-                    for (session, id, signal, millis) in receiver {
-                        crate::portal::emit_shortcut(&connection, &session, &id, signal, millis);
-                    }
-                });
-            if let Err(err) = spawned {
-                warn!(?err, "can't send apps' shortcuts");
+        let mut emitted = (session.clone(), id.clone(), signal, millis);
+        if let Some(sender) = &self.app_shortcuts.signals {
+            match sender.send(emitted) {
+                Ok(()) => return,
+                // The thread is gone (it can't panic, but if it did): a new one.
+                Err(std::sync::mpsc::SendError(unsent)) => emitted = unsent,
             }
-            sender
-        });
-        let _ = sender.send((session.clone(), id.clone(), signal, millis));
+        }
+        let (sender, receiver) = std::sync::mpsc::channel::<(String, String, Signal, u64)>();
+        let spawned = std::thread::Builder::new()
+            .name("pila-shortcut-signals".into())
+            .spawn(move || {
+                for (session, id, signal, millis) in receiver {
+                    crate::portal::emit_shortcut(&connection, &session, &id, signal, millis);
+                }
+            });
+        // Kept only with a thread behind it, so that the next one tries again.
+        if let Err(err) = spawned {
+            warn!(?err, "can't send apps' shortcuts");
+            self.app_shortcuts.signals = None;
+            return;
+        }
+        // The receiver is alive: the thread just took it.
+        let _ = sender.send(emitted);
+        self.app_shortcuts.signals = Some(sender);
     }
 
     /// The panel for `Pila::scene`, while it asks.
@@ -863,6 +896,9 @@ impl Pila {
                     "panel": rect(view.layout.panel),
                     "save": rect(view.layout.save),
                     "cancel": rect(view.layout.cancel),
+                    // The rows shown, from the `first`th.
+                    "row_rects": view.layout.rows.iter().map(|r| rect(*r)).collect::<Vec<_>>(),
+                    "first": view.layout.first,
                     "text": view.buffers.borrow().text.is_some(),
                     "armed": view.armed,
                 })
@@ -881,6 +917,7 @@ impl Pila {
 /// The panel's texts, at places from its top-left.
 fn items(panel: &Panel, layout: &Layout, colors: &Colors) -> Vec<Item> {
     let (text, dimmed, _) = panel::text_colors(colors);
+    let on_accent = panel::on_accent(colors);
     let width = layout.panel.size.w;
     let title = match &panel.app {
         Some(app) => tr_with("Shortcuts for {app}", &[("app", app)]),
@@ -902,6 +939,12 @@ fn items(panel: &Panel, layout: &Layout, colors: &Colors) -> Vec<Item> {
     {
         let y = ROWS_AT + (i - layout.first) as i32 * ROW;
         let keys_at = keys_at(width);
+        // The selected row's on the accent.
+        let (text, dimmed) = if i == panel.selected {
+            (on_accent, on_accent)
+        } else {
+            (text, dimmed)
+        };
         items.push(Item::Text {
             text: row.description.clone(),
             at: (panel::PADDING, y),
@@ -976,8 +1019,10 @@ pub fn elements(
         output_name == view.output,
         layout.save,
         colors,
-        output_geo.loc,
-        scale,
+        Canvas {
+            origin: output_geo.loc,
+            scale,
+        },
     );
     elements
 }
@@ -1011,6 +1056,61 @@ mod tests {
         assert_eq!(parse_trigger(""), None);
         // A NUL in a name: xkbcommon can't look it up (it panicked).
         assert_eq!(parse_trigger("CTRL+a\0"), None);
+    }
+
+    /// Each modifier by each name the specification and apps use, any case;
+    /// written back in its order.
+    #[test]
+    fn every_modifier_reads_by_each_of_its_names() {
+        let combo = parse_trigger("control+Alt+super+shift+Print").unwrap();
+        assert!(combo.mods.ctrl && combo.mods.alt && combo.mods.logo && combo.mods.shift);
+        assert_eq!(
+            format_trigger(&combo).as_deref(),
+            Some("SHIFT+CTRL+ALT+LOGO+Print")
+        );
+        assert_eq!(parse_trigger("CTRL+"), None, "no key");
+        assert_eq!(
+            parse_trigger(" ALT + F1 ").unwrap().trigger,
+            Trigger::Key(Keysym::F1)
+        );
+    }
+
+    /// A wheel step is a binding's trigger, never an app's shortcut, nor
+    /// something the specification can write.
+    #[test]
+    fn a_wheel_step_is_no_app_shortcut() {
+        let wheel = KeyCombo {
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            trigger: Trigger::Wheel(crate::config::WheelDirection::Up),
+        };
+        assert_eq!(format_trigger(&wheel), None);
+        assert!(!assignable(&wheel));
+        let modifier = KeyCombo {
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            trigger: Trigger::Key(Keysym::Alt_L),
+        };
+        assert!(!assignable(&modifier), "a modifier alone");
+    }
+
+    /// The store's file: by app, then by shortcut id; without its key,
+    /// empty; not JSON, an error (read as empty, and logged).
+    #[test]
+    fn the_store_reads_by_app_then_id() {
+        let store =
+            parse_store(r#"{"apps": {"org.example.Talk": {"talk": "CTRL+F12", "mute": ""}}}"#)
+                .unwrap();
+        assert_eq!(store["org.example.Talk"]["talk"], "CTRL+F12");
+        assert_eq!(store["org.example.Talk"]["mute"], "");
+        assert_eq!(remembered_keys(&store["org.example.Talk"]["mute"]), None);
+        assert!(parse_store(r#"{"other": {}}"#).unwrap().is_empty());
+        assert!(parse_store("not json").is_err());
+        assert!(parse_store(r#"{"apps": {"x": "not a map"}}"#).is_err());
     }
 
     #[test]

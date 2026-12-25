@@ -28,10 +28,11 @@ Usage: pila [-c|--command <CMD> [--quit-with-command]] [--config <FILE>]
        pila msg [--json] <request>    (pila msg --help)
 
 Options:
-  -c, --command <CMD>   Shell command to run at startup, instead of the
-                        config's autostart
+  -c, --command <CMD>   Shell command to run at startup, after the config
+                        file's own autostart (not the example's default)
   --quit-with-command   Quit when that command exits, with its exit status
-                        (128 and the signal's number if a signal ended it):
+                        (128 and the signal's number if a signal ended it;
+                        127 if it can't start):
                         for a kiosk or a greeter
   --config <FILE>       Config file (default: $XDG_CONFIG_HOME/pila/config.toml
                         or ~/.config/pila/config.toml, written from
@@ -63,7 +64,7 @@ Environment (overrides the config file):
                  nested, only the one grown by shaking it)
   XCURSOR_SIZE   Cursor size when [cursor] sets none (default: 24; nested,
                  likewise)
-  XKB_DEFAULT_LAYOUT, _VARIANT, _OPTIONS
+  XKB_DEFAULT_LAYOUT, _VARIANT, _MODEL, _OPTIONS
                  Keymap when the config's [keyboard] leaves it empty
   RUST_LOG       Log filter (default: info); pila::frames=debug logs frame
                  times and missed refreshes per output
@@ -176,12 +177,18 @@ fn missing_library(name: &str) -> Option<String> {
     }
 }
 
-fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
-    // Talks to a running pila: nothing below applies.
-    let all_args: Vec<String> = std::env::args().skip(1).collect();
-    if all_args.first().is_some_and(|arg| arg == "msg") {
-        std::process::exit(ipc_client::run(&all_args[1..]));
-    }
+/// The command line, as `USAGE` has it; a mistake in it exits (status 2),
+/// with the usage, and so do `--version` and `--help` (status 0), printed.
+struct Args {
+    startup_command: Option<String>,
+    quit_with_command: bool,
+    check_config: bool,
+    config_path: Option<std::path::PathBuf>,
+    backend: Option<BackendKind>,
+    headless_outputs: Option<Vec<headless::OutputSpec>>,
+}
+
+fn parse_args() -> Args {
     let mut startup_command = None;
     let mut quit_with_command = false;
     let mut check_config = false;
@@ -229,11 +236,11 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             "--check-config" => check_config = true,
             "-V" | "--version" => {
                 println!("pila {}", version());
-                return Ok(std::process::ExitCode::SUCCESS);
+                std::process::exit(0);
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
-                return Ok(std::process::ExitCode::SUCCESS);
+                std::process::exit(0);
             }
             other => {
                 eprintln!("unknown argument: {other}\n\n{USAGE}");
@@ -248,10 +255,32 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         std::process::exit(2);
     }
 
+    Args {
+        startup_command,
+        quit_with_command,
+        check_config,
+        config_path,
+        backend,
+        headless_outputs,
+    }
+}
+
+/// The log, on stderr: `RUST_LOG`'s, else `info` (`warn` for a check).
+fn init_logging(check_config: bool) {
     // A check says only what's wrong, unless RUST_LOG asks for more.
     let default_level = if check_config { "warn" } else { "info" };
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_level));
+    let default = || tracing_subscriber::EnvFilter::new(default_level);
+    let env_filter = match std::env::var("RUST_LOG") {
+        Ok(value) if !value.is_empty() => tracing_subscriber::EnvFilter::try_new(&value)
+            .unwrap_or_else(|err| {
+                // Said, or a typo there would look like a quiet log.
+                eprintln!(
+                    "pila: RUST_LOG={value:?} doesn't read ({err}): logging at {default_level}"
+                );
+                default()
+            }),
+        _ => default(),
+    };
     // stderr, so `pila 2> file` captures the log (stdout is the TTY or the
     // nested session's terminal, and clients inherit it). Colors only on a
     // terminal: a log file or the journal (a login session) gets plain text.
@@ -261,6 +290,23 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     log_panics();
+}
+
+fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+    // Talks to a running pila: nothing below applies.
+    let all_args: Vec<String> = std::env::args().skip(1).collect();
+    if all_args.first().is_some_and(|arg| arg == "msg") {
+        std::process::exit(ipc_client::run(&all_args[1..]));
+    }
+    let Args {
+        startup_command,
+        quit_with_command,
+        check_config,
+        config_path,
+        backend,
+        headless_outputs,
+    } = parse_args();
+    init_logging(check_config);
 
     if check_config {
         std::process::exit(run_config_check(config_path.as_deref()));
@@ -323,6 +369,16 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     text::init(matches!(backend, Some(BackendKind::Headless)), move || {
         fonts_ready.ping()
     });
+    // A title bar, label or caption that found the fonts taken by a thread
+    // (`text::render_title` never waits on the loop) is drawn once they're
+    // free: every output, as the fonts arriving.
+    let (fonts_free, fonts_free_source) = calloop::ping::make_ping()?;
+    event_loop
+        .handle()
+        .insert_source(fonts_free_source, |_, _, state: &mut Pila| {
+            state.queue_redraw();
+        })?;
+    text::on_fonts_free(move || fonts_free.ping());
 
     // Nested if there's a host session to be a window in.
     let backend = backend.unwrap_or_else(|| {
@@ -403,7 +459,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     state.config_path = config_path;
     state.config_error = config_error.clone();
     state.watch_config();
-    // `[cursor] hide-after-inactive-ms` counts from the start.
+    // `[cursor] hide-after-inactive` counts from the start.
     state.arm_cursor_hide_timer();
     if first_run {
         state.show_shortcuts(pila::shortcuts_view::Heading::Welcome);
@@ -452,18 +508,23 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         }
     }
 
-    // `-c`, else the config's autostart (no terminal by itself: it's
-    // Mod+Return's), less the example's own tools that aren't installed. They get the reserved X display, so they can be X11
-    // apps: the first to connect starts Xwayland.
-    let startup = match startup_command {
-        Some(command) => vec![command],
-        None => state.autostart_installed(),
+    // The config's autostart (no terminal by itself: it's Mod+Return's),
+    // less the example's own tools that aren't installed, then `-c`'s
+    // command. With `-c`, only an autostart the user wrote runs: a file that
+    // leaves it out (a greeter's, a kiosk's) or has the example's list as
+    // Pila wrote it doesn't get the example's bar and idle daemon, on its
+    // first run or any later one. They get the reserved X display, so they
+    // can be X11 apps: the first to connect starts Xwayland.
+    let autostart = if startup_command.is_some() && state.config.autostart_is_example {
+        Vec::new()
+    } else {
+        state.autostart_installed()
     };
     if quit_with_command {
         state.quit_with = spawn::QuitWith::Waiting;
     }
     state.reserve_xwayland();
-    state.start_session(startup);
+    state.start_session(autostart, startup_command);
 
     // Once per iteration, after any redraws (idle callbacks run last): the
     // post-frame housekeeping, then a flush, which events queued outside a

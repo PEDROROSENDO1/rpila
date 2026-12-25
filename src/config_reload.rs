@@ -4,8 +4,9 @@
 //! replace the file instead of writing it, which a watch on the file itself
 //! would lose) and reloads shortly after a change to the file, so a burst of
 //! writes is one reload. A symlinked config's target is watched in its own
-//! directory, followed when the link is pointed elsewhere; a queue that
-//! overflowed reloads too, as the config's change may be among the events
+//! directory, followed when the link is pointed elsewhere, and so is the
+//! config's directory replaced by another (`ConfigWatch::follow_dir`); a queue
+//! that overflowed reloads too, as the config's change may be among the events
 //! lost. An invalid file is reported (log and a desktop notification) and
 //! the running config stays.
 //!
@@ -28,7 +29,7 @@ use std::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -46,7 +47,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{config::Config, Pila};
+use crate::{config::Config, notifications::Replace, Pila};
 
 /// How long after the first change to reload: the changes that come
 /// meanwhile go with it.
@@ -66,11 +67,7 @@ impl Pila {
         let Some(file) = path.file_name() else {
             return;
         };
-        // `--config foo.toml` has an empty parent: the current directory.
-        let dir = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
+        let dir = directory(&path);
         let fd = match inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
         {
             Ok(fd) => fd,
@@ -100,9 +97,11 @@ impl Pila {
             path: path.clone(),
             file: file.to_owned(),
             dir_wd,
+            parent: None,
             target: None,
             includes: Vec::new(),
         };
+        watch.watch_parent();
         watch.follow_target();
         watch.watch_includes();
         let source = Generic::new(fd, Interest::READ, Mode::Level);
@@ -164,16 +163,16 @@ impl Pila {
                 info!("config reloaded");
                 if warnings.is_empty() {
                     if loud {
-                        self.notify(tr("Config reloaded"), "");
+                        self.notify_reload(tr("Config reloaded"), "", NOTICE_MS);
                     }
                 } else {
                     warn!(%warnings, "config warning");
-                    self.notify_error(tr("Config reloaded with a warning"), &warnings);
+                    self.notify_reload(tr("Config reloaded with a warning"), &warnings, ERROR_MS);
                 }
             }
             Err(err) => {
                 warn!(%err, "config not reloaded; keeping the running one");
-                self.notify_error(tr("Config not reloaded"), &err);
+                self.notify_reload(tr("Config not reloaded"), &err, ERROR_MS);
                 self.config_error = Some(err);
             }
         }
@@ -241,21 +240,40 @@ impl Pila {
         if outputs_changed {
             // An edited [[output]] section takes over from what a display
             // tool set for that monitor; untouched sections don't.
+            let connected: Vec<String> = self.output_heads().into_iter().map(|h| h.name).collect();
             let (monitors, config) = (&self.outputs.monitors, &self.config);
-            let edited = |name: &str| {
+            let edited_live = |name: &str| {
                 let monitor = monitors.get(name);
                 old.output(name, monitor) != config.output(name, monitor)
             };
-            self.outputs.overrides.retain(|name, _| !edited(name));
-            let edited: Vec<String> = self
+            let edited_saved: Vec<(String, String)> = self
                 .outputs
                 .saved
-                .values()
-                .flat_map(|set| set.keys())
-                .filter(|name| edited(name))
-                .cloned()
+                .iter()
+                .flat_map(|(set_key, set)| {
+                    set.keys()
+                        .filter(|name| {
+                            crate::saved_outputs::saved_output_changed(
+                                set_key,
+                                name,
+                                monitors.get(name.as_str()),
+                                &old,
+                                config,
+                            )
+                        })
+                        .map(|name| (set_key.clone(), name.clone()))
+                })
                 .collect();
-            self.forget_saved_outputs(|name| edited.iter().any(|e| e == name));
+            // One connected is told by its own section alone (`monitors` lists
+            // only those with an EDID): another monitor's, saved on the same
+            // connector, isn't it.
+            self.outputs.overrides.retain(|name, _| {
+                !edited_live(name)
+                    && (connected.contains(name) || !edited_saved.iter().any(|(_, n)| n == name))
+            });
+            self.forget_saved_outputs(|set_key, name| {
+                edited_saved.iter().any(|(k, n)| k == set_key && n == name)
+            });
         }
         if old.other_gpus != self.config.other_gpus {
             crate::backend::apply_other_gpus(self);
@@ -276,16 +294,36 @@ impl Pila {
         }
         // What Pila starts from now on gets it (`session_env`); on bare
         // metal, the bus and systemd too.
-        if cursor_changed || old.environment != self.config.environment {
-            self.export_environment();
+        if should_export_environment(&old, &self.config) {
+            self.export_environment(false);
         }
         // Clients that look like Pila take them up (`pila msg subscribe colors`).
         if old.colors != self.config.colors {
             self.send_colors_event();
-            // The tools' too, for their next start (`tool_configs.rs`).
-            if self.config.tool_configs && matches!(self.tool_configs_dir.get(), Some(Some(_))) {
-                crate::tool_configs::rewrite_in_background(self.config.colors);
-            }
+        }
+        // The tools' too, for their next start (`tool_configs.rs`), including
+        // when `tool-configs` is turned back on after `[colors]` changed.
+        if self.config.tool_configs
+            && (old.colors != self.config.colors || !old.tool_configs)
+            && matches!(self.tool_configs_dir.get(), Some(Some(_)))
+        {
+            crate::tool_configs::rewrite_in_background(self.config.colors);
+        }
+        // Turned on: written now, off the event loop (the font directories
+        // read, a wallpaper drawn); a tool started meanwhile runs as written.
+        if self.config.tool_configs && self.tool_configs_dir.get().is_none() {
+            let colors = self.config.colors;
+            self.off_loop(
+                "pila-tool-configs",
+                move || crate::tool_configs::prepare_for_session(&colors),
+                move |state, dir| {
+                    let ok = dir.is_some();
+                    let _ = state.tool_configs_dir.set(dir);
+                    if ok && state.config.tool_configs && state.config.colors != colors {
+                        crate::tool_configs::rewrite_in_background(state.config.colors);
+                    }
+                },
+            );
         }
         // The shortcuts shown: its keys, colors and corners as they are now.
         self.shortcuts_config_changed();
@@ -325,8 +363,10 @@ impl Pila {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        // Replaces a virtual keyboard's keymap too (`virtual_keyboard.rs`).
-        self.input.virtual_keymap = None;
+        // Replaces a virtual keyboard's keymap too (`virtual_keyboard.rs`):
+        // the user's goes back first, for a config xkbcommon doesn't take to
+        // keep that one.
+        self.restore_configured_keymap();
         self.input.configured_keymap = None;
         let kb = self.config.keyboard.clone();
         if let Err(err) = keyboard.set_xkb_config(self, crate::state::xkb_config(&kb)) {
@@ -362,14 +402,16 @@ impl Pila {
         }
     }
 
-    /// A desktop notification that something went well: a glance is enough.
-    fn notify(&mut self, summary: &str, body: &str) {
-        self.send_notification(summary, body, NOTICE_MS);
+    /// A reload's desktop notification, in place of the last reload's (a
+    /// settings app saves at each change): `NOTICE_MS` for one that went
+    /// well, `ERROR_MS` for a problem.
+    fn notify_reload(&mut self, summary: &str, body: &str, milliseconds: u32) {
+        self.send_notification(summary, body, milliseconds, Some(Replace::ConfigReload));
     }
 
     /// A desktop notification of a problem, with time to read what it says.
     pub(crate) fn notify_error(&mut self, summary: &str, body: &str) {
-        self.send_notification(summary, body, ERROR_MS);
+        self.send_notification(summary, body, ERROR_MS, None);
     }
 
     /// The output config would leave no output on (each turned off, or the
@@ -391,10 +433,17 @@ impl Pila {
     /// such as mako (`notifications.rs`: the log says once if there isn't);
     /// also in the log. On the session bus Pila's programs get: an
     /// `[environment]` one first.
-    fn send_notification(&mut self, summary: &str, body: &str, milliseconds: u32) {
+    fn send_notification(
+        &mut self,
+        summary: &str,
+        body: &str,
+        milliseconds: u32,
+        replace: Option<Replace>,
+    ) {
         info!(summary, body, "notification");
         let bus = self.session_bus_address();
-        self.notifier.send(bus, summary, body, milliseconds);
+        self.notifier
+            .send(bus, summary, body, milliseconds, replace);
     }
 
     /// The session bus Pila's programs get, where their notification daemon
@@ -415,12 +464,23 @@ pub(crate) struct ConfigWatch {
     /// The config's file name, in the directory watched as `dir_wd`.
     file: OsString,
     dir_wd: i32,
+    /// The directory that one is in and its name there (it may be a link), to
+    /// watch what takes its place: `None` where it has none (`.`).
+    parent: Option<(i32, OsString)>,
     /// A symlinked config's target: its directory, that one's watch and the
     /// target's file name.
     target: Option<(PathBuf, i32, OsString)>,
     /// The included files: each one's directory's watch and its file name
     /// (inotify gives a directory watched twice the same watch).
     includes: Vec<(i32, OsString)>,
+}
+
+/// The directory `path` is in: the current one for a bare name (`--config
+/// foo.toml`).
+fn directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 /// The changes that can touch the config: written, moved or linked in
@@ -433,6 +493,34 @@ fn watch_flags() -> inotify::WatchFlags {
 }
 
 impl ConfigWatch {
+    /// Watch the directory the config's one is in, for another taking its
+    /// place (`follow_dir`).
+    fn watch_parent(&mut self) {
+        let dir = directory(&self.path);
+        let Some(name) = dir.file_name() else {
+            return;
+        };
+        match inotify::add_watch(self.fd.as_fd(), directory(dir), watch_flags()) {
+            Ok(wd) => self.parent = Some((wd, name.to_owned())),
+            Err(err) => info!(dir = %dir.display(), ?err, "not watching for it to be replaced"),
+        }
+    }
+
+    /// Watch the config's directory again, another now by its name (deleted
+    /// and made again, or a link pointed elsewhere). None there: the watch on
+    /// its parent says when one is.
+    fn follow_dir(&mut self) {
+        let dir = directory(&self.path);
+        let Ok(wd) = inotify::add_watch(self.fd.as_fd(), dir, watch_flags()) else {
+            return;
+        };
+        let old = std::mem::replace(&mut self.dir_wd, wd);
+        if old != wd {
+            info!(dir = %dir.display(), "watching the config's new directory");
+            self.unwatch_unused(old);
+        }
+    }
+
     /// Watch the directory of the file a symlinked config points to now
     /// (dotfiles managers keep it elsewhere, and point the link elsewhere
     /// again on each change: stow, home-manager), and stop watching the one
@@ -510,6 +598,10 @@ impl ConfigWatch {
     fn unwatch_unused(&self, wd: i32) {
         let used = wd == self.dir_wd
             || self
+                .parent
+                .as_ref()
+                .is_some_and(|(parent, _)| *parent == wd)
+            || self
                 .target
                 .as_ref()
                 .is_some_and(|(_, target, _)| *target == wd)
@@ -558,13 +650,15 @@ struct Events {
 }
 
 /// Read the inotify events waiting on `fd`: whether one touches the config,
-/// following a symlinked config to its new target when the link changes.
+/// following it to what takes its directory's place and, a symlink, to its new
+/// target as the link changes.
 fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
     let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
     let mut reader = inotify::Reader::new(fd, &mut buf);
     let mut changed = false;
     let mut included = false;
     let mut link_changed = false;
+    let mut dir_changed = false;
     let mut failed = None;
     loop {
         match reader.next() {
@@ -580,6 +674,14 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
                     continue;
                 };
                 let name = name.to_bytes();
+                if (watch.parent.as_ref())
+                    .is_some_and(|(wd, dir)| event.wd() == *wd && name == dir.as_bytes())
+                {
+                    changed = true;
+                    link_changed = true;
+                    dir_changed = true;
+                    continue;
+                }
                 if event.wd() == watch.dir_wd && name == watch.file.as_bytes() {
                     changed = true;
                     link_changed = true;
@@ -604,6 +706,9 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
             }
         }
     }
+    if dir_changed && failed.is_none() {
+        watch.follow_dir();
+    }
     if link_changed && failed.is_none() {
         watch.follow_target();
     }
@@ -612,6 +717,14 @@ fn read_events(fd: BorrowedFd<'_>, watch: &mut ConfigWatch) -> Events {
         included,
         failed,
     }
+}
+
+/// Whether a config reload changed something `export_environment` hands the
+/// session bus (`[cursor]` theme/size, `[environment]`, or `[xwayland]`).
+fn should_export_environment(old: &Config, new: &Config) -> bool {
+    (&old.cursor.theme, old.cursor.size) != (&new.cursor.theme, new.cursor.size)
+        || old.environment != new.environment
+        || old.xwayland.enabled != new.xwayland.enabled
 }
 
 #[cfg(test)]
@@ -623,7 +736,17 @@ mod tests {
 
     use smithay::reexports::calloop::{generic::Generic, EventLoop, Interest, Mode};
 
-    use super::{on_ready, ConfigWatch};
+    use super::{on_ready, should_export_environment, ConfigWatch};
+    use crate::config::Config;
+
+    #[test]
+    fn xwayland_reload_triggers_environment_export() {
+        let off = Config::from_toml("[xwayland]\nenabled = false\n", &|_| None).unwrap();
+        let on = Config::from_toml("[xwayland]\nenabled = true\n", &|_| None).unwrap();
+        assert!(!should_export_environment(&off, &off));
+        assert!(should_export_environment(&off, &on));
+        assert!(should_export_environment(&on, &off));
+    }
 
     /// A read that fails for good stops the watch at once: in `Mode::Level`
     /// the fd stays readable, and the loop would spin on it, logging each
@@ -640,6 +763,7 @@ mod tests {
             path: "/nonexistent/config.toml".into(),
             file: "config.toml".into(),
             dir_wd: 1,
+            parent: None,
             target: None,
             includes: Vec::new(),
         };

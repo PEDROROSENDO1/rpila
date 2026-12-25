@@ -2,27 +2,23 @@
 use crate::Pila;
 use smithay::xwayland::xwm::ResizeEdge as X11ResizeEdge;
 use smithay::{
-    backend::input::ButtonState,
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, GestureHoldBeginEvent,
-        GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
-        GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
-        GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
-        RelativeMotionEvent,
+        ButtonEvent, CursorIcon, CursorImageStatus, GrabStartData as PointerGrabStartData,
+        MotionEvent, PointerGrab, PointerInnerHandle,
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Logical, Point, Rectangle, Serial, Size},
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor,
         shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
 
-use crate::sync::Locked;
+use crate::{fill::is_filled, snap::Snapped, sync::Locked};
 use std::cell::RefCell;
 
 bitflags::bitflags! {
@@ -89,12 +85,28 @@ pub struct ResizeSurfaceGrab {
 
     initial_rect: Rectangle<i32, Logical>,
     last_window_size: Size<i32, Logical>,
-    /// Escape gave the window back its size: the rest of the drag resizes
-    /// nothing.
-    cancelled: bool,
+    /// How it was snapped as the grab started: it stays so until its size
+    /// changes, and Escape snaps it again.
+    snapped: Option<Snapped>,
+    /// How this grab leaves it snapped: `snapped` until its size changes.
+    /// Anything else, something else snapped or unsnapped it.
+    snapped_now: Option<Snapped>,
+    drag: Drag,
     /// The pointer moved since the grab started (`MoveSurfaceGrab::moved`):
     /// only a press of its button after that means its release was lost.
     moved: bool,
+}
+
+/// Whether the pointer still resizes the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Resizes,
+    /// Escape gave the window back its size.
+    GivenUp,
+    /// It was maximized, fullscreen, snapped, unsnapped or resized meanwhile
+    /// (a binding, a taskbar, its app): its size and place are what that
+    /// gave it, also as the grab ends.
+    Taken,
 }
 
 impl ResizeSurfaceGrab {
@@ -103,6 +115,7 @@ impl ResizeSurfaceGrab {
         window: Window,
         edges: ResizeEdge,
         initial_window_rect: Rectangle<i32, Logical>,
+        snapped: Option<Snapped>,
     ) -> Self {
         let initial_rect = initial_window_rect;
 
@@ -124,7 +137,9 @@ impl ResizeSurfaceGrab {
             edges,
             initial_rect,
             last_window_size: initial_rect.size,
-            cancelled: false,
+            snapped,
+            snapped_now: snapped,
+            drag: Drag::Resizes,
             moved: false,
         }
     }
@@ -134,6 +149,17 @@ impl ResizeSurfaceGrab {
     /// The window being resized.
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// Note whether something else gave the window its size and place
+    /// (`Drag::Taken`) since the last look.
+    fn note_taken(&mut self, data: &Pila) {
+        let placed = self.window.toplevel().is_some_and(|toplevel| {
+            ResizeSurfaceState::with(toplevel.wl_surface(), |s| *s == ResizeSurfaceState::Idle)
+        });
+        if placed || is_filled(&self.window) || data.snapped(&self.window) != self.snapped_now {
+            self.drag = Drag::Taken;
+        }
     }
 
     /// Ask the window for `last_window_size` (an X11 one is set to it), the
@@ -163,7 +189,8 @@ impl ResizeSurfaceGrab {
             // drawn it (`configure_shown_synced`).
             let rect = Rectangle::new(loc, self.last_window_size);
             if crate::xwayland::configure_shown_synced(x11, rect) {
-                data.map_window(self.window.clone(), loc, true);
+                let focused = data.focused_window().as_ref() == Some(&self.window);
+                data.map_window(self.window.clone(), loc, focused);
                 data.keep_transients_above(&self.window);
             }
         }
@@ -171,6 +198,8 @@ impl ResizeSurfaceGrab {
 }
 
 impl PointerGrab<Pila> for ResizeSurfaceGrab {
+    super::pass_on_to_pointer!();
+
     fn motion(
         &mut self,
         data: &mut Pila,
@@ -181,20 +210,28 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
 
-        // Minimized, moved to another workspace or closed meanwhile: the
-        // resize is over (and must not map the window again).
-        if !self.window.alive() || data.space.element_location(&self.window).is_none() {
+        if super::window_left(&self.window, data) {
             handle.unset_grab(self, data, event.serial, event.time, true);
             return;
         }
         self.moved = true;
-        // Escape: its size and place when the resize started.
-        if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
-            self.cancelled = true;
-            self.last_window_size = self.initial_rect.size;
-            self.apply_size(data);
+        self.note_taken(data);
+        // Escape: its size and place when the resize started, snapped again
+        // if it was.
+        if std::mem::take(&mut data.input.cancel_drag) && self.drag == Drag::Resizes {
+            self.drag = Drag::GivenUp;
+            match self.snapped {
+                Some(snapped) => {
+                    data.snap_again(&self.window, snapped);
+                    self.snapped_now = Some(snapped);
+                }
+                None => {
+                    self.last_window_size = self.initial_rect.size;
+                    self.apply_size(data);
+                }
+            }
         }
-        if self.cancelled {
+        if self.drag != Drag::Resizes {
             return;
         }
 
@@ -221,21 +258,17 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
 
         // Past the opposite edge the pointer would make it negative: no
         // `Size` is (`resize_size` then brings it to the window's minimum).
-        self.last_window_size = crate::fill::resize_size(
-            &self.window,
-            (new_window_width.max(0), new_window_height.max(0)).into(),
-        );
+        let size = Size::from((new_window_width.max(0), new_window_height.max(0)));
+        if self.snapped_now.is_some() {
+            // Not until it's resized: a click on its edge leaves it snapped.
+            if size == self.initial_rect.size {
+                return;
+            }
+            data.forget_snap(&self.window);
+            self.snapped_now = None;
+        }
+        self.last_window_size = crate::fill::resize_size(&self.window, size);
         self.apply_size(data);
-    }
-
-    fn relative_motion(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
-        event: &RelativeMotionEvent,
-    ) {
-        handle.relative_motion(data, focus, event);
     }
 
     fn button(
@@ -246,113 +279,18 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
     ) {
         handle.button(data, event);
 
-        // End the grab when the button that started it is released
-        // (left for client resizes, left or right for modifier drags). A new
-        // press of that button means its release got lost (nested: released
-        // over the host window's own title bar), so that ends it too.
-        let pressed_again = self.moved
-            && event.state == ButtonState::Pressed
-            && event.button == self.start_data.button;
-        if pressed_again || !handle.current_pressed().contains(&self.start_data.button) {
+        if super::start_button_done(&self.start_data, self.moved, handle, event) {
             // No more buttons are pressed, release the grab (`unset` ends
             // the resize).
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
     }
 
-    fn axis(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        details: AxisFrame,
-    ) {
-        handle.axis(data, details)
-    }
-
-    fn frame(&mut self, data: &mut Pila, handle: &mut PointerInnerHandle<'_, Pila>) {
-        handle.frame(data);
-    }
-
-    fn gesture_swipe_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeBeginEvent,
-    ) {
-        handle.gesture_swipe_begin(data, event)
-    }
-
-    fn gesture_swipe_update(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeUpdateEvent,
-    ) {
-        handle.gesture_swipe_update(data, event)
-    }
-
-    fn gesture_swipe_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeEndEvent,
-    ) {
-        handle.gesture_swipe_end(data, event)
-    }
-
-    fn gesture_pinch_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchBeginEvent,
-    ) {
-        handle.gesture_pinch_begin(data, event)
-    }
-
-    fn gesture_pinch_update(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchUpdateEvent,
-    ) {
-        handle.gesture_pinch_update(data, event)
-    }
-
-    fn gesture_pinch_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchEndEvent,
-    ) {
-        handle.gesture_pinch_end(data, event)
-    }
-
-    fn gesture_hold_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureHoldBeginEvent,
-    ) {
-        handle.gesture_hold_begin(data, event)
-    }
-
-    fn gesture_hold_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureHoldEndEvent,
-    ) {
-        handle.gesture_hold_end(data, event)
-    }
-
-    fn start_data(&self) -> &PointerGrabStartData<Pila> {
-        &self.start_data
-    }
-
     /// However the grab ends (button released, the session locked, another
     /// grab taking over), the client is told the resize is over; otherwise
     /// it would stay `Resizing`, and every later commit would be placed
-    /// from this resize's start.
+    /// from this resize's start. One filled, snapped or unsnapped meanwhile
+    /// keeps the size that gave it.
     fn unset(&mut self, data: &mut Pila) {
         data.set_cursor(CursorImageStatus::default_named());
 
@@ -361,6 +299,7 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
         // first, as a new window (`unmap_if_buffer_removed`), and an app
         // answering it would map itself again. Nor is it placed by this
         // resize any more once it maps again.
+        self.note_taken(data);
         let Some(toplevel) = self.window.toplevel().filter(|t| t.alive()) else {
             return;
         };
@@ -371,11 +310,20 @@ impl PointerGrab<Pila> for ResizeSurfaceGrab {
             return;
         }
         let xdg = toplevel;
+        let placed = self.drag == Drag::Taken || crate::snap::is_placed(&self.window);
         xdg.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Resizing);
-            state.size = Some(self.last_window_size);
+            if !placed {
+                state.size = Some(self.last_window_size);
+            }
         });
         let last = xdg.send_pending_configure();
+        if placed {
+            ResizeSurfaceState::with(xdg.wl_surface(), |state| {
+                *state = ResizeSurfaceState::Idle;
+            });
+            return;
+        }
 
         let placed_at = data.space.element_location(&self.window);
         ResizeSurfaceState::with(xdg.wl_surface(), |state| {
@@ -431,8 +379,6 @@ impl ResizeSurfaceState {
         })
     }
 
-    /// A commit of the window, now at `loc`: the resize's edges and start if
-    /// it's to be moved for them.
     /// A commit with the window at `loc`, which acked the configure of
     /// `acked`: the edges and initial rect to move it by, if any.
     fn commit(
@@ -471,6 +417,17 @@ impl ResizeSurfaceState {
         if let Self::WaitingForLastCommit { placed_at, .. } = self {
             *placed_at = Some(loc);
         }
+    }
+}
+
+/// `window` was given a size and place by something else than its resize (a
+/// snap, back from one, the keyboard): its commits aren't moved for the resize
+/// any more, and the rest of the drag leaves it alone (`Drag::Taken`).
+pub(crate) fn placed_otherwise(window: &Window) {
+    if let Some(toplevel) = window.toplevel() {
+        ResizeSurfaceState::with(toplevel.wl_surface(), |state| {
+            *state = ResizeSurfaceState::Idle;
+        });
     }
 }
 
@@ -520,6 +477,8 @@ impl Pila {
             return;
         };
         let geometry = window.geometry();
+        // Filled or snapped in the middle of it: where that put it.
+        let placed = crate::snap::is_placed(&window);
         let acked = window
             .toplevel()
             .and_then(|t| t.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial)));
@@ -527,6 +486,7 @@ impl Pila {
         let new_loc: Point<Option<i32>, Logical> = ResizeSurfaceState::with(surface, |state| {
             state
                 .commit(window_loc, acked)
+                .filter(|_| !placed)
                 .and_then(|(edges, initial_rect)| {
                     // If the window is being resized by top or left, its location must be adjusted
                     // accordingly.
@@ -558,5 +518,23 @@ impl Pila {
         // Mapping it again raised it: its transients go back above it.
         self.map_window(window.clone(), window_loc, false);
         self.keep_transients_above(&window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_edge_and_corner_has_its_cursor_and_anything_else_the_default() {
+        assert_eq!(ResizeEdge::TOP.cursor_icon(), CursorIcon::NResize);
+        assert_eq!(ResizeEdge::BOTTOM_RIGHT.cursor_icon(), CursorIcon::SeResize);
+        assert_eq!(ResizeEdge::TOP_LEFT.cursor_icon(), CursorIcon::NwResize);
+        // An app's resize from no edge, or from two opposite ones.
+        assert_eq!(ResizeEdge::empty().cursor_icon(), CursorIcon::Default);
+        assert_eq!(
+            (ResizeEdge::TOP | ResizeEdge::BOTTOM).cursor_icon(),
+            CursorIcon::Default
+        );
     }
 }

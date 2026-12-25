@@ -3,9 +3,10 @@
 
 mod common;
 
-use common::{client::Decorations, *};
-
-const BAR: i64 = 28;
+use common::{
+    client::{Client, Decorations},
+    *,
+};
 
 #[test]
 fn a_new_binding_works_after_a_reload() {
@@ -98,6 +99,50 @@ fn a_symlinked_config_follows_its_new_target() {
     pila.wait_file("ran");
 }
 
+/// The config's directory replaced (a backup put back, a dotfiles manager's
+/// link to one pointed elsewhere): that reloads, and so does each edit after
+/// it.
+#[test]
+fn a_replaced_config_directory_is_still_watched() {
+    for linked in [false, true] {
+        let mut pila = TestPila::start();
+        pila.wait_log("watching the config for changes");
+        let dir = pila.dir.join("config");
+        let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        let wait_workspaces = |pila: &mut TestPila, n: u64| {
+            pila.wait("the config applied", |s| s["workspaces"] == n);
+        };
+        let edit = |n: u64| {
+            std::fs::write(dir.join("config.toml"), format!("workspaces = {n}\n{text}")).unwrap()
+        };
+        if linked {
+            for (name, n) in [("first", 5), ("second", 6)] {
+                let to = pila.dir.join(name);
+                std::fs::create_dir(&to).unwrap();
+                std::fs::write(to.join("config.toml"), format!("workspaces = {n}\n{text}"))
+                    .unwrap();
+                let link = pila.dir.join("link");
+                std::os::unix::fs::symlink(&to, &link).unwrap();
+                if n == 5 {
+                    std::fs::rename(&dir, pila.dir.join("old")).unwrap();
+                }
+                std::fs::rename(&link, &dir).unwrap();
+                wait_workspaces(&mut pila, n);
+            }
+        } else {
+            std::fs::remove_dir_all(&dir).unwrap();
+            pila.settle();
+            std::fs::create_dir(&dir).unwrap();
+            edit(5);
+            wait_workspaces(&mut pila, 5);
+        }
+        for n in [3, 2] {
+            edit(n);
+            wait_workspaces(&mut pila, n);
+        }
+    }
+}
+
 /// More changes in the config's directory than inotify keeps while Pila
 /// isn't reading: the queue overflows, the config's own change is lost
 /// with the rest, and Pila reloads anyway.
@@ -110,6 +155,7 @@ fn a_config_change_lost_to_an_overflow_still_reloads() {
         .and_then(|n| n.trim().parse().ok())
         .unwrap_or(16384);
     let pid = pila.pid() as i32;
+    // SAFETY: only a signal, to this test's own child.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
     let junk = pila.dir.join("config/junk");
     for _ in 0..max / 2 + 1 {
@@ -117,6 +163,7 @@ fn a_config_change_lost_to_an_overflow_still_reloads() {
         std::fs::remove_file(&junk).unwrap();
     }
     pila.write_config("[bindings]\n\"Mod+n\" = \"spawn echo ran > $XDG_RUNTIME_DIR/ran\"\n");
+    // SAFETY: as above.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
     wait_reload(&pila, 0);
     pila.combo("Super+n");
@@ -222,8 +269,44 @@ fn an_error_stays_on_screen_longer_than_a_success() {
     pila.write_config("workspaces = = 6\n");
     let shown = daemon.wait_for(2);
     assert_eq!(shown[1].summary, "Config not reloaded");
-    assert!(shown[1].body.contains("invalid string"), "{shown:#?}");
+    assert!(shown[1].body.contains("extra `=`"), "{shown:#?}");
     assert_eq!(shown[1].expire_timeout, 10000, "{shown:#?}");
+}
+
+/// Each reload's notification replaces the one before (a settings app saves
+/// at each change: one notification on screen, not a pile), an error's too,
+/// so a fixed config's error goes away; other notifications don't.
+#[test]
+fn a_reload_notification_replaces_the_one_before() {
+    let bindings = "[bindings]\n\"Mod+F9\" = \"spawn surely-not-installed-xyz\"\n";
+    let bus = notifications::Bus::start();
+    let daemon = bus.notification_daemon();
+    let mut pila = TestPila::start_with(Options {
+        config: bindings.into(),
+        env: vec![bus.env()],
+        ..Default::default()
+    });
+    pila.wait_log("watching the config for changes");
+    pila.write_config(&format!("workspaces = 3\n{bindings}"));
+    let shown = daemon.wait_for(1);
+    assert_eq!(shown[0].replaces_id, 0, "{shown:#?}");
+    pila.write_config(&format!("workspaces = = 6\n{bindings}"));
+    let shown = daemon.wait_for(2);
+    assert_eq!(shown[1].summary, "Config not reloaded");
+    assert_eq!(shown[1].replaces_id, shown[0].id, "{shown:#?}");
+    pila.write_config(&format!("workspaces = 5\n{bindings}"));
+    let shown = daemon.wait_for(3);
+    assert_eq!(shown[2].summary, "Config reloaded");
+    assert_eq!(shown[2].replaces_id, shown[1].id, "{shown:#?}");
+    pila.combo("Super+F9");
+    let shown = daemon.wait_for(4);
+    assert!(
+        shown[3]
+            .summary
+            .contains("surely-not-installed-xyz isn't installed"),
+        "{shown:#?}"
+    );
+    assert_eq!(shown[3].replaces_id, 0, "{shown:#?}");
 }
 
 #[test]
@@ -352,7 +435,7 @@ fn an_output_disabled_by_the_config_moves_its_windows() {
     let state = pila.wait("a moved onto A", |s| {
         window_in(s, "a").unwrap()["output"] == "A"
     });
-    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, w, h) = geometry_in(&state, "a");
     assert!(
         x >= 0 && y >= BAR && x + w <= 1280 && y + h <= 800,
         "{x},{y} {w}x{h}"
@@ -420,13 +503,18 @@ fn pila_tells_a_notify_fd_once_it_is_ready_and_keeps_it_from_children() {
     let mut fds = [0; 2];
     // The writing end inherited by pila (no close-on-exec), as from dinit;
     // the reading end the test's alone.
+    // SAFETY: `fds` is room for the two fds pipe makes.
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
     assert_eq!(
+        // SAFETY: a flag set on a fd pipe just made.
         unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) },
         0
     );
+    // SAFETY: pipe just made both, and nothing else owns them.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: zero is a valid value of this plain C struct.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `stat` is room for fstat's answer, about a fd `read` keeps open.
     assert_eq!(unsafe { libc::fstat(fds[0], &mut stat) }, 0);
     let inode = stat.st_ino;
     let pila = TestPila::start_with(Options {
@@ -443,11 +531,14 @@ fn pila_tells_a_notify_fd_once_it_is_ready_and_keeps_it_from_children() {
     };
     let ms = TIMEOUT.as_millis() as i32;
     assert_eq!(
+        // SAFETY: one valid pollfd, on a fd `read` keeps open.
         unsafe { libc::poll(&mut poll, 1, ms) },
         1,
         "nothing on NOTIFY_FD"
     );
     let mut message = [0u8; 64];
+    // SAFETY: `message` is room for `message.len()` bytes, read from a fd
+    // `read` keeps open.
     let len = unsafe { libc::read(fds[0], message.as_mut_ptr().cast(), message.len()) };
     assert_eq!(&message[..len.max(0) as usize], b"READY=1\n");
     drop(read);
@@ -463,14 +554,59 @@ fn pila_tells_a_notify_fd_once_it_is_ready_and_keeps_it_from_children() {
     );
 }
 
+/// `-c`'s command runs after the file's `autostart` (a greeter's idle daemon
+/// next to the greeter), not instead of it.
 #[test]
-fn a_command_line_command_replaces_autostart() {
+fn a_command_line_command_runs_after_autostart() {
     let pila = TestPila::start_with(Options {
-        config: "autostart = [\"echo autostart > $XDG_RUNTIME_DIR/ran\"]\n".into(),
-        command: Some("echo command > $XDG_RUNTIME_DIR/ran".into()),
+        config: "autostart = [\"echo autostart > $XDG_RUNTIME_DIR/autostart\"]\n".into(),
+        command: Some("echo command > $XDG_RUNTIME_DIR/command".into()),
         ..Options::default()
     });
-    assert_eq!(pila.wait_file("ran"), "command\n");
+    assert_eq!(pila.wait_file("autostart"), "autostart\n");
+    assert_eq!(pila.wait_file("command"), "command\n");
+    let log = pila.log();
+    let spawned: Vec<&str> = log.lines().filter(|l| l.contains("spawning")).collect();
+    assert_eq!(spawned.len(), 2, "{spawned:#?}");
+    assert!(spawned[0].contains("echo autostart"), "{spawned:#?}");
+    assert!(spawned[1].contains("echo command"), "{spawned:#?}");
+}
+
+/// With `-c`, a file that leaves `autostart` out gets none of the example's
+/// (a greeter's or a kiosk's few lines get no bar or idle daemon): the
+/// command runs alone, and the example's commands aren't even looked for.
+/// Neither does a file with the example's list as Pila writes it: on the
+/// run that writes it, and on every later one; nor one an earlier release
+/// wrote from its own example (v0.8's idle timeouts, v0.7's pila-bar).
+#[test]
+fn a_command_line_command_runs_alone_without_autostart_in_the_file() {
+    let example = include_str!("../config.example.toml");
+    let v0_8 = "autostart = [\"swaybg\", \"waybar\", \"mako\", \"swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'\"]\n";
+    let v0_7 = "autostart = [\"pila-bar\"]\n";
+    for config in ["workspaces = 4\n", "", example, v0_8, v0_7] {
+        let pila = TestPila::start_with(Options {
+            // "": no file; pila writes the example's there (its first run).
+            // The example's text: a file it wrote on an earlier run; the
+            // others, files earlier releases wrote.
+            config: config.into(),
+            default_config_path: true,
+            command: Some("echo command > $XDG_RUNTIME_DIR/command".into()),
+            ..Options::default()
+        });
+        assert_eq!(pila.wait_file("command"), "command\n");
+        if config.is_empty() {
+            assert!(
+                pila.log().contains("created the config from the example"),
+                "{}",
+                pila.log_tail()
+            );
+        }
+        let log = pila.log();
+        let spawned: Vec<&str> = log.lines().filter(|l| l.contains("spawning")).collect();
+        assert_eq!(spawned.len(), 1, "{spawned:#?}");
+        assert!(spawned[0].contains("echo command"), "{spawned:#?}");
+        assert!(!log.contains("not starting the example's autostart command"));
+    }
 }
 
 /// The example's own `autostart` commands (waybar, mako, swayidle), also in a
@@ -523,6 +659,31 @@ fn the_examples_autostart_skips_what_isnt_installed_silently() {
         defaults.len(),
         "{log}"
     );
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
+/// A file an earlier Pila wrote holds that example's `autostart`, whose
+/// programs may be gone since (v0.7's `pila-bar`): they're the defaults too,
+/// skipped without a notification, even next to a command of the user's.
+#[test]
+fn an_earlier_examples_autostart_skips_what_isnt_installed_silently() {
+    let empty = std::env::temp_dir().join(format!("pila-empty-path-old-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let bus = notifications::Bus::start();
+    let daemon = bus.notification_daemon();
+    let mut pila = TestPila::start_with(Options {
+        config: "autostart = [\"pila-bar\", \"echo mine > $XDG_RUNTIME_DIR/ran\"]\n".into(),
+        env: vec![("PATH".into(), empty.display().to_string()), bus.env()],
+        ..Options::default()
+    });
+    assert_eq!(pila.wait_file("ran"), "mine\n");
+    pila.wait_log("not starting the example's autostart command");
+    pila.stays(
+        "no notification",
+        std::time::Duration::from_millis(300),
+        |_| daemon.shown().is_empty(),
+    );
+    assert!(!pila.log().contains("spawning command=\"pila-bar\""));
     let _ = std::fs::remove_dir_all(&empty);
 }
 
@@ -668,11 +829,9 @@ fn reload_notices(pila: &TestPila) -> usize {
     pila.log().matches("summary=\"Config reloaded\"").count()
 }
 
-/// An included file that's a link (to a theme tool's output elsewhere)
-/// applies as the file it points to is written: that file's directory is
-/// watched too.
-#[test]
-fn a_symlinked_included_file_applies_as_its_target_is_written() {
+/// Pila with a config that includes `colors.toml`, watching it, and a
+/// window with a title bar: the window's client, and a point of its bar.
+fn window_including_colors() -> (TestPila, Client, (f64, f64)) {
     let mut pila = TestPila::with_config("include = [\"colors.toml\"]\n");
     pila.wait_log("watching the config for changes");
     let client = pila.client();
@@ -684,24 +843,39 @@ fn a_symlinked_included_file_applies_as_its_target_is_written() {
     pila.wait_focus("a");
     pila.settle();
     let (x, y, _, _) = pila.geometry("a");
-    let (bar_x, bar_y) = ((x + 4) as f64, (y - BAR / 2) as f64);
-    let bar_is = |pila: &mut TestPila, rgb: [u8; 3], what: &str| {
-        pila.wait_pixel_is(bar_x, bar_y, what, |px| {
-            px[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1)
-        });
-    };
+    (pila, client, ((x + 4) as f64, (y - BAR / 2) as f64))
+}
+
+/// Wait for the title bar at `(x, y)` to be drawn `rgb`.
+fn bar_is(pila: &mut TestPila, (x, y): (f64, f64), rgb: [u8; 3], what: &str) {
+    pila.wait_pixel_is(x, y, what, |px| {
+        px[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1)
+    });
+}
+
+/// An included file that's a link (to a theme tool's output elsewhere)
+/// applies as the file it points to is written: that file's directory is
+/// watched too.
+#[test]
+fn a_symlinked_included_file_applies_as_its_target_is_written() {
+    let (mut pila, _client, bar) = window_including_colors();
     let theme = pila.dir.join("theme");
     std::fs::create_dir_all(&theme).unwrap();
     let target = theme.join("pila.toml");
     std::fs::write(&target, "[colors]\nbar = \"#102030\"\n").unwrap();
     let config_dir = pila.config_path.parent().unwrap().to_path_buf();
     std::os::unix::fs::symlink(&target, config_dir.join("colors.toml")).unwrap();
-    bar_is(&mut pila, [16, 32, 48], "the linked file's bar color");
+    bar_is(&mut pila, bar, [16, 32, 48], "the linked file's bar color");
     // Rewritten where it is, as the tool does.
     let tmp = theme.join("pila.toml.tmp");
     std::fs::write(&tmp, "[colors]\nbar = \"#304050\"\n").unwrap();
     std::fs::rename(&tmp, &target).unwrap();
-    bar_is(&mut pila, [48, 64, 80], "the rewritten target's bar color");
+    bar_is(
+        &mut pila,
+        bar,
+        [48, 64, 80],
+        "the rewritten target's bar color",
+    );
 }
 
 /// A file the config includes (a theme tool's colors, Noctalia's): written
@@ -710,23 +884,7 @@ fn a_symlinked_included_file_applies_as_its_target_is_written() {
 /// "Config reloaded" notification: the tool rewrites it on its own.
 #[test]
 fn an_included_file_applies_as_it_is_written_quietly() {
-    let mut pila = TestPila::with_config("include = [\"colors.toml\"]\n");
-    pila.wait_log("watching the config for changes");
-    let client = pila.client();
-    client
-        .window("a")
-        .size(400, 300)
-        .decorations(Decorations::Server)
-        .create();
-    pila.wait_focus("a");
-    pila.settle();
-    let (x, y, _, _) = pila.geometry("a");
-    let (bar_x, bar_y) = ((x + 4) as f64, (y - BAR / 2) as f64);
-    let bar_is = |pila: &mut TestPila, rgb: [u8; 3], what: &str| {
-        pila.wait_pixel_is(bar_x, bar_y, what, |px| {
-            px[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1)
-        });
-    };
+    let (mut pila, _client, bar) = window_including_colors();
     let config_dir = pila.config_path.parent().unwrap().to_path_buf();
     let notices = reload_notices(&pila);
 
@@ -736,12 +894,12 @@ fn an_included_file_applies_as_it_is_written_quietly() {
         "[colors]\nbar = \"#102030\"\n",
     )
     .unwrap();
-    bar_is(&mut pila, [16, 32, 48], "the included bar color");
+    bar_is(&mut pila, bar, [16, 32, 48], "the included bar color");
     // Rewritten, as editors and tools that replace a file do.
     let tmp = config_dir.join("colors.toml.tmp");
     std::fs::write(&tmp, "[colors]\nbar = \"#304050\"\n").unwrap();
     std::fs::rename(&tmp, config_dir.join("colors.toml")).unwrap();
-    bar_is(&mut pila, [48, 64, 80], "the rewritten bar color");
+    bar_is(&mut pila, bar, [48, 64, 80], "the rewritten bar color");
     assert_eq!(reload_notices(&pila), notices, "{}", pila.log_tail());
 
     // Another file, in another directory: the config's change says so.
@@ -759,7 +917,7 @@ fn an_included_file_applies_as_it_is_written_quietly() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     std::fs::write(&other, "[colors]\nbar = \"#506070\"\n").unwrap();
-    bar_is(&mut pila, [80, 96, 112], "the other file's bar color");
+    bar_is(&mut pila, bar, [80, 96, 112], "the other file's bar color");
     // The first one isn't followed any more.
     let before = reloads(&pila);
     std::fs::write(

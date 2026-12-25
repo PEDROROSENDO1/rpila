@@ -75,13 +75,15 @@ Then it judges Pila's log (no panic, no client disconnected for a protocol
 error) and prints PASS/FAIL per check; exits 1 if any failed.
 
   scripts/apps                       every app that's installed
-  scripts/apps gtk4 foot ...         some of them (gtk4, foot, kitty,
+  scripts/apps gtk4 foot ...         some of them (gtk4, settings, foot, kitty,
                                      weston-terminal, xterm, switcher, overview,
                                      fcitx5-foot, fcitx5-gtk4, noctalia)
 
 Results go to pila-apps/<app>/: Pila's log (pila.log), the app's
 (app.log) and a screenshot at the end (grim, if installed). Uses
-target/release/pila, or PILA_BIN. Needs python3 and dbus-run-session
+target/release/pila, or PILA_BIN; settings (Pila's settings app) uses
+settings/target/release/pila-settings, or PILA_SETTINGS_BIN (each refused
+if older than its sources, scripts/stale-build). Needs python3 and dbus-run-session
 (package dbus); xterm needs Xwayland; fcitx5-gtk4 reads the text back with
 wl-paste (package wl-clipboard), and noctalia too; switcher and overview
 need foot. Standard library only.
@@ -89,6 +91,7 @@ need foot. Standard library only.
 
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -103,10 +106,17 @@ import tomllib
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pila_control  # noqa: E402
 
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# Pila's settings app (settings/): its release build, or PILA_SETTINGS_BIN.
+SETTINGS_BIN = os.environ.get("PILA_SETTINGS_BIN") or os.path.join(
+    REPO, "settings/target/release/pila-settings")
+
 # name: (command, how it decorates itself: "pila" draws the title bar, "app"
 # draws its own)
 APPS = {
     "gtk4": (["gtk4-widget-factory"], "app"),
+    # libadwaita's split view: a header bar over each pane, both its own.
+    "settings": ([SETTINGS_BIN], "app"),
     "foot": (["foot"], "pila"),
     "kitty": (["kitty"], "pila"),
     "weston-terminal": (["weston-terminal"], "app"),
@@ -167,8 +177,7 @@ class Workload:
         self.app = app
         self.out = out
         self.log = open(os.path.join(out, "steps.log"), "w", buffering=1)
-        runtime = os.environ["XDG_RUNTIME_DIR"]
-        self.control = os.path.join(runtime, os.environ["WAYLAND_DISPLAY"] + ".control")
+        self.control = pila_control.path()
 
     def mark(self, text):
         # Pila's log has the program's output: the judge reads these there.
@@ -359,8 +368,10 @@ class Workload:
         if how == "clipboard":
             # A context menu in the text field: it opens, Escape closes it,
             # and typing goes on.
-            x, y, w, _ = self.geometry()
-            self.move(x + w // 2, y + 100)
+            # From the bottom: the field's place in the window, whoever draws
+            # the title bar.
+            x, y, w, h = self.geometry()
+            self.move(x + w // 2, y + h - 35)
             time.sleep(0.3)
             self.ctl(cmd="button", button="right", state="click")
             opened = self.wait(lambda s: s["popups"], 3)
@@ -921,6 +932,9 @@ def data_file(relative):
 
 def missing_for(app):
     """What `app`'s run needs and the system lacks, if anything."""
+    if app == "settings":
+        return "" if os.access(SETTINGS_BIN, os.X_OK) else (
+            f"no {SETTINGS_BIN}: cargo build --release --manifest-path settings/Cargo.toml")
     if app in APPS:
         command = APPS[app][0]
         return "" if shutil.which(command[0]) else f"{command[0]} not installed"
@@ -956,21 +970,15 @@ def main(argv):
         return 2
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     pila = os.environ.get("PILA_BIN") or os.path.join(repo, "target/release/pila")
-    if not os.access(pila, os.X_OK):
-        print(f"no {pila}: build it (cargo build --release) or set PILA_BIN", file=sys.stderr)
-        return 2
+    stale_build = os.path.join(repo, "scripts/stale-build")
     # A build older than the sources would test old code without saying so.
-    # A binary given by hand isn't this checkout's.
-    if not os.environ.get("PILA_BIN"):
-        stale = subprocess.run(
-            [os.path.join(repo, "scripts/stale-build"), pila], capture_output=True, text=True
-        )
-        if stale.returncode != 0:
-            newer = stale.stdout.strip()
-            print(
-                f"{pila} is older than the sources (e.g. {newer}): cargo build --release",
-                file=sys.stderr,
-            )
+    if subprocess.run([stale_build, "--require", pila, "cargo build --release"]).returncode:
+        return 2
+    # The same for the settings app's build, when it's to run (where it's
+    # built: else it's skipped).
+    if (not argv or "settings" in argv) and os.access(SETTINGS_BIN, os.X_OK):
+        build = "cargo build --release --manifest-path settings/Cargo.toml"
+        if subprocess.run([stale_build, "--settings", "--require", SETTINGS_BIN, build]).returncode:
             return 2
     for tool in ("dbus-run-session",):
         if not shutil.which(tool):
@@ -996,7 +1004,13 @@ def main(argv):
             if app == "noctalia":
                 # The preset as a user copies it, with captures that ask
                 # first; grim, taking the screenshots to look at, let through.
-                f.write(open(os.path.join(repo, "resources/noctalia.toml")).read())
+                # Its autostart left out (`-c` would run it too): the steps
+                # start Noctalia themselves, with its own log.
+                preset = open(os.path.join(repo, "resources/noctalia.toml")).read()
+                preset, found = re.subn(r"(?m)^autostart = \[[^\]]*\]\n", "autostart = []\n", preset)
+                if found != 1:
+                    sys.exit("scripts/apps: no autostart = [...] in resources/noctalia.toml to leave out")
+                f.write(preset)
                 f.write("\n[permissions]\nenforce = true\n")
                 # Its template for Pila's colors, enabled as the preset says,
                 # written where the preset's `include` looks: next to the config.
@@ -1009,12 +1023,18 @@ def main(argv):
                 if shutil.which("grim"):
                     f.write(f'\n[[permission]]\nexecutable = {json.dumps(os.path.realpath(shutil.which("grim")))}\n'
                             'access = "allow"\n')
+        # scripts/demo-video leaves out the same (keep the two lists alike).
         env = {k: v for k, v in os.environ.items()
                if k not in ("WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "PILA_SOCKET",
                             "NIRI_SOCKET", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE",
                             "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
                             # Apps reach the input method through Pila.
-                            "GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS")}
+                            "GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS",
+                            # Pila's overrides of the config (the steps' keys
+                            # are its mod = "super"), and its language (the
+                            # steps read its English).
+                            "PILA_MOD", "PILA_TERMINAL", "PILA_LAUNCHER",
+                            "LANGUAGE", "LC_ALL", "LC_MESSAGES")}
         env.update(HOME=home, XDG_RUNTIME_DIR=run, XDG_CONFIG_HOME=os.path.join(home, ".config"),
                    XDG_STATE_HOME=os.path.join(home, ".local/state"),
                    XDG_CACHE_HOME=os.path.join(home, ".cache"),
@@ -1026,7 +1046,9 @@ def main(argv):
             try:
                 subprocess.run(["timeout", "180", "dbus-run-session", "--", pila, "--backend", "headless",
                                 "--headless-outputs", OUTPUTS.get(app, "eDP-1:1920x1080@60"), "--config", config,
-                                "-c", workload],
+                                # Steps that fail with an exception end the run
+                                # then, not at the timeout.
+                                "-c", workload, "--quit-with-command"],
                                env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
             finally:
                 shutil.rmtree(sealed, ignore_errors=True)

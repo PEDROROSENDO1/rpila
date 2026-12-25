@@ -689,6 +689,31 @@ impl Client {
         keyboard
     }
 
+    /// The keys the keyboard logged as `tag` got repeats of (wl_seat 10:
+    /// Pila's key repeat), in order.
+    pub fn repeats(&self, tag: &str) -> Vec<u32> {
+        self.logged(tag)
+            .iter()
+            .filter(|e| e.contains("Repeated"))
+            .map(|e| {
+                let key = e.split("key: ").nth(1).unwrap();
+                key.split(',').next().unwrap().parse().unwrap()
+            })
+            .collect()
+    }
+
+    /// No more repeats come to the keyboard logged as `tag` for a while
+    /// (one may have been on its way).
+    #[track_caller]
+    pub fn assert_repeats_stopped(&self, tag: &str) {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        self.roundtrip();
+        let stopped = self.repeats(tag).len();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        self.roundtrip();
+        assert_eq!(self.repeats(tag).len(), stopped, "{tag}: repeats went on");
+    }
+
     /// Multiply `surface`'s alpha by `multiplier` (wp-alpha-modifier), from
     /// its next commit.
     pub fn fade(&self, surface: &WlSurface, multiplier: f64) {
@@ -812,9 +837,10 @@ impl Client {
     ) -> (wayland_client::protocol::wl_buffer::WlBuffer, std::fs::File) {
         let (w, h) = size;
         let len = (w * h * 4) as usize;
-        // SAFETY: a new fd, owned by the File.
+        // SAFETY: a name and flags, as memfd_create wants.
         let fd = unsafe { libc::memfd_create(c"capture".as_ptr(), libc::MFD_CLOEXEC) };
         assert!(fd >= 0);
+        // SAFETY: just made, and owned by the File alone.
         let file = unsafe { std::fs::File::from_raw_fd(fd) };
         file.set_len(len as u64).unwrap();
         let shm = self.lock().shm.clone().expect("wl_shm");
@@ -832,6 +858,27 @@ impl Client {
         manager.create_source(&self.output(output), &self.qh, "source".into())
     }
 
+    /// A wlr-screencopy frame of `output`, or of its `region` (x, y, width,
+    /// height), without the cursor, asked for with `tag`: once it has said
+    /// which buffers it takes (`BufferDone`).
+    pub fn screencopy_frame(
+        &self,
+        manager: &ZwlrScreencopyManagerV1,
+        output: &WlOutput,
+        region: Option<(i32, i32, i32, i32)>,
+        tag: &str,
+    ) -> ZwlrScreencopyFrameV1 {
+        let frame = match region {
+            None => manager.capture_output(0, output, &self.qh, tag.into()),
+            Some((x, y, width, height)) => {
+                manager.capture_output_region(0, output, x, y, width, height, &self.qh, tag.into())
+            }
+        };
+        self.flush();
+        self.wait_logged(tag, "BufferDone");
+        frame
+    }
+
     /// A wlr-screencopy of `output` (1280x800, the headless default) asked
     /// for with `tag`, its buffer attached: the frame and the file its
     /// pixels go to (`read_pixel`), once `tag` logs `Ready`.
@@ -841,9 +888,7 @@ impl Client {
         tag: &str,
     ) -> (ZwlrScreencopyFrameV1, std::fs::File) {
         let manager: ZwlrScreencopyManagerV1 = self.bind("zwlr_screencopy_manager_v1", 3);
-        let frame = manager.capture_output(0, &self.output(output), &self.qh, tag.into());
-        self.flush();
-        self.wait_logged(tag, "BufferDone");
+        let frame = self.screencopy_frame(&manager, &self.output(output), None, tag);
         let (buffer, file) = self.capture_buffer(
             (1280, 800),
             wayland_client::protocol::wl_shm::Format::Xrgb8888,
@@ -1129,14 +1174,35 @@ impl Client {
         source
     }
 
+    /// A data device on the seat, its events logged as `tag`.
+    pub fn data_device(&self, tag: &str) -> WlDataDevice {
+        let manager: WlDataDeviceManager = self.bind("wl_data_device_manager", 3);
+        let device = manager.get_data_device(&self.seat(), &self.qh, tag.to_string());
+        self.flush();
+        device
+    }
+
+    /// Drag `source` from `window`, with `icon`, by the button press the
+    /// client last heard of (its serial), on a data device logged as `src`.
+    pub fn start_drag(&self, source: &WlDataSource, window: Window, icon: Option<&WlSurface>) {
+        let device = self.data_device("src");
+        device.start_drag(
+            Some(source),
+            &self.surface(window),
+            icon,
+            self.last_serial(),
+        );
+        self.flush();
+    }
+
     /// Read what an offer gives for `mime` (`receive` takes the write end
     /// of a pipe).
     pub fn receive(&self, request: impl FnOnce(std::os::fd::BorrowedFd<'_>)) -> String {
         let mut fds = [0; 2];
         // SAFETY: two new fds, owned below.
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-        let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        // SAFETY: pipe2 just made both, and nothing else owns them.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
         request(write.as_fd());
         self.flush();
         drop(write);
@@ -1504,9 +1570,10 @@ pub fn keymap_of(client: &Client) -> (u32, String) {
 pub fn memfd_with(text: &str) -> std::os::fd::OwnedFd {
     use std::io::Write;
     use std::os::fd::FromRawFd;
-    // SAFETY: a new fd, owned by the File.
+    // SAFETY: a name and flags, as memfd_create wants.
     let fd = unsafe { libc::memfd_create(c"keymap".as_ptr(), libc::MFD_CLOEXEC) };
     assert!(fd >= 0);
+    // SAFETY: just made, and owned by the File alone.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     file.write_all(text.as_bytes()).unwrap();
     file.write_all(&[0]).unwrap();

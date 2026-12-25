@@ -11,22 +11,32 @@ too; see [Use of AI](README.md#use-of-ai) for the guidelines.
   English.
 - **Standard protocols first:** Prefer Wayland core and official `wayland-protocols`. wlroots
   protocols are accepted only when no standard equivalent exists yet and a desktop tool needs them;
-  other vendor protocols (KDE, GNOME, Hyprland, etc.) are not added. See the protocol policy in
+  other vendor protocols (KDE, GNOME, Hyprland, etc.) are not added, except KDE's server-side
+  decorations, the only ones GTK knows. See the protocol policy in
   [`CLAUDE.md`](CLAUDE.md).
 - **No distro assumptions:** Code and host-side scripts must work on any Linux distribution,
   without assuming systemd (elogind and seatd are supported), and with configurable install paths.
 - **Checks before submitting:** Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and
   `cargo test`. Clippy rejects `unwrap` and `expect` outside tests (since a panic ends the
   session); any `expect` relying on a local invariant must carry
-  `#[expect(clippy::expect_used, reason = "...")]`. On every push to `main` and every pull
+  `#[expect(clippy::expect_used, reason = "...")]`. Changes under `settings/` also run `cargo fmt`,
+  `clippy` and `cargo test` with `--manifest-path settings/Cargo.toml`, after a root `cargo build`
+  ([`settings/CLAUDE.md`](settings/CLAUDE.md)), and a new config key or action also goes in
+  `settings/`, whose tests fail otherwise. On every push to `main` and every pull
   request, CI runs these checks (splitting the test suite in two with `cargo nextest`; with
-  `--locked`, so `Cargo.lock` and `fuzz/Cargo.lock` must be up to date), checks the fuzz targets build,
-  `scripts/apps` (real apps driven with real input), an AUR package build, the `.deb` and `.rpm`
-  packages, and `shellcheck` on all scripts. Weekly, CI also runs the fuzz targets, mutation testing,
-  the unit tests and the screen sharing, capture, X11, surface protocol, rendering, config reload
-  and IPC tests under AddressSanitizer, and the DRM/KMS backend on `vkms` (atomic and legacy; also
-  on every change to `src/udev/`); distro/Nix/MSRV builds and `cargo audit` run weekly and whenever
-  dependencies, Nix files, `scripts/install`, or `resources/` change.
+  `--locked`, so `Cargo.lock`, `fuzz/Cargo.lock` and `settings/Cargo.lock` must be up to date), the
+  same for the settings app with its packages, checks the fuzz targets build, `scripts/apps` (real
+  apps driven with real input), an AUR package build, the `.deb` and `.rpm` packages, a staged
+  install, and `shellcheck` on all scripts (and a parse of the Python ones). Weekly, CI also runs
+  the fuzz targets, 2,000 random window-management sequences and 2,000 with X11 apps among them
+  (`tests/random_sequences.rs`),
+  mutation testing, the unit tests and the screen sharing, capture, X11, surface protocol,
+  rendering, config reload and IPC tests under AddressSanitizer, and the DRM/KMS backend on `vkms`
+  (atomic and legacy; also on every change to `src/udev/`); distro (64-bit ARM
+  too), Nix and MSRV builds, the screen sharing tests on the oldest PipeWires supported (Ubuntu
+  24.04's and Debian 13's) and `cargo audit` run weekly and whenever dependencies, Nix files,
+  `scripts/install`, `resources/`, or the screen sharing code change. Each release's `.deb` and `.rpm` packages are installed in clean Ubuntu, Debian, and
+  Fedora containers before they reach the package repositories.
 - **Testing:** Every new feature needs integration tests (`tests/*.rs` on a headless Pila; add new
   tests to `tests/FEATURES.md`), plus unit tests for pure logic. Visual behavior is checked nested
   (`cargo run`), and DRM/KMS behavior on a TTY (`scripts/tty`). `scripts/check` runs a smoke and
@@ -49,7 +59,9 @@ marks (`i18n::tr`, `i18n::tr_with`, `i18n::tr_later` on a literal), written agai
 `PILA_UPDATE_POT=1 cargo test --lib i18n` after changing one (a test fails until it is).
 
 - **A new language:** `msginit -i po/pila.pot -l <language> -o po/<language>.po`, translate it
-  (Poedit or any `.po` editor), and add it to `CATALOGS` in `src/i18n.rs`.
+  (Poedit or any `.po` editor), and add it to `CATALOGS` in `src/i18n.rs`. The login screen's
+  entry, `resources/session/pila.desktop`, gets its `Comment[<language>]` (a test fails until it
+  has).
 - **After the template changes:** `msgmerge -U po/<language>.po po/pila.pot`. Texts the code no
   longer has become obsolete (`#~`); a test fails on any left as live entries.
 - **Length:** panels grow to fit a translation (English's sizes are their least), so translate
@@ -61,6 +73,14 @@ marks (`i18n::tr`, `i18n::tr_with`, `i18n::tr_later` on a literal), written agai
   who speaks it has checked it in context, on the real panels (`LANG=<language>.UTF-8 cargo run`
   nested): short labels go wrong easily out of context.
   Reviewers are credited in [`docs/TESTERS.md`](docs/TESTERS.md).
+
+The settings app has catalogs of its own, `settings/po/<language>.po`, from
+`settings/po/pila-settings.pot` (written with `PILA_UPDATE_POT=1 cargo test --manifest-path
+settings/Cargo.toml -p pila-settings i18n`; its `CATALOGS` is in `settings/app/src/i18n.rs`). The
+same rules hold, but a catalog there translates every text (a test fails otherwise), the app's
+entry, `resources/settings/io.github.igalmarino.pila.Settings.desktop`, gets its `Comment` and
+`Keywords` in the language, and its
+context is the app's window: `LANG=<language>.UTF-8 settings/target/debug/pila-settings`.
 
 ## Compatibility
 
@@ -75,6 +95,10 @@ it, but never by accident:
   `**Changed (breaking):**` entry naming it, with how to adapt, and bump `protocol` for IPC
   changes (`docs/IPC.md`, *Stability guarantees*). Keeping an old name working (a serde `alias`,
   a second spelling in `Action::parse`) is optional.
+- **Changing a default** in `config.example.toml` reaches only new configs: the `config.toml`
+  Pila writes on first start spells out every default, so an existing one keeps the old value.
+  The `CHANGELOG.md` entry names the keys and their new values, so users can change or delete
+  those lines.
 - `tests/fixtures/every-key.toml` and the field lists in `tests/compat.rs` hold what Pila takes
   now: a break takes its line out in the same commit. `compat-snapshot.txt` holds what they held
   last, and `compat::nothing_relied_on_goes_without_a_breaking_note` fails on anything gone from
@@ -164,17 +188,18 @@ Frame times come from `RUST_LOG=pila::frames=debug` and `scripts/check` (see
 
 ## Development environment
 
-Pila is developed inside a Docker dev container on Linux, running from within Pila (or another
-desktop kept as a fallback), with AI coding assistants inside the container.
+Pila is developed inside a Docker dev container on Linux, run from within Pila or any other Wayland
+desktop, with AI coding assistants inside the container.
 
 - **Image:** Arch Linux with stable Rust (`rust-analyzer`, `clippy`, `rustfmt`), `mold`, `gdb`, and
-  all build dependencies (winit, DRM/KMS, libinput, PipeWire).
+  all build dependencies (winit, DRM/KMS, libinput, PipeWire; GTK 4 and libadwaita for the settings
+  app).
 - **Nested rendering:** The host Wayland socket and `/dev/dri` are passed into the container so
   Pila opens as a nested window on your desktop. The login session log is mounted read-only at
   `/run/host-pila`.
 - **Included tools:** Test clients (`foot`, `weston-terminal`, `weston-simple-egl`, `wayland-info`,
   `gtk4-widget-factory`, `xterm`) and desktop tools (`kitty`, `fuzzel`, `waybar`, `swaybg`, `mako`,
-  `swaylock`, `wl-clipboard`, `grim`, `slurp`, `wtype`, `wlr-randr`, `wlopm`, `wlsunset`, `fcitx5`).
+  `swaylock`, `wl-clipboard`, `grim`, `slurp`, `wtype`, `wlr-randr`, `wlopm`, `wlsunset`, `fcitx5`, `noctalia`).
 - **AI coding assistants:** Command-line AI coding assistants, installed natively, with their
   logins, settings and history kept in volumes that persist across container rebuilds
   (`.devcontainer/` lists which).

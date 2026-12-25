@@ -34,7 +34,8 @@ use smithay::{
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            NodeType,
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
         input::InputEvent,
@@ -94,7 +95,7 @@ use crate::{
     backend::Backend,
     config::{AccelProfile, ClickMethod, InputConfig, OutputConfig, PointerConfig, ScrollMethod},
     frame,
-    output_management::{HeadInfo, ModeInfo},
+    output_management::{placing_order, HeadInfo, ModeInfo},
     render::{self, PilaRenderElement},
     Pila,
 };
@@ -190,6 +191,24 @@ fn render_node_in_use<T: PartialEq>(
     node == primary || others.into_iter().any(|other| other == node)
 }
 
+/// Whether a display device is the primary one, the one Pila started on:
+/// the only one whose DRM events aren't a source of its own
+/// (`GpuDevice::events`). Not by its render node: another device may render
+/// with the primary GPU's (`render_node_in_use`).
+fn is_primary_device<T>(events: Option<&T>) -> bool {
+    events.is_none()
+}
+
+/// The display devices besides the primary one, from each device and its
+/// DRM events.
+fn other_devices<N, T>(devices: impl IntoIterator<Item = (N, Option<T>)>) -> Vec<N> {
+    devices
+        .into_iter()
+        .filter(|(_, events)| !is_primary_device(events.as_ref()))
+        .map(|(node, _)| node)
+        .collect()
+}
+
 /// An output: a CRTC of a GPU's DRM device (two GPUs may number their
 /// CRTCs alike).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -218,6 +237,19 @@ pub(super) struct GpuDevice {
     activation: Recovery,
 }
 
+impl GpuDevice {
+    /// Activate it, the session back, with everything on it reset. One that
+    /// fails is inactive again: Smithay counts it active before the reset, and
+    /// a retry would leave the reset out.
+    fn resume(&mut self) -> Result<(), DrmError> {
+        let resumed = self.drm.lock().activate(true);
+        if resumed.is_err() {
+            self.drm.pause();
+        }
+        resumed
+    }
+}
+
 /// The renderer an output is set up or drawn with: on the primary GPU its
 /// own `GlesRenderer` (`as_mut`), with Pila's elements as they are; on
 /// another, a `MultiRenderer` with them wrapped (`secondary::PrimaryGpuElement`).
@@ -229,8 +261,8 @@ pub(super) enum OutputRenderer<'a> {
 /// Give the device's outputs back the modifiers (compression) a fallback
 /// took away when a mode didn't fit the link's bandwidth, now that an output
 /// went off, away or out of use and freed some. Only after such a fallback
-/// does it commit anything: an empty frame on each output, drawn over at
-/// its next frame.
+/// does it commit anything: an empty frame on each output, so the caller asks
+/// for a redraw of them all.
 pub(super) fn restore_modifiers(
     gpus: &mut GpuManager<GpuApi>,
     primary: &DrmNode,
@@ -304,8 +336,9 @@ pub struct UdevData {
     stale_flips: HashSet<OutputId>,
     /// By primary node.
     devices: HashMap<DrmNode, GpuDevice>,
-    /// Every GPU's renderer; only the primary's for now, which renders
-    /// everything (`primary_renderer`).
+    /// Every GPU's renderer: the primary's renders everything
+    /// (`primary_renderer`); another's sets its outputs up and takes the
+    /// copies of their frames.
     gpus: GpuManager<GpuApi>,
     /// The primary GPU's render node: its key in `gpus`.
     primary: DrmNode,
@@ -411,18 +444,9 @@ struct OutputSurface {
 /// from another VT): `CrtcState::default` (`CrtcState::reset_with` after a
 /// device reset), never field by field.
 struct CrtcState {
-    /// A frame was queued and its vblank hasn't arrived yet.
-    frame_pending: bool,
-    /// When the commit in flight (`frame_pending`) was made: one whose
-    /// vblank never comes (a driver that lost it) freezes the output, said
-    /// once in the log (`draw::flip_overdue`).
-    pending_since: Option<std::time::Instant>,
-    /// The same, by the monotonic clock the kernel stamps vblanks with: a
-    /// page flip event stamped before it is an older commit's
-    /// (`draw::flip_predates_commit`).
-    committed_at: Option<Duration>,
-    /// That was said for the commit in flight.
-    overdue_logged: bool,
+    /// A commit (a frame, a gamma ramp) was queued and its vblank hasn't
+    /// arrived yet.
+    in_flight: Option<InFlight>,
     /// The sequence number of the vblank that showed the last frame.
     last_vblank: Option<u64>,
     /// Pila wanted a new frame at every vblank after `last_vblank` (an
@@ -430,8 +454,6 @@ struct CrtcState {
     back_to_back: bool,
     /// Progress of the frame that confirms a session lock.
     lock_frame: LockFrame,
-    /// The commit on its way (`frame_pending`) is a gamma change, not a frame.
-    gamma_in_flight: bool,
     /// Frames that failed at the DRM level (`recovery.rs`): drawing waits
     /// for a retry instead of failing again on every event.
     recovery: Recovery,
@@ -455,16 +477,13 @@ struct CrtcState {
     /// past one a client's new picture waits too, past `SURE_STREAK` even a
     /// change of Pila's own (`draw::idle_wait`).
     idle_streak: u32,
-    /// The first such request since the last redraw, then the one of the
-    /// frame in flight: how late it shows is measured (`frame_stats.rs`).
+    /// The first such request since the last redraw, then the frame in
+    /// flight's (`Commit::Frame`): how late it shows is measured
+    /// (`frame_stats.rs`).
     request: Option<Request>,
-    queued_request: Option<Request>,
     /// Held to be drawn then, its margin before the next vblank
     /// (`render_late.rs`); a timer draws it. Cleared when drawn.
     render_at: Option<render_late::Hold>,
-    /// The frame in flight was held so (`render_at`): if it shows late,
-    /// rendering late backs off.
-    queued_held: bool,
     /// The last frame shown was torn (`tearing.rs`): not held, a game that
     /// tears wants its frames at once.
     torn: bool,
@@ -479,26 +498,48 @@ struct CrtcState {
     scanout_failures: u32,
 }
 
+/// A commit on its way to the CRTC, until its page flip event.
+struct InFlight {
+    /// When it was made: one whose vblank never comes (a driver that lost
+    /// it) freezes the output, said once in the log (`draw::flip_overdue`).
+    since: std::time::Instant,
+    /// The same, by the monotonic clock the kernel stamps vblanks with: a
+    /// page flip event stamped before it is an older commit's
+    /// (`draw::flip_predates_commit`). Unknown for one Smithay still had
+    /// when the device was reset (`CrtcState::reset_with`).
+    at: Option<Duration>,
+    /// That it's overdue was said.
+    overdue_logged: bool,
+    commit: Commit,
+}
+
+/// What a commit in flight carries.
+#[derive(Clone, Copy, Debug)]
+enum Commit {
+    /// A gamma ramp (`gamma.rs`): nothing new is shown at its vblank.
+    Gamma,
+    /// A frame. `held`: it was held to be drawn late (`render_at`), and if
+    /// it shows late, rendering late backs off.
+    Frame {
+        held: bool,
+        request: Option<Request>,
+    },
+}
+
 impl Default for CrtcState {
     fn default() -> Self {
         Self {
-            frame_pending: false,
-            pending_since: None,
-            committed_at: None,
-            overdue_logged: false,
+            in_flight: None,
             last_vblank: None,
             back_to_back: false,
             lock_frame: LockFrame::None,
-            gamma_in_flight: false,
             recovery: Recovery::default(),
             presented_variable: false,
             first_frame: true,
             idle_until: None,
             idle_streak: 0,
             request: None,
-            queued_request: None,
             render_at: None,
-            queued_held: false,
             torn: false,
             failed_scanout: None,
             scanout_failures: 0,
@@ -516,32 +557,52 @@ impl CrtcState {
     /// never release either (`draw::frame_finish`): the output would freeze.
     /// The event is taken as the frame's own: there's no commit time to
     /// compare its stamp with (`draw::flip_predates_commit`).
-    fn reset_with(in_flight: bool, now: std::time::Instant) -> Self {
+    fn reset_with(in_flight: Option<Commit>, now: std::time::Instant) -> Self {
         Self {
-            frame_pending: in_flight,
-            pending_since: in_flight.then_some(now),
+            in_flight: in_flight.map(|commit| InFlight {
+                since: now,
+                at: None,
+                overdue_logged: false,
+                commit,
+            }),
             ..Self::default()
         }
     }
 
     /// The CRTC took a new mode: its state starts over, but for a commit
     /// still on its way, whose vblank is still waited for (`reset_with`),
-    /// and taken for what it is (a gamma ramp's isn't a frame's).
+    /// and taken for what it is (a gamma ramp's isn't a frame's; a frame's
+    /// is measured no more).
     fn remodeled(&self, now: std::time::Instant) -> Self {
-        Self {
-            gamma_in_flight: self.gamma_in_flight,
-            ..Self::reset_with(self.frame_pending, now)
-        }
+        let commit = self
+            .in_flight
+            .as_ref()
+            .map(|in_flight| match in_flight.commit {
+                Commit::Gamma => Commit::Gamma,
+                Commit::Frame { .. } => Commit::NEW_SETUP,
+            });
+        Self::reset_with(commit, now)
     }
 
-    /// A commit (a frame, or a gamma ramp) was queued at `at` (monotonic):
-    /// its page flip event is waited for.
-    fn committed(&mut self, at: Duration) {
-        self.frame_pending = true;
-        self.pending_since = Some(std::time::Instant::now());
-        self.committed_at = Some(at);
-        self.overdue_logged = false;
+    /// A commit was queued at `at` (monotonic): its page flip event is
+    /// waited for.
+    fn committed(&mut self, at: Duration, commit: Commit) {
+        self.in_flight = Some(InFlight {
+            since: std::time::Instant::now(),
+            at: Some(at),
+            overdue_logged: false,
+            commit,
+        });
     }
+}
+
+impl Commit {
+    /// A frame of a setup gone (a device reset, a new mode): nothing to
+    /// measure it against.
+    const NEW_SETUP: Commit = Commit::Frame {
+        held: false,
+        request: None,
+    };
 }
 
 /// A redraw asked for with something new to show (`CrtcState::request`).
@@ -577,7 +638,7 @@ impl OutputSurface {
     /// on its way, the CRTC is set up, the session `active` and no recovery
     /// holds it back.
     fn can_commit(&self, active: bool) -> bool {
-        !self.crtc_state.frame_pending
+        self.crtc_state.in_flight.is_none()
             && self.drm_output.is_some()
             && active
             && !self.crtc_state.recovery.blocks_render()
@@ -619,7 +680,7 @@ impl OutputSurface {
     /// Everything about the CRTC's frames starts over; a commit still in
     /// flight may yet send its page flip event (`stale_flip`).
     fn reset_crtc_state(&mut self) {
-        self.stale_flip |= self.crtc_state.frame_pending;
+        self.stale_flip |= self.crtc_state.in_flight.is_some();
         self.crtc_state = CrtcState::default();
     }
 
@@ -638,7 +699,7 @@ impl OutputSurface {
         if self.crtc_state.request.is_none() {
             self.crtc_state.request = self.last_vblank_time.map(|vblank| Request {
                 at: now,
-                in_flight: self.crtc_state.frame_pending,
+                in_flight: self.crtc_state.in_flight.is_some(),
                 vblank,
                 held: false,
                 drawn: None,
@@ -731,8 +792,9 @@ impl UdevData {
         // A commit Pila waited for that Smithay no longer has may still send
         // its page flip event (`OutputSurface::stale_flip`); one it still has
         // is waited for, and its event is its own.
-        surface.stale_flip |= surface.crtc_state.frame_pending && !in_flight;
-        surface.crtc_state = CrtcState::reset_with(in_flight, std::time::Instant::now());
+        surface.stale_flip |= surface.crtc_state.in_flight.is_some() && !in_flight;
+        let commit = in_flight.then_some(Commit::NEW_SETUP);
+        surface.crtc_state = CrtcState::reset_with(commit, std::time::Instant::now());
         surface.needs_redraw();
         let (connector, name) = (surface.connector, surface.output.name());
         let Some(device) = self.devices.get(&id.node).filter(|d| !d.needs_activate) else {
@@ -777,7 +839,7 @@ impl UdevData {
         let Some(device) = self.devices.get_mut(&node) else {
             return false;
         };
-        if let Err(err) = device.drm.lock().activate(true) {
+        if let Err(err) = device.resume() {
             debug!(?err, gpu = %node, "the DRM device still can't be resumed");
             return false;
         }
@@ -1003,65 +1065,6 @@ impl UdevData {
         Some(self.devices.get(&id.node)?.drm.device())
     }
 
-    /// The length of the output's gamma ramps (0 = no gamma support).
-    pub fn gamma_size(&self, output: &Output) -> Option<u32> {
-        let id = self.output_id(output)?;
-        self.drm_device(id)?
-            .get_crtc(id.crtc)
-            .ok()
-            .map(|info| info.gamma_length())
-            .filter(|n| *n > 0)
-    }
-
-    /// Set the output's gamma ramps (`None`: linear) and remember them.
-    pub fn set_gamma(&mut self, output: &Output, ramp: Option<&[u16]>) -> bool {
-        let Some(id) = self.output_id(output) else {
-            return false;
-        };
-        let Some(size) = self.gamma_size(output) else {
-            return false;
-        };
-        let linear;
-        let ramp = match ramp {
-            Some(ramp) if ramp.len() == size as usize * 3 => ramp,
-            Some(_) => return false,
-            None => {
-                linear = linear_ramp(size);
-                &linear
-            }
-        };
-        let active = self.session.is_active();
-        let Some(surface) = self.outputs.get_mut(&id) else {
-            return false;
-        };
-        if !active || surface.drm_output.is_none() {
-            // On another VT (no DRM master: setting it would fail, and the
-            // client's control with it) or powered off: remembered, and set
-            // when the CRTC is back (`reapply_gamma`).
-            surface.gamma_pending = None;
-        } else if surface.gamma_lut.is_some() {
-            // Sent when the CRTC is free, without blocking (`gamma.rs`); a
-            // newer change before then replaces it.
-            surface.gamma_pending = Some(ramp.to_vec());
-            self.schedule_render();
-        } else if !self
-            .drm_device(id)
-            .is_some_and(|drm| apply_gamma(drm, id.crtc, ramp, size, GammaCause::Client))
-        {
-            return false;
-        }
-        let Some(surface) = self.outputs.get_mut(&id) else {
-            return false;
-        };
-        surface.gamma = ramp_if_set(ramp, size);
-        info!(
-            name = surface.output.name(),
-            custom = surface.gamma.is_some(),
-            "gamma set"
-        );
-        true
-    }
-
     /// `restore_modifiers` on the device of `node`.
     pub(super) fn restore_modifiers_of(&mut self, node: DrmNode, after: &str) {
         let UdevData {
@@ -1075,6 +1078,7 @@ impl UdevData {
         }) = devices.get_mut(&node)
         {
             restore_modifiers(gpus, primary, render_node, drm, after);
+            self.queue_redraw();
         }
     }
 
@@ -1135,6 +1139,7 @@ impl UdevData {
             // Off goes ahead without a renderer; only this needs one.
             restore_modifiers(gpus, primary, render_node, drm, "powering off");
             info!(name, "output powered off");
+            self.queue_redraw();
             return true;
         }
         // Another monitor may have taken the bandwidth meanwhile: then
@@ -1143,6 +1148,8 @@ impl UdevData {
             outputs::initialize_on(drm, gpus, primary, render_node, id.crtc, surface)
         else {
             warn!(name, "failed to power the output on");
+            // Trying, it drew empty frames on the device's others.
+            self.queue_redraw();
             return false;
         };
         outputs::crtc_came_up(
@@ -1204,71 +1211,6 @@ impl UdevData {
             .collect()
     }
 
-    /// Put the output's gamma back after the CRTC was set up again or
-    /// another compositor had the device (VT switch back, mode change,
-    /// power on): the remembered ramps, or linear when no client set any
-    /// (whoever had the CRTC may have left theirs).
-    /// Blocking, which a modeset is too. Ramps still pending go with it.
-    fn reapply_gamma(&mut self, id: OutputId) {
-        let Some(surface) = self.outputs.get_mut(&id) else {
-            return;
-        };
-        surface.gamma_pending = None;
-        let output = surface.output.clone();
-        let Some(size) = self.gamma_size(&output) else {
-            return;
-        };
-        let Some(surface) = self.outputs.get_mut(&id) else {
-            return;
-        };
-        // Set for the CRTC's size then; should it have changed since, the
-        // ramps are dropped rather than read past their end.
-        if surface
-            .gamma
-            .as_ref()
-            .is_some_and(|ramp| !ramp_fits(ramp, size))
-        {
-            warn!(
-                name = output.name(),
-                size, "the CRTC's gamma size changed: its ramps go back to linear"
-            );
-            surface.gamma = None;
-            // Its client is told, to make a control of the new size and set
-            // its ramps again (wlsunset does), not to think them still set.
-            let lost = output.clone();
-            self.loop_handle
-                .insert_idle(move |state| state.gamma_control_lost(&lost));
-        }
-        let surface = &self.outputs[&id];
-        let linear;
-        let ramp = match &surface.gamma {
-            Some(ramp) => ramp,
-            None => {
-                linear = linear_ramp(size);
-                &linear
-            }
-        };
-        let applied = self
-            .drm_device(id)
-            .is_some_and(|drm| apply_gamma(drm, id.crtc, ramp, size, GammaCause::Modeset));
-        if !applied {
-            warn!(name = surface.output.name(), "failed to re-apply gamma");
-        }
-    }
-
-    /// Linear gamma on every output: on exit, so the next compositor on
-    /// the seat doesn't inherit a client's ramps.
-    pub fn reset_gamma(&mut self) {
-        let ids: Vec<_> = self.outputs.keys().copied().collect();
-        for id in ids {
-            if let Some(surface) = self.outputs.get_mut(&id) {
-                if surface.gamma.take().is_some() {
-                    self.reapply_gamma(id);
-                }
-            }
-        }
-    }
-
     /// When `output`'s last frame was shown.
     pub fn last_vblank_time(&self, output: &Output) -> Option<Duration> {
         self.outputs
@@ -1307,7 +1249,7 @@ fn session_activated(state: &mut Pila) {
             if !device.activation.blocks_render() {
                 device.activation = Recovery::default();
             }
-            if let Err(err) = device.drm.lock().activate(true) {
+            if let Err(err) = device.resume() {
                 error!(
                     ?err,
                     gpu = %node,
@@ -1775,6 +1717,22 @@ mod tests {
         failure_over(dev);
     }
 
+    /// The devices besides the primary are told by their own DRM events, not
+    /// by their render node: one rendering with the primary GPU (a
+    /// DisplayLink or KMS-only device) is one of them, to drop with
+    /// `other-gpus = false` or when it's unplugged.
+    #[test]
+    fn a_device_sharing_the_primarys_render_node_is_another() {
+        // (device, its events): 1 the primary, 2 and 3 others, 2 rendering
+        // with the primary's render node.
+        let devices = [(1, None), (2, Some("events")), (3, Some("events"))];
+        let mut others = other_devices(devices);
+        others.sort();
+        assert_eq!(others, [2, 3]);
+        assert!(!is_primary_device(Some(&"events")));
+        assert!(is_primary_device::<()>(None));
+    }
+
     /// A render node two display devices share stays while one of them does.
     #[test]
     fn a_render_node_another_device_shares_stays() {
@@ -1932,25 +1890,60 @@ mod tests {
     #[test]
     fn a_gamma_ramp_on_its_way_through_a_mode_change_stays_one() {
         let mut state = CrtcState::default();
-        state.committed(Duration::from_secs(1));
-        state.gamma_in_flight = true;
+        state.committed(Duration::from_secs(1), Commit::Gamma);
         let state = state.remodeled(std::time::Instant::now());
-        assert!(state.frame_pending && state.gamma_in_flight);
-        assert!(state.first_frame && state.committed_at.is_none());
+        assert!(matches!(
+            state.in_flight,
+            Some(InFlight {
+                commit: Commit::Gamma,
+                at: None,
+                ..
+            })
+        ));
+        assert!(state.first_frame);
+        let mut state = CrtcState::default();
+        let request = Request {
+            at: Duration::ZERO,
+            in_flight: false,
+            vblank: Duration::ZERO,
+            held: false,
+            drawn: None,
+            after: None,
+        };
+        let frame = Commit::Frame {
+            held: true,
+            request: Some(request),
+        };
+        state.committed(Duration::from_secs(1), frame);
+        let state = state.remodeled(std::time::Instant::now());
+        assert!(
+            matches!(
+                state.in_flight,
+                Some(InFlight {
+                    commit: Commit::Frame {
+                        held: false,
+                        request: None
+                    },
+                    at: None,
+                    ..
+                })
+            ),
+            "not measured"
+        );
         let state = CrtcState::default().remodeled(std::time::Instant::now());
-        assert!(!state.frame_pending && !state.gamma_in_flight);
+        assert!(state.in_flight.is_none());
     }
 
     #[test]
     fn a_crtc_set_up_again_starts_with_its_first_frame_and_nothing_on_its_way() {
         let state = CrtcState::default();
         assert!(state.first_frame);
-        assert!(!state.frame_pending && !state.gamma_in_flight && !state.queued_held);
+        assert!(state.in_flight.is_none());
         assert!(state.lock_frame == LockFrame::None);
         // The vblanks before aren't counted against the ones after.
         assert!(state.last_vblank.is_none() && !state.back_to_back);
         assert!(state.render_at.is_none() && state.idle_until.is_none());
-        assert!(state.request.is_none() && state.queued_request.is_none());
+        assert!(state.request.is_none());
         assert!(!state.recovery.blocks_render());
     }
 
@@ -1975,18 +1968,5 @@ mod tests {
         for name in ["HDMI-A-1", "DP-2", "DVI-D-1", "eDP"] {
             assert!(!is_internal(name), "{name}");
         }
-    }
-
-    #[test]
-    fn linear_ramps_are_recognized() {
-        let linear = linear_ramp(256);
-        assert_eq!(linear.len(), 3 * 256);
-        assert_eq!((linear[0], linear[255], linear[256]), (0, 0xffff, 0));
-        assert_eq!(ramp_if_set(&linear, 256), None);
-        let mut dimmed = linear.clone();
-        dimmed[100] /= 2;
-        assert_eq!(ramp_if_set(&dimmed, 256), Some(dimmed.clone()));
-        // A size of one doesn't divide by zero.
-        assert_eq!(linear_ramp(1), vec![0, 0, 0]);
     }
 }

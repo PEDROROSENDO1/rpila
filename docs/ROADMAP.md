@@ -4,19 +4,30 @@ This is Pila's roadmap: what's planned next, what is waiting on hardware testers
 projects, and what is explicitly out of scope. It is updated with each release; see
 [CHANGELOG.md](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md) for completed work.
 
-Last updated for **0.12.0** (2026-12-06). Pila is currently alpha and usable day to day on its
+Last updated for **0.15.0** (2026-12-09). Pila is currently alpha and usable day to day on its
 development machine (covering window management, Xwayland, workspaces, snapping, rules, input
 methods, screen capture, browser tabs dragged out into windows, desktop shells and tools like
 waybar, its own text in Spanish and Simplified Chinese, and bare-metal rendering with direct
-scanout), backed by over 1,800 tests and real-app checks. What remains is mostly hardware
-testing and protocols Pila doesn't implement yet.
+scanout), backed by over 2,000 tests (and the settings app's own) and real-app checks. What
+remains is mostly hardware testing and protocols Pila doesn't implement yet.
 
 ## Now: the next release
 
-0.12.0 was a stabilization release: a large batch of fixes and behaviors learned from long-lived
-compositors (bare-metal recovery and hotplug, X11 apps, window placement, the overview), then a
-pass for simplicity over the code. There are no small CI-testable items queued right now. What
-the test suite still doesn't cover (`scripts/coverage`, 86% of lines) is
+0.13.0 brought **Pila Settings** (`pila-settings`), the [settings app](MANUAL.md#the-settings-app),
+with its packages and `pila-desktop` pulling it in, and a security pass (programs' keys ignored on
+the lock screen, included config files and the IPC socket kept to their owner, no X11 display in an
+unsafe `/tmp/.X11-unix`); 0.14.0 gave the app a search, and a pass of tests over both; 0.15.0 was
+mostly fixes, to the settings app's saves and the login session's logging among them. The next
+release renames what read ambiguously (config keys and the snapping action, whose old names are
+still read, with a warning, and an IPC field, whose old name is gone) and has packages for the
+latest release of each distro alone
+([CHANGELOG](https://github.com/igalmarino/pila/blob/main/CHANGELOG.md)). Pila Settings is still a
+preview: Pila checks everything it writes, and its pages are tested as a person uses them. Its
+Spanish and Simplified Chinese are first drafts: a native speaker's review of the Chinese is
+welcome, as Pila's own had ([discussion #19](https://github.com/igalmarino/pila/discussions/19)).
+
+There are no small CI-testable items queued right now. What the test suite still doesn't cover
+(`scripts/coverage`: 88.5 % of Pila's lines, 92.7 % of the settings app's with `--settings`) is
 mostly the bare-metal backend—which requires a TTY session—and GPU error paths that need a
 failing driver.
 
@@ -94,6 +105,21 @@ for a change.
 - **Screen sharing while locked:** An approved monitor share keeps streaming while the session is
   locked, showing the lock screen and pointer. Pausing it instead would be a small change if users
   prefer the other side to see nothing.
+- **Screen readers** (accessibility): Orca works in GTK and Qt apps over AT-SPI, but on Wayland
+  its own commands need the compositor's keyboard, which Pila doesn't offer yet. In order:
+  - `org.freedesktop.a11y.KeyboardMonitor` on `org.freedesktop.a11y.Manager`, as mutter, KWin,
+    niri and cosmic-comp serve it, so Orca can watch keys and grab its own.
+    - Only the owner of `org.gnome.Orca.KeyboardMonitor` may use it, as cosmic-comp checks.
+      Otherwise any unsandboxed program could log every key typed.
+    - Nothing goes out while the session is locked.
+    - Decided off the event loop's path: the signal leaves on a bus thread.
+    - Served in a login session only, not nested.
+    - Possibly also `PointerLocator`, for what's under the pointer.
+  - Pila's own panels announced through AccessKit: first the share picker and capture prompt
+    (consent must be heard), then the quit dialog, the switcher's selection and workspace
+    switches. `accesskit_unix` uses zbus 5 where Pila uses zbus 6, so this waits on that cost or on
+    AccessKit moving.
+  - A default `Super+Alt+S` toggling Orca, as GNOME and niri bind it.
 - **Screen magnifier** (accessibility): zooming an output around the pointer, with hit testing
   mapped through the zoom.
 - **Push-to-talk keys for X11 apps:** forwarding chosen keys to X11 apps without focus (Discord or
@@ -107,7 +133,8 @@ for a change.
 - **Standard replacements for wlroots protocols:** Each accepted wlroots protocol (layer shell,
   screencopy, foreign toplevel management, gamma control, output management and power, virtual
   keyboard, and input method) will be replaced by its `ext-` successor once available in
-  `wayland-protocols` and Smithay.
+  `wayland-protocols` and Smithay (screencopy, whose successor Pila already has, once the tools that
+  use it move to that one).
 - **Upstreaming Smithay fork patches:** Once Smithay merges the fixes Pila currently carries (the
   list is in `Cargo.toml`: among them async page flips, reserving X displays separately from
   Xwayland, striped shared-memory uploads with preallocated pixel unpack buffers, and `xdg-foreign`
@@ -134,7 +161,7 @@ for a change.
   `swayosd`, `swaybg`, `swayidle`, `grim`, `slurp`) handle those well. Pila only draws what belongs
   in the compositor, such as title bars, the window switcher, and the overview.
 - **Vendor protocols:** KDE, GNOME, and Hyprland protocols won't be added even if Smithay supports
-  them (wlroots protocols are accepted only under the policy in
+  them, except KDE's server-side decorations, the only ones GTK knows (wlroots protocols are accepted only under the policy in
   [CONTRIBUTING.md](https://github.com/igalmarino/pila/blob/main/CONTRIBUTING.md)). Features
   without a standard protocol go through Pila's config and `pila msg`. GNOME's private D-Bus
   interfaces (Mutter's `ScreenCast` and `DisplayConfig`, GNOME Shell's `Screenshot`) are also out

@@ -15,6 +15,9 @@ Usage: pila msg [--json] <request>
 
 Requests:
   windows             The windows, on all workspaces
+  layers              The layer surfaces shown (bars, launchers,
+                      notifications, wallpapers), by namespace, for
+                      [[layer-rule]]
   outputs             The monitors
   workspaces          The workspaces
   keyboard            The keyboard layouts, and which is in use
@@ -26,8 +29,8 @@ Requests:
   focused             The focused window
   version             Pila's version
   subscribe [EVENTS]  Events as they happen: windows, workspaces, outputs,
-                      keyboard, colors, switch, captures, config (all of
-                      them unless named), until Pila quits
+                      keyboard, colors, switch, captures, config, layers
+                      (all of them unless named), until Pila quits
   action <action>     Run an action, as in [bindings]: action workspace 2
   focus <id>          Focus a window, by its id in `windows`
   close <id>          Ask a window to close
@@ -80,10 +83,12 @@ fn request(args: &[String]) -> Result<Value, String> {
     };
     match name.as_str() {
         "windows" | "outputs" | "workspaces" | "keyboard" | "colors" | "switch" | "focused"
-        | "version" | "screen-shares" | "idle-inhibitors" | "captures" | "config" => match rest {
-            [] => Ok(json!({ "request": name })),
-            _ => Err(format!("{name} takes no arguments")),
-        },
+        | "version" | "screen-shares" | "idle-inhibitors" | "captures" | "config" | "layers" => {
+            match rest {
+                [] => Ok(json!({ "request": name })),
+                _ => Err(format!("{name} takes no arguments")),
+            }
+        }
         "forget-screen-share" => match rest {
             [all] if all == "all" => Ok(json!({ "request": name, "all": true })),
             [id] => Ok(json!({ "request": name, "id": id })),
@@ -166,6 +171,38 @@ fn plain(value: &Value) -> String {
         .collect()
 }
 
+/// A layer surface: its namespace (what `[[layer-rule]]` matches), its
+/// layer and monitor, where it is, and how it takes the keyboard.
+fn layer_line(layer: &Value) -> String {
+    let mut marks: Vec<String> = Vec::new();
+    if layer["focused"] == true {
+        marks.push("focused".into());
+    }
+    match layer["keyboard_interactivity"].as_str() {
+        Some("exclusive") => marks.push("keyboard".into()),
+        Some("on-demand") => marks.push("keyboard on demand".into()),
+        _ => {}
+    }
+    if let Some(zone @ 1..) = layer["exclusive_zone"].as_i64() {
+        marks.push(format!("reserves {zone}"));
+    }
+    format!(
+        "{}  {} on {}  {}x{}+{}+{}{}",
+        plain(&layer["namespace"]),
+        plain(&layer["layer"]),
+        plain(&layer["output"]),
+        layer["width"],
+        layer["height"],
+        layer["x"],
+        layer["y"],
+        if marks.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", marks.join(", "))
+        }
+    )
+}
+
 fn window_line(window: &Value) -> String {
     let mut marks: Vec<&str> = Vec::new();
     for (field, mark) in [
@@ -187,18 +224,14 @@ fn window_line(window: &Value) -> String {
     if !snapped.is_empty() {
         marks.push(&snapped);
     }
-    // Events leave out where windows are.
-    let place = match window["width"].is_null() {
-        true => String::new(),
-        false => format!(
-            "  {}x{}+{}+{}",
-            window["width"], window["height"], window["x"], window["y"]
-        ),
-    };
     format!(
-        "{}  workspace {}{place}  {}: {}{}",
+        "{}  workspace {}  {}x{}+{}+{}  {}: {}{}",
         plain(&window["id"]),
         window["workspace"],
+        window["width"],
+        window["height"],
+        window["x"],
+        window["y"],
         plain(&window["app_id"]),
         plain(&window["title"]),
         if marks.is_empty() {
@@ -267,21 +300,21 @@ fn waybar_line(captures: &[Value]) -> String {
 /// A screen share remembered: its id, the app, what it shares, and how long
 /// it's kept.
 fn screen_share_line(share: &Value) -> String {
-    let shares = &share["shares"];
-    let what = match shares["kind"].as_str() {
-        Some("output") => plain(&shares["output"]),
+    let target = &share["target"];
+    let what = match target["kind"].as_str() {
+        Some("output") => plain(&target["output"]),
         Some("region") => format!(
             "{} region {}x{}+{}+{}",
-            plain(&shares["output"]),
-            shares["width"],
-            shares["height"],
-            shares["x"],
-            shares["y"]
+            plain(&target["output"]),
+            target["width"],
+            target["height"],
+            target["x"],
+            target["y"]
         ),
         Some("window") => format!(
             "window {}: {}",
-            plain(&shares["app_id"]),
-            plain(&shares["title"])
+            plain(&target["app_id"]),
+            plain(&target["title"])
         ),
         _ => "?".to_string(),
     };
@@ -302,6 +335,10 @@ fn text_of(name: &str, answer: &Value) -> Vec<String> {
     let list = |field: &str| answer[field].as_array().cloned().unwrap_or_default();
     match name {
         "windows" => list("windows").iter().map(window_line).collect(),
+        "layers" => match list("layers") {
+            layers if layers.is_empty() => vec!["no layer surface is shown".to_string()],
+            layers => layers.iter().map(layer_line).collect(),
+        },
         "focused" => match answer["window"].is_null() {
             true => vec!["no window has the focus".to_string()],
             false => vec![window_line(&answer["window"])],
@@ -546,8 +583,13 @@ fn each_event(
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return 0,
+            Ok(0) => return 0,
             Ok(_) => {}
+            // Pila gone without closing the connection (it crashed).
+            Err(err) => {
+                eprintln!("pila msg: lost pila: {err}");
+                return EXIT_NO_PILA;
+            }
         }
         let Some(text) = text(&line) else {
             continue;

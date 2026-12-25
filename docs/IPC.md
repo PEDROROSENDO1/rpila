@@ -1,13 +1,14 @@
 # IPC
 
-`pila msg` queries a running Pila instance for windows, monitors, workspaces, keyboard layouts,
-colors, and whether the config file is in use, and runs compositor actions. External programs can also talk directly to the underlying
+`pila msg` queries a running Pila instance for windows, layer surfaces, monitors, workspaces,
+keyboard layouts, colors, and whether the config file is in use, and runs compositor actions. External programs can also talk directly to the underlying
 Unix socket.
 
 ## `pila msg`
 
 ```
 pila msg [--json] windows                    List all windows across all workspaces
+pila msg [--json] layers                     List the layer surfaces shown (bars, launchers, ...)
 pila msg [--json] outputs                    List enabled monitors
 pila msg [--json] workspaces                 List workspaces
 pila msg [--json] keyboard                   List keyboard layouts and the active one
@@ -43,11 +44,12 @@ should always pass `--json`.
 - `0`: success
 - `1`: Pila refused the request (reason printed to stderr)
 - `2`: invalid command-line arguments
-- `3`: could not connect to Pila
+- `3`: could not connect to Pila, or (`subscribe`) lost it without the connection being closed
 
 ## The socket
 
-Pila listens on a Unix stream socket accessible only to your user (mode `0600`). Programs launched
+Pila listens on a Unix stream socket accessible only to your user (mode `0600`); a client running
+as another user (root aside) is disconnected at once. Programs launched
 by Pila receive the path in `PILA_SOCKET`. Login sessions also export `PILA_SOCKET` to the D-Bus
 session bus (and `systemd --user` when present) so user services can find it. Otherwise, the path
 is `$XDG_RUNTIME_DIR/pila-<WAYLAND_DISPLAY>.sock`.
@@ -67,9 +69,9 @@ that leave more than 1 MiB of unread responses buffered are disconnected.
 
 ## Stability guarantees
 
-Query responses include a `protocol` integer (currently `2`). New requests and fields may be added
+Query responses include a `protocol` integer (currently `3`). New requests and fields may be added
 at any time, so clients should ignore unknown fields. Removing a request or a field, or changing its
-meaning, will increment `protocol` (each in `CHANGELOG.md`, with how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-permission`. Available actions match those documented in `config.example.toml`.
+meaning, will increment `protocol` (each in `CHANGELOG.md`, with how to adapt). `protocol` 2 removed `capture-permissions` and `forget-capture-permission`; 3 renamed `screen-shares`' `shares` to `target`, as in `captures`. Available actions match those documented in `config.example.toml`.
 
 ## Requests
 
@@ -77,6 +79,7 @@ meaning, will increment `protocol` (each in `CHANGELOG.md`, with how to adapt). 
 |---|---|---|
 | `version` | — | `protocol`, `version` |
 | `windows` | — | `protocol`, `windows` (mapped windows back to front, followed by minimized and other-workspace windows) |
+| `layers` | — | `protocol`, `layers` (layer surfaces shown, monitor by monitor, front to back) |
 | `outputs` | — | `protocol`, `outputs` |
 | `workspaces` | — | `protocol`, `workspaces` |
 | `keyboard` | — | `protocol`, `layouts` |
@@ -84,7 +87,7 @@ meaning, will increment `protocol` (each in `CHANGELOG.md`, with how to adapt). 
 | `config` | — | `protocol`, `config` |
 | `switch` | — | `protocol`, `switch` (active window-switch state, or `null`) |
 | `focused` | — | `protocol`, `window` (focused window object, or `null`) |
-| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures`, `config` (all of them when left out; an empty array is refused; one named again counts once) | `protocol`, followed by event lines (see below) |
+| `subscribe` | `events`: array of `windows`, `workspaces`, `outputs`, `keyboard`, `colors`, `switch`, `captures`, `config`, `layers` (all of them when left out; an empty array is refused; one named again counts once) | `protocol`, followed by event lines (see below) |
 | `action` | `action`: string, as in `[bindings]` | — |
 | `focus` | `id` | — |
 | `close` | `id` | — |
@@ -117,6 +120,23 @@ commands as your user, which any process running under your account can already 
   `not_responding` (its app didn't answer a ping within 5 s), `x11`: booleans
 - `snapped`: `"left"`, `"right"`, `"top"`, `"bottom"`, `"top-left"`, `"top-right"`,
   `"bottom-left"`, `"bottom-right"`, or `null`
+
+**Layer surface** (a bar, launcher, notification, wallpaper or shell panel of wlr-layer-shell):
+- `namespace`: string set by the application, which `[[layer-rule]]` matches (escaped as a
+  window's `title` is)
+- `layer`: `"overlay"`, `"top"`, `"bottom"`, or `"background"`
+- `output`: monitor name
+- `x`, `y`, `width`, `height`: logical pixels, in the same space as windows and outputs
+- `exclusive_zone`: the room it reserves at its edge (`0`: none, keeping out of others' room;
+  `-1`: none, drawn over others' room too)
+- `keyboard_interactivity`: `"none"`, `"exclusive"` (takes all keyboard input while shown, as a
+  launcher does), or `"on-demand"` (gets it when clicked)
+- `focused`: `true` if it has the keyboard focus, or one of its popups (a bar's menu) has it
+
+Only surfaces that are shown (that have drawn something) are listed: for each monitor, from front
+(Overlay) to back (Background), and within a layer in the order they're drawn, the newest in front.
+A surface that has drawn is listed even while something hides it: a fullscreen window over a Top
+one, or the lock screen over all of them.
 
 **Output:**
 - `name`, `make`, `model`: strings
@@ -153,9 +173,11 @@ translucent). Values reflect the active config, falling back to defaults for omi
 for bars or launchers that want to match Pila's theme.
 
 **Config (`config`):**
-Whether the config file is the one in use, for a bar to show a broken config without depending on
-a notification daemon:
-- `error`: why it isn't, or `null` if it is. A file that couldn't be read at startup leaves Pila on
+Which file Pila reads and whether it's the one in use, for a bar to show a broken config without
+depending on a notification daemon, and for a settings app to edit the file in use:
+- `path`: the config file Pila reads (`--config`'s, else the default one), or `null` when Pila has
+  no config path (no config directory) or its path isn't UTF-8.
+- `error`: why the file isn't in use, or `null` if it is. A file that couldn't be read at startup leaves Pila on
   the defaults; one that couldn't be reloaded leaves the running config in use. Both stay until the
   file is read again successfully.
 - `warnings`: array of the in-use config's warnings (mistakes Pila can tell but that don't stop it
@@ -178,7 +200,7 @@ screen sharing* in [MANUAL.md](MANUAL.md)), sorted by app name:
   portal)
 - `app`: display name shown in the picker
 - `app_id`: portal application ID (empty if not provided by the portal)
-- `shares`: target object with `kind` set to:
+- `target`: target object with `kind` set to:
   - `"output"`, with `output` (monitor name)
   - `"region"`, with `output`, `x`, `y`, `width`, `height` (logical pixels relative to the
     monitor's top-left corner)
@@ -197,8 +219,8 @@ locked, even though they have no effect during lock.
 
 **Capture (`captures`):**
 A program currently capturing the screen—or one that finished less than a second ago, so one-shot
-screenshots still show up briefly. Portal shares are listed first, followed by direct captures; a
-program capturing multiple targets appears once per target.
+screenshots still show up briefly. Active captures come first (portal shares, then direct captures),
+then those that ended less than a second ago; a program capturing multiple targets appears once per target.
 - `app`: picker display name for `"portal"`, or executable name for direct captures (shown as
   `process <pid>` until Pila finishes reading `/proc/<pid>/exe`)
 - `protocol`: `"portal"`, `"ext-image-copy-capture"`, or `"wlr-screencopy"`
@@ -225,12 +247,13 @@ category, followed by a new event whenever that category changes:
 
 ```
 → {"request": "subscribe", "events": ["workspaces"]}
-← {"ok": true, "protocol": 2}
+← {"ok": true, "protocol": 3}
 ← {"event": "workspaces", "workspaces": [{"index": 1, "active": true, "windows": 0}, ...]}
 ← {"event": "workspaces", "workspaces": [{"index": 1, "active": false, ...}, {"index": 2, "active": true, ...}, ...]}
 ```
 
-Each event carries the full current state in the same shape as the matching query (`keyboard`
+Each event carries the full current state in the same shape as the matching query (`layers`
+events carry `layers`, `keyboard`
 events carry `layouts`, `colors` events carry `colors`, `switch` events carry `switch` or
 `null`, `captures` events carry `captures` and `last`, and `config` events carry `config`), so subscribers can simply replace their cached
 state.

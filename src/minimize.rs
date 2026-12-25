@@ -1,8 +1,9 @@
 //! Minimized windows: taken out of the `Space` (not drawn, no input) and kept
 //! in `Pila::windows.minimized`, with where they were. They come back through Mod+Tab
 //! (minimized windows stay in its recent-use order, `switcher.rs`, show while
-//! selected, and are restored when the switch ends on them) or through a
-//! taskbar using wlr-foreign-toplevel-management (`toplevel_management.rs`).
+//! selected, and are restored when the switch ends on them), through a
+//! taskbar using wlr-foreign-toplevel-management (`toplevel_management.rs`)
+//! or through `restore` (`Pila::restore_last_minimized`).
 //! Where it was and its workspace are kept like a parked window's
 //! (`workspaces.rs`); restored by a taskbar's unminimize, it comes back on
 //! the active workspace.
@@ -61,7 +62,11 @@ impl Pila {
             .filter(|shown| shown.workspace == active && !shown.windows.is_empty())
         {
             for window in &shown.windows {
-                self.show_window(window);
+                // Alone, without the window minimized before that one went
+                // after (`WentWithParent`).
+                if self.workspace_of(window) == active {
+                    self.show_minimized(window);
+                }
             }
             // Not one that went off the space meanwhile (unmapped itself,
             // still alive): the keys would go to a window not shown.
@@ -108,6 +113,32 @@ impl Pila {
         self.refresh_pointer_focus();
     }
 
+    /// The `restore` action with no snap or maximize to undo (nor a
+    /// fullscreen window focused): the window
+    /// minimized last on this workspace back, focused, as a taskbar's
+    /// unminimize does it (`activate_window`: nothing while locked). None
+    /// onto an output a fullscreen window covers (a game, with the focus
+    /// on another output): it would come back over it.
+    pub(crate) fn restore_last_minimized(&mut self) {
+        let active = self.workspaces.active;
+        let last = self
+            .windows
+            .minimized
+            .iter()
+            .rev()
+            .find(|w| self.workspace_of(w) == active)
+            .cloned();
+        let Some(window) = last else {
+            return;
+        };
+        let back_on = self.output_for_window(&self.minimized_root(&window));
+        if let Some(game) = back_on.and_then(|output| self.fullscreen_on_top(&output)) {
+            debug!(?game, "restore: none back over a fullscreen window");
+            return;
+        }
+        self.activate_window(&window);
+    }
+
     pub fn is_minimized(&self, window: &Window) -> bool {
         self.windows.minimized.contains(window)
     }
@@ -115,11 +146,12 @@ impl Pila {
     /// Minimize `window` (title bar button, Mod+N, the client or a taskbar
     /// asking, `pila msg minimize`); a modal dialog, from the window it's
     /// modal for (`modal_root`), which would be left on screen taking the
-    /// focus and ignoring every key.
+    /// focus and ignoring every key; one of a window minimized already
+    /// (opened since), on its own, to come back with that window.
     /// Focus moves to the most recently used window still on screen.
     pub fn minimize_window(&mut self, window: &Window) {
         let focused = self.focused_window();
-        let window = &self.modal_root(window);
+        let window = &self.modal_root_where(window, |parent| !self.is_minimized(parent));
         if !self.hide_window(window) {
             // Not mapped yet: minimized as it maps.
             if self.windows.unmapped.contains(window) {
@@ -134,9 +166,15 @@ impl Pila {
         }
     }
 
-    /// Take a mapped window off screen, its children with it. Returns false
+    /// Take a mapped window off screen, its children with it; a modal dialog
+    /// of a window minimized already comes back with that one. Returns false
     /// if it wasn't mapped.
-    pub(crate) fn hide_window(&mut self, window: &Window) -> bool {
+    fn hide_window(&mut self, window: &Window) -> bool {
+        self.hide_window_but(window, &[])
+    }
+
+    /// `hide_window`, leaving the children in `staying` on screen.
+    pub(crate) fn hide_window_but(&mut self, window: &Window, staying: &[Window]) -> bool {
         let Some(loc) = self.space.element_location(window) else {
             return false;
         };
@@ -147,8 +185,9 @@ impl Pila {
         deactivate(window);
         self.x11_window_hidden(window);
         self.windows.minimized.push(window.clone());
+        went_with_parent(window).set(self.goes_with_parent(window));
         for child in self.transient_children(window) {
-            if self.hide_window(&child) {
+            if !staying.contains(&child) && self.hide_window_but(&child, staying) {
                 went_with_parent(&child).set(true);
             }
         }
@@ -172,7 +211,7 @@ impl Pila {
             return;
         };
         self.windows.minimized.remove(index);
-        self.windows.desktop_shown = None;
+        self.forget_shown_desktop();
         went_with_parent(window).set(false);
         self.map_window(window.clone(), space_location(window), false);
         // Back on screen even if its output went away meanwhile.

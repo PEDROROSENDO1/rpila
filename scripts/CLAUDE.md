@@ -9,7 +9,11 @@ judges the resulting log.
 The workload exercises opening and closing windows, minimizing and maximizing, workspace switches,
 opening and closing the overview, a launcher, a single screenshot, a live capture stream, a blurred
 window, a fullscreen window, and—when the main terminal is `kitty`—a fullscreen `foot` window (which
-uses shared-memory buffers uploaded to the GPU on each commit).
+uses shared-memory buffers uploaded to the GPU on each commit). Its `memory` scenario repeats one
+cycle 13 times (a terminal opened, the overview opened and closed over it, a `grim` screenshot, the
+terminal closed) and samples what Pila holds after cycles 3, 8 and 13 (`memory_sample`: `RssAnon`,
+open files, and GPU memory from the kernel's DRM fdinfo, `drm-total-*` or the older `drm-memory-*`,
+each DRM client once).
 
 `scripts/check` prints `PASS` or `FAIL` for each check and exits `1` on any failure:
 - All scenarios finished without a panic.
@@ -22,6 +26,9 @@ uses shared-memory buffers uploaded to the GPU on each commit).
   with its own `HOME` and runtime directory, its bar up, a notification, the control center and
   launcher opened and closed), its surfaces followed the preset's `noctalia-*` layer rule.
 - `grim` captured an image, and the capture stream received frames.
+- Memory: Pila's open files and GPU memory don't grow in both halves of the `memory` cycles (a
+  leak does; a cache warming or the allocator keeping freed memory grows once). GPU memory may
+  grow by up to 8 MiB a half, under a 1080p window's texture.
 - Bare metal: monitors were identified from EDID.
 - Frame statistics met the performance budget:
   - No missed refreshes (including late-shown frames).
@@ -42,6 +49,8 @@ Additional `INFO` lines report unjudged metrics:
 - Bare metal: per-output latency (leaving out intervals that tore, whose frames show at once),
   late-rendered frame counts, margins, and spare time before vblank.
 - Event-loop post-frame housekeeping (`loop`): full-housekeeping frequency and CPU time.
+- Pila's anonymous memory over the `memory` cycles (the allocator keeps memory freed, so it can
+  grow without a leak), and when GPU memory couldn't be read (software rendering, an older kernel).
 - Bare metal: direct scanout frame counts (`direct`) and torn frame counts (`torn`, via fullscreen
   `vkcube` with vsync off when installed).
 
@@ -50,8 +59,20 @@ Additional `INFO` lines report unjudged metrics:
 - `scripts/check --nested`: in a window of the current session (log `pila-check.log`); plain, from
   a TTY (log `pila-tty.log`).
 - `scripts/check [...] <config.toml>`: the base config. On a TTY the default is the user's own,
-  nested none; its `[animations]`, rules, `workspaces` and capture permissions are left out (the
-  checks expect animations on, their own rules, four workspaces and captures unasked).
+  nested none (a relative `XDG_CONFIG_HOME` is ignored, as Pila ignores it). Its `[animations]`,
+  rules, `workspaces`, `render-late`, `autostart` and capture permissions are left out (the checks
+  expect animations on, their own rules, four workspaces and captures unasked), and so are its
+  included files': the files Pila finds (`pila --check-config` with `RUST_LOG=pila::config=info`
+  logs them, in order) are filtered the same way into copies the made config includes. The filter
+  (`leave_out`) goes by TOML's spellings: quoted or spaced headers, dotted keys
+  (`animations.enabled`) and inline tables or arrays at the top, values over several lines. With
+  `--vrr`, an included file's `[[output]]` sections move into the made config (its own would replace
+  that file's whole list); `outputs` finds them, and the ones it asks adaptive sync of, with the same
+  scanner (`toml_functions`), so a spaced or quoted header counts too. A base Pila refuses stops it with Pila's error (exit 2), and so does the
+  config it makes from it (exit 1): Pila would run on its defaults, the example's autostart among
+  them. From a TTY in a checkout, where `scripts/tty` asks about a stale build only later, the
+  refusal also names `target/release/pila` when it's older than the sources (`stale-build`): a key
+  added since it was built may then be the cause.
 - `scripts/check --judge <log>`: re-judge an existing log without running Pila.
 - `scripts/check --vrr` (bare metal): requests adaptive sync on every monitor and verifies that VRR
   activates where supported, that Pila reports variable refresh (`refresh reported to clients` on
@@ -59,7 +80,9 @@ Additional `INFO` lines report unjudged metrics:
   confirmation of variable refresh remains manual.)
 - `PILA_BIN`: run a specific `pila` binary. Otherwise `target/release/pila`, refused if
   `scripts/stale-build` finds a file it's built from newer than it (the code, `config.example.toml`,
-  `po/`, `resources/`); `scripts/tty`, `scripts/apps` and `scripts/demo-video` ask it too.
+  `po/`, `resources/`); `scripts/tty`, `scripts/apps` and `scripts/demo-video` ask it too, and
+  `scripts/apps` asks `--settings` of `settings/target/release/pila-settings` (unless
+  `PILA_SETTINGS_BIN` names one) when it runs the settings app.
 - `PILA_CHECK_RENDER_LATE=false`: disable late rendering to compare latency.
 - `PILA_CHECK_RUST_LOG`: append extra `RUST_LOG` directives (for example,
   `smithay::backend::drm::compositor=trace` to inspect direct scanout decisions).
@@ -70,13 +93,14 @@ Additional `INFO` lines report unjudged metrics:
 
 `scripts/check` does not replace behavioral integration tests (`scripts/toplevel-action`,
 `scripts/workspace-action`, and `scripts/capture-stream` are tiny stdlib Python helpers for
-taskbar, pager, and capture actions). Add a new scenario (a `mark "name begin/end"` block checked
+taskbar, pager, and capture actions; their Wayland wire, `scripts/wayland_wire.py`, installed
+beside them, is `scripts/demo-record`'s and `scripts/sandbox-socket`'s too). Add a new scenario (a `mark "name begin/end"` block checked
 with `section`, `has`, and `lacks`) only for bare-metal-only behavior or features that add
 rendering load; visual checks stay with the user.
 
 # scripts/apps
 
-`scripts/apps [gtk4|foot|kitty|weston-terminal|xterm|switcher|overview|fcitx5-foot|fcitx5-gtk4|noctalia ...]`
+`scripts/apps [gtk4|settings|foot|kitty|weston-terminal|xterm|switcher|overview|fcitx5-foot|fcitx5-gtk4|noctalia ...]`
 runs real applications one at a time inside a sealed headless Pila (temporary `HOME`, runtime
 directory, and private D-Bus session bus, on one 1920x1080 output with
 `PILA_HEADLESS_CHECK_INVARIANTS`) and drives them with real input over the control socket. Results
@@ -93,7 +117,10 @@ run.
 `PILA_APPS_RUST_LOG` sets the `RUST_LOG` of the Pila it runs (default
 `info,pila=debug,pila::frames=info`), as `PILA_TEST_LOG` does for the tests.
 
-- **Window drag/click checks (`gtk4`, `foot`, `kitty`, `weston-terminal`, `xterm`):** verifies
+- **Window drag/click checks (`gtk4`, `settings`, `foot`, `kitty`, `weston-terminal`, `xterm`):**
+  `settings` is Pila's settings app (`settings/target/release/pila-settings`, or
+  `PILA_SETTINGS_BIN`; skipped where it isn't built), whose libadwaita split view has a header bar
+  over each pane. Verifies
   title-bar drags (Pila's or the app's own) and `Mod` + drags move windows by the exact pointer
   delta, clicks on the title bar don't move the window, and dragging a maximized or snapped window
   restores its size under the pointer—leaving no active grab, keyboard focus on the window, and no
@@ -178,9 +205,11 @@ bare-metal frame figures (`PERF`, from a `scripts/check` TTY run: update it with
 checking system build dependencies with `check_build_deps`—keep in sync with `docs/INSTALL.md`),
 else in the container (`--container` forces it; `--no-build` reuses an existing binary), and installs everything listed in `install_files` (see
 `docs/INSTALL.md`), including `resources/session/` (`pila-session`, `wayland-sessions` entry, and,
-where there's systemd, the user units). `scripts/uninstall` removes those files. Both scripts source
+where there's systemd, the user units). It builds `pila-settings` (`settings/`) too where GTK 4
+and libadwaita's development files are, and installs `settings_files` once it's built (a staged
+install for `pila`'s package is made before it's built: `packages.yml`). `scripts/uninstall` removes those files. Both scripts source
 `scripts/install-paths` (`PREFIX`, `BINDIR`, `DATADIR`, `SYSCONFDIR`, `SYSTEMDUSERUNITDIR`,
-`DESTDIR`, and the `install_files` and `removed_files` lists).
+`DESTDIR`, and the `install_files`, `settings_files` and `removed_files` lists).
 
 # scripts/report
 
@@ -192,3 +221,26 @@ A `pila-tty.log` where it runs counts only if it's the user's own file, not a li
 written to a new private file and moved into place.
 `tests/cli.rs` tests it (`PILA_REPORT_SYSFS` and `PILA_REPORT_PCI_IDS` stand in for `/sys` and
 `pci.ids`).
+
+# scripts/layer-namespaces
+
+`scripts/layer-namespaces [config]` runs like `scripts/tty` (the user, on the host) and lists the
+namespaces of the layer surfaces the user's tools open, for writing `[[layer-rule]]` sections. In a session
+that's running, `pila msg layers` lists those shown now.
+
+# scripts/third-party-licenses
+
+`scripts/third-party-licenses` writes `resources/licenses/pila.txt` and `pila-settings.txt`, which
+the packages install: each crate built into the program (for the architectures packaged, build
+and proc-macro crates included), its license and authors, then each license's text with the crates
+under it. It runs `cargo-about`, the version it names (`about_version`; another writes other
+files, and Arch's is older: the dev container installs it from crates.io, and
+`packaging::the_dev_container_has_the_cargo_about_the_license_script_asks_for` checks they agree),
+with `resources/licenses/about.toml` (the licenses accepted, all
+compatible with GPL-3.0-or-later, in the order one is picked; `about.hbs`, the layout). Run it
+after a lock file changes: `packaging::the_license_files_list_the_crates_built_in` compares the
+files' lists with `cargo tree`. A crate shipping no license file gets the license's standard text;
+its authors are in the list. One that names no authors either, under a license asking to keep its
+copyright notice, gets its repository's file instead, at the crate's commit (a `clarify` in
+`about.toml`, with the file's checksum: the run fails when a new version changes it). The run's
+warning about a clarified crate the other lock doesn't have is expected.

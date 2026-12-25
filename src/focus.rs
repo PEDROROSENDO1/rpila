@@ -47,7 +47,10 @@ use crate::Pila;
 
 // `X11Surface` is large (over 400 bytes), but focus targets are cloned on
 // input paths, where a `Box` would add an allocation to every clone.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "cloned on input paths, where a `Box` would allocate"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyboardFocus {
     Surface(WlSurface),
@@ -119,6 +122,7 @@ impl KeyboardTarget<Pila> for KeyboardFocus {
         if data.refused_while_locked(self.surface().as_ref(), "keyboard focus") {
             return;
         }
+        data.keyboard_entered(self.surface().as_ref(), serial);
         match self {
             KeyboardFocus::Surface(surface) => {
                 KeyboardTarget::enter(surface, seat, data, keys, serial)
@@ -163,6 +167,27 @@ impl KeyboardTarget<Pila> for KeyboardFocus {
             }
             KeyboardFocus::X11(window) => {
                 KeyboardTarget::key(window, seat, data, key, state, serial, time)
+            }
+        }
+    }
+
+    fn key_repeat(
+        &self,
+        seat: &Seat<Pila>,
+        data: &mut Pila,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        if data.refused_while_locked(self.surface().as_ref(), "keyboard focus") {
+            return;
+        }
+        match self {
+            KeyboardFocus::Surface(surface) => {
+                KeyboardTarget::key_repeat(surface, seat, data, key, serial, time)
+            }
+            KeyboardFocus::X11(window) => {
+                KeyboardTarget::key_repeat(window, seat, data, key, serial, time)
             }
         }
     }

@@ -19,6 +19,7 @@
 //! damage unless the hover moves.
 
 use crate::i18n::tr;
+use crate::render::Canvas;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -39,7 +40,7 @@ use smithay::{
         RelativeMotionEvent,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, Rectangle, Scale, Serial, Size, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
 };
 use tracing::debug;
 
@@ -253,7 +254,8 @@ fn width() -> i32 {
 
 impl Pila {
     /// Open the menu of `window` with its top-left at `at` (moved to stay on
-    /// the output), taking the pointer from `start_data`'s press.
+    /// the output), taking the pointer from `start_data`'s press. Not over a
+    /// modal panel, which it would cover without getting its keys or clicks.
     pub fn open_window_menu(
         &mut self,
         window: &Window,
@@ -261,7 +263,7 @@ impl Pila {
         start_data: PointerGrabStartData<Pila>,
         serial: Serial,
     ) {
-        if self.is_locked() {
+        if self.is_locked() || self.modal_panel_open() {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
@@ -429,6 +431,12 @@ impl Pila {
     }
 
     fn run_menu_item(&mut self, window: &Window, item: Item) {
+        // Clicked just before the screen locked (run after the click's
+        // callback): nothing changes behind the lock screen.
+        if self.is_locked() {
+            debug!(?item, "window menu item after locking: not run");
+            return;
+        }
         let window = window.clone();
         debug!(?item, "window menu item");
         match item {
@@ -567,6 +575,10 @@ impl PointerGrab<Pila> for WindowMenuGrab {
                 data.input.menu_press_replay = Some(false);
                 data.loop_handle.insert_idle(|state| {
                     let released = state.input.menu_press_replay.take() == Some(true);
+                    // Locked meanwhile: the press was for what's behind.
+                    if state.is_locked() {
+                        return;
+                    }
                     state.refresh_pointer_focus();
                     let time = smithay::backend::input::InputTime::now();
                     state.pointer_button(crate::input::BTN_RIGHT, ButtonState::Pressed, time);
@@ -669,9 +681,9 @@ pub fn elements(
     renderer: &mut GlesRenderer,
     menu: &SceneMenu,
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let mut buffers = menu.buffers.borrow_mut();
     let buffers = &mut *buffers;
     let buffer_scale = crate::scale::buffer_scale(scale);
@@ -680,7 +692,11 @@ pub fn elements(
     for (index, (label, checked)) in menu.rows.iter().enumerate() {
         let row = row_rect(menu.rect, menu.padding, index);
         let lit = menu.hover == Some(index);
-        let color = if lit { colors.hover_icon } else { colors.icon };
+        let color = if lit {
+            crate::panel::on_accent(colors)
+        } else {
+            colors.icon
+        };
         // The label and the mark where they'd be without the padding.
         let left = menu.rect.loc.x + TEXT_INSET;
         let right = menu.rect.loc.x + menu.rect.size.w - TEXT_INSET;
@@ -692,8 +708,7 @@ pub fn elements(
             color,
             (menu.rect.size.w - TEXT_INSET * 2 - MARK_SIZE, ITEM_HEIGHT),
             Point::from((left, row.loc.y)),
-            origin,
-            scale,
+            canvas,
         ));
         if *checked {
             let size = Size::from((MARK_SIZE, MARK_SIZE));
@@ -732,8 +747,7 @@ pub fn elements(
         menu.rect,
         menu.rounding,
         colors,
-        origin,
-        scale,
+        canvas,
     ));
     elements
 }

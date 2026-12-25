@@ -86,15 +86,26 @@ impl Pila {
                     self.app_shortcuts_key(sym, &mods);
                 }
             }
-            Some(ModalPanel::ColorPick) => self.color_pick_key(modified),
+            Some(ModalPanel::ColorPick) => self.color_pick_key(modified, &mods),
             Some(ModalPanel::CapturePermission) => self.capture_permission_key(modified),
             Some(ModalPanel::QuitDialog) => {
                 if let Some(sym) = raw {
                     self.quit_dialog_key(sym, &mods);
                 }
             }
-            Some(ModalPanel::SharePicker) => self.share_picker_key(modified),
+            Some(ModalPanel::SharePicker) => self.share_picker_key(modified, &mods),
             None => {}
+        }
+    }
+
+    /// Whether the arrows move something in the modal panel shown, a step
+    /// a press (`input::arrow_step`), so they repeat when held: the color
+    /// picker's pointer, or the region selected.
+    pub(crate) fn panel_arrows_move(&self) -> bool {
+        match self.modal_panel() {
+            Some(ModalPanel::ColorPick) => true,
+            Some(ModalPanel::SharePicker) => self.region_selecting(),
+            _ => false,
         }
     }
 
@@ -121,12 +132,20 @@ impl Pila {
     }
 
     /// A modal panel opens: what of Pila's own is open and would sit under
-    /// it goes (the switcher, the cheatsheet, the overview, a window menu).
+    /// it goes (the switcher, the cheatsheet, the overview, a window menu),
+    /// along with any active grab or pointer constraint so the pointer is
+    /// free to use the panel.
     pub(crate) fn close_transient_panels(&mut self) {
         self.end_switch();
         self.hide_shortcuts();
         self.close_overview();
         self.close_window_menu();
+        self.dismiss_popup_grab();
+        if let Some(pointer) = self.seat.get_pointer().filter(|p| p.is_grabbed()) {
+            let time = smithay::backend::input::InputTime::now();
+            pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
+        }
+        self.release_constraint();
     }
 
     /// A modal panel closed: a share or a capture permission asked
@@ -148,6 +167,13 @@ impl Pila {
         }
     }
 
+    /// Whether one of Pila's own panels keeps the pointer from what's under
+    /// it at `pos`: the switcher and the cheatsheet, in front of everything,
+    /// where they are; a modal panel everywhere.
+    pub(crate) fn panel_covers(&self, pos: Point<f64, Logical>) -> bool {
+        self.modal_panel_open() || self.switcher_view_covers(pos) || self.shortcuts_view_covers(pos)
+    }
+
     /// What's under `pos`, in stacking order: layer surfaces above the
     /// windows, the popups of those below them, the windows, then layer
     /// surfaces below them. While locked,
@@ -158,12 +184,7 @@ impl Pila {
                 .lock_surface_under(pos)
                 .map(|(surface, origin)| Under::Lock(surface, origin));
         }
-        // Pila's switcher is in front of everything, and no client's; the
-        // modal panels: nothing is hit while one is shown.
-        if self.modal_panel_open()
-            || self.switcher_view_covers(pos)
-            || self.shortcuts_view_covers(pos)
-        {
+        if self.panel_covers(pos) {
             return None;
         }
         let layer = |layers| {
@@ -174,11 +195,16 @@ impl Pila {
         if self.overview_open() {
             return layer(self.upper_layers());
         }
-        // The popups of the layers below the windows are above them, as
+        // The popups of Bottom/Background layers are above windows, as
         // they're drawn (`render::lower_layer_popups`): a bottom panel's menu
-        // over a maximized window.
+        // over a maximized window. Covered `Top` layers and animating layers
+        // keep their popups with them.
+        let now = self.animation_time();
         let lower_popup = || {
             self.lower_layers().into_iter().find_map(|(layer, loc)| {
+                if layer.layer() == Layer::Top || self.layer_effect(&layer, loc, now).is_some() {
+                    return None;
+                }
                 let (surface, origin) =
                     layer.surface_under(pos - loc.to_f64(), WindowSurfaceType::POPUP)?;
                 Some(Under::Layer(layer, surface, (origin + loc).to_f64()))
@@ -283,10 +309,12 @@ impl Pila {
             };
         }
         let now = self.animation_time();
-        let (mut windows, ghosts) = self.scene_windows(now);
+        let (mut windows, mut ghosts) = self.scene_windows(now);
         let overview = self.scene_overview();
         if overview.is_some() {
             windows = self.overview_scene_windows(windows, self.focused_window().as_ref());
+            // They're of windows where they are on the desktop, full size.
+            ghosts.clear();
         }
         let slide = self.scene_slide(now);
         if let Some(slide) = &slide {
@@ -309,6 +337,7 @@ impl Pila {
                         Vec::new()
                     },
                     effect: self.layer_effect(&layer, location, now),
+                    opacity: crate::rules::layer_props(&layer).opacity.unwrap_or(1.0) as f32,
                     layer,
                     location,
                     blocked_out: None,
@@ -325,10 +354,10 @@ impl Pila {
             windows,
             ghosts,
             lower: layers(self.lower_layers(), false),
-            dnd_icon: self.dnd_icon.as_ref().map(|icon| {
-                let at = self.pointer_location().to_i32_round() + icon.offset;
-                (icon.surface.clone(), at)
-            }),
+            dnd_icon: self
+                .dnd_icon
+                .as_ref()
+                .map(|icon| (icon.surface.clone(), icon.location(self.pointer_location()))),
             window_menu: self.window_menu.as_ref().map(|menu| menu.scene()),
             hidden_windows: if self.blur.is_empty() {
                 Vec::new()

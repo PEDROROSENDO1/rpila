@@ -296,7 +296,8 @@ pub(super) fn with_retry_after_others<T: Copy, E>(
 }
 
 /// Re-apply `[[output]]` (mode, scale, position) to the connected outputs
-/// after the config changed. Outputs keep their left-to-right order; those
+/// after the config changed. Outputs keep their left-to-right order
+/// (`output_management::placing_order`); those
 /// without a position go right of the ones placed before them. Whether every
 /// output could be set up as asked.
 pub fn apply_output_config(state: &mut Pila) -> bool {
@@ -304,19 +305,18 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     let Some(Backend::Udev(data)) = &state.backend else {
         return false;
     };
-    let mut order: Vec<(OutputId, i32)> = data
+    let mut configs: Vec<(OutputId, OutputConfig)> = data
         .outputs
         .iter()
-        .map(|(id, s)| (*id, s.output.current_location().x))
+        .map(|(id, s)| (*id, state.effective_output_config(&s.output.name())))
         .collect();
-    order.sort_by_key(|(_, x)| *x);
-    let configs: Vec<(OutputId, OutputConfig)> = order
-        .iter()
-        .map(|(id, _)| {
-            let name = data.outputs[id].output.name();
-            (*id, state.effective_output_config(&name))
-        })
-        .collect();
+    configs.sort_by_cached_key(|(id, config)| {
+        let surface = &data.outputs[id];
+        let x = surface.output.current_location().x;
+        let place = placing_order(x, config.position.is_some(), surface.enabled());
+        // Else by name: the map's own order is another each time.
+        (place, surface.output.name())
+    });
 
     // Enabling and disabling first: they change what the space holds. Never
     // none on: with every output off in the config, one stays on
@@ -782,7 +782,10 @@ fn rescan_connected(state: &mut Pila, node: DrmNode) {
                     monitor = ?scanned,
                     "another monitor, or its mode gone: setting the output up again"
                 );
-                connector_disconnected(state, id);
+                // Reconnecting right away below: don't turn a disabled screen
+                // back on in between (`scan_connectors` runs `keep_a_screen_on`
+                // once every output is set up).
+                disconnect_connector(state, id, false);
                 connector_connected(state, info, id);
             }
         }
@@ -900,7 +903,9 @@ fn retrain_bad_links(state: &mut Pila) {
         }
         info!(name, "link set up again");
     }
-    data.queue_redraw();
+    // `scan_pending` runs from an idle callback: `state.queue_redraw()` also
+    // pings `Pila::wake` so the newly queued render idle runs immediately.
+    state.queue_redraw();
     // On a lighter mode: windows, panels and lock surfaces follow it.
     if refit {
         state.fit_to_outputs();
@@ -964,10 +969,6 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
         Some(monitor) => (monitor.make.clone(), monitor.model.clone()),
         None => ("Unknown".to_string(), "Unknown".to_string()),
     };
-    let serial_number = monitor
-        .as_ref()
-        .and_then(|m| m.serial.clone())
-        .unwrap_or_default();
     info!(name, make, model, "monitor");
     match monitor {
         Some(monitor) => state.outputs.monitors.insert(name.clone(), monitor),
@@ -1038,7 +1039,8 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info, 
             subpixel: connector.subpixel().into(),
             make,
             model,
-            serial_number,
+            // Smithay would log it; clients get it from `Outputs::monitors`.
+            serial_number: String::new(),
         },
     );
     let wl_mode = WlMode::from(drm_mode);
@@ -1172,6 +1174,8 @@ pub(super) fn enable_output(state: &mut Pila, id: OutputId) -> bool {
         return false;
     }
     let Some(drm_output) = initialize_on(drm, gpus, primary, render_node, id.crtc, surface) else {
+        // Trying, it drew empty frames on the device's others.
+        data.queue_redraw();
         return false;
     };
     crtc_came_up(
@@ -1264,27 +1268,41 @@ pub(super) fn apply_vrr(surface: &OutputSurface) {
     let Some(drm_output) = &surface.drm_output else {
         return;
     };
+    /// Why adaptive sync isn't as asked.
+    enum Unset {
+        NotSupported,
+        /// Whether the monitor supports it couldn't be read.
+        Unknown(String),
+        Failed(String),
+    }
     let on = surface.adaptive_sync;
     let result = drm_output.with_compositor(|c| {
         if c.vrr_enabled() == on {
             return Ok(false);
         }
-        if on
-            && matches!(
-                c.vrr_supported(surface.connector),
-                Ok(VrrSupport::NotSupported) | Err(_)
-            )
-        {
-            return Err(None);
+        if on {
+            match c.vrr_supported(surface.connector) {
+                Ok(VrrSupport::NotSupported) => return Err(Unset::NotSupported),
+                Err(err) => return Err(Unset::Unknown(format!("{err:?}"))),
+                Ok(_) => {}
+            }
         }
-        c.use_vrr(on).map(|()| true).map_err(Some)
+        c.use_vrr(on)
+            .map(|()| true)
+            .map_err(|err| Unset::Failed(format!("{err:?}")))
     });
     let name = surface.output.name();
     match result {
         Ok(true) => info!(name, on, "adaptive sync set"),
         Ok(false) => {}
-        Err(None) => info!(name, "adaptive sync not supported by the monitor"),
-        Err(Some(err)) => warn!(name, ?err, on, "couldn't set adaptive sync"),
+        Err(Unset::NotSupported) => info!(name, "adaptive sync not supported by the monitor"),
+        Err(Unset::Unknown(err)) => {
+            warn!(
+                name,
+                err, "can't tell whether the monitor supports adaptive sync; left off"
+            );
+        }
+        Err(Unset::Failed(err)) => warn!(name, err, on, "couldn't set adaptive sync"),
     }
 }
 
@@ -1326,6 +1344,10 @@ pub(super) fn keep_a_screen_on(state: &mut Pila) {
 }
 
 pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
+    disconnect_connector(state, id, true);
+}
+
+fn disconnect_connector(state: &mut Pila, id: OutputId, keep_screen_on: bool) {
     let Some(Backend::Udev(data)) = &mut state.backend else {
         return;
     };
@@ -1340,9 +1362,11 @@ pub(super) fn connector_disconnected(state: &mut Pila, id: OutputId) {
     }
     data.restore_modifiers_of(id.node, "a disconnect");
     state.outputs.monitors.remove(&surface.output.name());
-    // Before it's unmapped: the windows of the monitor that went away move
-    // onto the built-in screen, if that has to come back.
-    keep_a_screen_on(state);
+    if keep_screen_on {
+        // Before it's unmapped: the windows of the monitor that went away move
+        // onto the built-in screen, if that has to come back.
+        keep_a_screen_on(state);
+    }
     // Enabled: it has a global, and is mapped.
     if let Some(global) = surface.global {
         state.retire_output(&surface.output, global);

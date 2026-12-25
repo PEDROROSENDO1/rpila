@@ -9,10 +9,11 @@
 //! when asked for.
 //!
 //! A client may `subscribe` to events: whole snapshots of the windows,
-//! workspaces, outputs, keyboard layouts, colors, the window switch, captures
-//! or whether the config file is in use, sent first as they are and then
-//! whenever one changes (`Pila::send_ipc_events`, from `after_frames`, where
-//! the taskbars hear about windows too; the layouts every loop iteration,
+//! workspaces, outputs, keyboard layouts, colors, the window switch, captures,
+//! whether the config file is in use, or the layer surfaces, sent first as
+//! they are and then whenever one changes (`Pila::send_ipc_events`, from
+//! `after_frames`, where the taskbars hear about windows too, and the layer
+//! surfaces are as drawn; the layouts every loop iteration,
 //! `send_keyboard_events`; the switch in the iteration it changed,
 //! `send_switch_events`; the colors when the config is applied,
 //! `send_colors_event`; the config when it's read again, `send_config_event`).
@@ -36,9 +37,10 @@ use std::{
 
 use serde_json::{json, Value};
 use smithay::{
-    desktop::Window,
-    reexports::calloop::{generic::Generic, Interest, Mode, PostAction},
+    desktop::{layer_map_for_output, Window},
+    reexports::calloop::{generic::Generic, Interest, Mode, PostAction, RegistrationToken},
     utils::{IsAlive, SERIAL_COUNTER},
+    wayland::shell::wlr_layer::{ExclusiveZone, KeyboardInteractivity, Layer},
 };
 use tracing::{debug, info, warn};
 
@@ -53,7 +55,7 @@ use crate::{
 };
 
 /// Raised when a field is removed or changes meaning; adding one doesn't.
-const PROTOCOL: u32 = 2;
+const PROTOCOL: u32 = 3;
 /// The longest request. Longer means a client that's wrong.
 const MAX_REQUEST: usize = 64 * 1024;
 /// How much a client may leave unread before it's disconnected.
@@ -81,6 +83,13 @@ struct Client {
     writing: bool,
     /// An idle callback is queued to answer the rest of `pending`.
     continuing: bool,
+    /// The client reached EOF (`shutdown(SHUT_WR)`) and its read source is gone.
+    at_end: bool,
+    /// It was ended (`disconnect`), maybe from inside one of its own requests.
+    gone: bool,
+    /// Watches for peer hangup (`EPOLLHUP`) on a half-closed subscriber so
+    /// closing its socket frees its slot even if no event fires.
+    hangup: Option<RegistrationToken>,
     clients: Rc<Cell<usize>>,
 }
 
@@ -220,6 +229,9 @@ fn add_client(
         after_answer: Vec::new(),
         writing: false,
         continuing: false,
+        at_end: false,
+        gone: false,
+        hangup: None,
         clients: clients.clone(),
     }));
     let result = state.loop_handle.insert_source(
@@ -261,12 +273,20 @@ fn client_readable(state: &mut Pila, client: &Rc<RefCell<Client>>) -> PostAction
     // Requests already read and not answered yet go first: read no more
     // until they are, so what's held stays bounded.
     let at_end = !client.borrow().has_request() && read_some(client);
+    if at_end {
+        client.borrow_mut().at_end = true;
+    }
     if answer_some(state, client).is_err() {
-        return disconnect(client);
+        return disconnect(state, client);
     }
     if at_end {
         // The write source, if any, keeps the client until it's all written,
-        // and a queued `continue_later` until its requests are answered.
+        // and a queued `continue_later` until its requests are answered; a
+        // subscriber stays alive via a hangup watcher until the peer closes.
+        let weak = Rc::downgrade(client);
+        if state.ipc_events.list.iter().any(|s| s.client.ptr_eq(&weak)) {
+            watch_hangup(state, client);
+        }
         PostAction::Remove
     } else {
         PostAction::Continue
@@ -310,6 +330,11 @@ fn answer_some(state: &mut Pila, client: &Rc<RefCell<Client>>) -> Result<(), ()>
             return Err(());
         }
         let mut text = respond(state, client, &line).to_string();
+        // Its own request found it gone (an event of it couldn't be
+        // written): `pending` is empty by now.
+        if client.borrow().gone {
+            return Err(());
+        }
         text.push('\n');
         {
             let mut client = client.borrow_mut();
@@ -355,15 +380,60 @@ fn continue_later(state: &mut Pila, client: &Rc<RefCell<Client>>) {
     state.loop_handle.insert_idle(move |state| {
         client.borrow_mut().continuing = false;
         if answer_some(state, &client).is_err() {
-            disconnect(&client);
+            disconnect(state, &client);
         }
     });
     state.wake.ping();
 }
 
-/// End a client: its other source, if any, finds out through the socket.
-fn disconnect(client: &Rc<RefCell<Client>>) -> PostAction {
+fn remove_subscriber(state: &mut Pila, client: &Rc<RefCell<Client>>) {
+    let weak = Rc::downgrade(client);
+    state.ipc_events.list.retain(|s| !s.client.ptr_eq(&weak));
+}
+
+/// Watch a half-closed subscriber (`shutdown(SHUT_WR)`) with `Interest::EMPTY`
+/// so epoll wakes on `EPOLLHUP` as soon as the peer closes its socket, freeing
+/// the client slot without waiting for an event of its subscribed kind.
+fn watch_hangup(state: &mut Pila, client: &Rc<RefCell<Client>>) {
+    if client.borrow().hangup.is_some() {
+        return;
+    }
+    // Bound first: `disconnect` borrows the client too.
+    let source = client.borrow().stream.try_clone();
+    let source = match source {
+        Ok(source) => source,
+        Err(err) => {
+            warn!(?err, "IPC: can't watch subscriber hangup");
+            disconnect(state, client);
+            return;
+        }
+    };
+    let shared = client.clone();
+    match state.loop_handle.insert_source(
+        Generic::new(source, Interest::EMPTY, Mode::Level),
+        move |_, _, state| {
+            shared.borrow_mut().hangup = None;
+            remove_subscriber(state, &shared);
+            Ok(PostAction::Remove)
+        },
+    ) {
+        Ok(token) => client.borrow_mut().hangup = Some(token),
+        Err(err) => {
+            warn!(?err, "IPC: can't watch subscriber hangup");
+            disconnect(state, client);
+        }
+    }
+}
+
+/// End a client: drop its subscription and hangup watcher, and shut down the
+/// socket so any other source finds out.
+fn disconnect(state: &mut Pila, client: &Rc<RefCell<Client>>) -> PostAction {
+    remove_subscriber(state, client);
+    if let Some(token) = client.borrow_mut().hangup.take() {
+        state.loop_handle.remove(token);
+    }
     let mut client = client.borrow_mut();
+    client.gone = true;
     // Nothing more answered: a queued `continue_later` finds no request.
     client.pending.clear();
     let _ = client.stream.shutdown(Shutdown::Both);
@@ -378,13 +448,15 @@ fn write_the_rest(state: &mut Pila, client: &Rc<RefCell<Client>>) {
             return;
         }
     }
-    let source = match client.borrow().stream.try_clone() {
+    // Bound first: `disconnect` borrows the client too.
+    let source = client.borrow().stream.try_clone();
+    let source = match source {
         Ok(source) => source,
         Err(err) => {
             // Out of fds: what's left would wait forever, and the client
             // with it. It's told by the connection closing.
             warn!(?err, "IPC: can't wait to write");
-            let _ = client.borrow().stream.shutdown(Shutdown::Both);
+            disconnect(state, client);
             return;
         }
     };
@@ -392,13 +464,13 @@ fn write_the_rest(state: &mut Pila, client: &Rc<RefCell<Client>>) {
     let shared = client.clone();
     let result = state.loop_handle.insert_source(
         Generic::new(source, Interest::WRITE, Mode::Level),
-        move |_, _, _| {
-            let mut client = shared.borrow_mut();
-            if client.flush().is_err() {
-                let _ = client.stream.shutdown(Shutdown::Both);
-                client.writing = false;
-                return Ok(PostAction::Remove);
+        move |_, _, state| {
+            let failed = shared.borrow_mut().flush().is_err();
+            if failed {
+                shared.borrow_mut().writing = false;
+                return Ok(disconnect(state, &shared));
             }
+            let mut client = shared.borrow_mut();
             if client.unread.is_empty() {
                 client.writing = false;
                 return Ok(PostAction::Remove);
@@ -409,7 +481,7 @@ fn write_the_rest(state: &mut Pila, client: &Rc<RefCell<Client>>) {
     if let Err(err) = result {
         warn!(?err, "IPC: can't wait to write");
         client.borrow_mut().writing = false;
-        let _ = client.borrow().stream.shutdown(Shutdown::Both);
+        disconnect(state, client);
     }
 }
 
@@ -433,7 +505,7 @@ pub enum Request {
     /// What an event of this kind tells, asked once: the windows, outputs,
     /// workspaces, keyboard layouts, `[colors]` (for clients that look like
     /// Pila), the Mod+Tab in progress, what's capturing the screen (with the
-    /// last capture), whether the config file is in use.
+    /// last capture), whether the config file is in use, the layer surfaces.
     State(Kind),
     /// Events of these kinds, from now on.
     Subscribe(Vec<Kind>),
@@ -599,10 +671,11 @@ pub enum Kind {
     Switch,
     Captures,
     Config,
+    Layers,
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [
+    const ALL: [Kind; 9] = [
         Kind::Windows,
         Kind::Workspaces,
         Kind::Outputs,
@@ -611,9 +684,10 @@ impl Kind {
         Kind::Switch,
         Kind::Captures,
         Kind::Config,
+        Kind::Layers,
     ];
     /// Built after frames are drawn; the rest every loop iteration.
-    const AFTER_FRAMES: [Kind; 3] = [Kind::Windows, Kind::Workspaces, Kind::Outputs];
+    const AFTER_FRAMES: [Kind; 4] = [Kind::Windows, Kind::Workspaces, Kind::Outputs, Kind::Layers];
 
     fn name(self) -> &'static str {
         match self {
@@ -625,6 +699,7 @@ impl Kind {
             Kind::Switch => "switch",
             Kind::Captures => "captures",
             Kind::Config => "config",
+            Kind::Layers => "layers",
         }
     }
 
@@ -704,6 +779,9 @@ impl Pila {
             .after_answer
             .extend_from_slice(first.as_bytes());
         self.ipc_events.list.push(subscriber);
+        if client.borrow().at_end {
+            watch_hangup(self, client);
+        }
     }
 
     /// Send each subscriber the windows, workspaces and outputs that changed
@@ -740,10 +818,16 @@ impl Pila {
         self.send_events_of(&[Kind::Config]);
     }
 
-    /// Whether the config file is in use (`error`: why not, `null` if it
-    /// is) and the warnings of the one in use.
+    /// The config file Pila reads (`path`; `null` without one, or for a
+    /// path that isn't UTF-8, which JSON can't carry), whether it's
+    /// in use (`error`: why not, `null` if it is) and the warnings of the one
+    /// in use.
     fn ipc_config(&self) -> Value {
-        json!({ "error": self.config_error, "warnings": self.config.warnings })
+        json!({
+            "path": self.config_path.as_deref().and_then(std::path::Path::to_str),
+            "error": self.config_error,
+            "warnings": self.config.warnings,
+        })
     }
 
     /// What's capturing changed (`capture_indicator.rs`): to its
@@ -831,7 +915,7 @@ impl Pila {
             };
             if behind {
                 debug!("IPC: a subscriber isn't reading");
-                let _ = client.borrow().stream.shutdown(Shutdown::Both);
+                disconnect(self, &client);
                 continue;
             }
             write_the_rest(self, &client);
@@ -859,6 +943,7 @@ impl Pila {
             Kind::Switch => self.ipc_switch(),
             Kind::Captures => Value::Array(self.ipc_captures()),
             Kind::Config => self.ipc_config(),
+            Kind::Layers => Value::Array(self.ipc_layers()),
         };
         let mut body = serde_json::Map::new();
         body.insert(kind.field().into(), value);
@@ -945,6 +1030,52 @@ impl Pila {
             "not_responding": crate::not_responding::is_not_responding(window),
             "x11": window.x11_surface().is_some(),
         }))
+    }
+
+    /// The layer surfaces shown (with a buffer), monitor by monitor, front to
+    /// back: Overlay, Top, Bottom, Background, each newest first, as drawn.
+    fn ipc_layers(&self) -> Vec<Value> {
+        // A layer surface's popup holding the keyboard counts as its own.
+        let focus = self
+            .keyboard_focus()
+            .map(|focus| self.owner_surface(&focus));
+        let mut layers = Vec::new();
+        for output in self.space.outputs() {
+            let map = layer_map_for_output(output);
+            let origin = self.space.output_geometry(output).unwrap_or_default().loc;
+            // Front to back as `layers::push_layer` draws them: the newest in
+            // front within a layer.
+            let shown: Vec<_> = [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background]
+                .into_iter()
+                .flat_map(|layer| map.layers_on(layer).rev())
+                .filter(|layer| crate::state::has_buffer(layer.wl_surface()))
+                .filter_map(|layer| Some((layer, map.layer_geometry(layer)?)))
+                .collect();
+            for (layer, geo) in shown {
+                let cached = layer.cached_state();
+                layers.push(json!({
+                    "namespace": layer.namespace(),
+                    "layer": crate::layers::layer_name(layer.layer()),
+                    "output": output.name(),
+                    "x": origin.x + geo.loc.x,
+                    "y": origin.y + geo.loc.y,
+                    "width": geo.size.w,
+                    "height": geo.size.h,
+                    "exclusive_zone": match cached.exclusive_zone {
+                        ExclusiveZone::Exclusive(n) => i64::from(n),
+                        ExclusiveZone::Neutral => 0,
+                        ExclusiveZone::DontCare => -1,
+                    },
+                    "keyboard_interactivity": match cached.keyboard_interactivity {
+                        KeyboardInteractivity::None => "none",
+                        KeyboardInteractivity::Exclusive => "exclusive",
+                        KeyboardInteractivity::OnDemand => "on-demand",
+                    },
+                    "focused": focus.as_ref() == Some(layer.wl_surface()),
+                }));
+            }
+        }
+        layers
     }
 
     fn ipc_outputs(&self) -> Vec<Value> {

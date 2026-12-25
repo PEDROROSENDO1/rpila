@@ -14,7 +14,10 @@
 //! (`saved_outputs.rs`); editing a monitor's `[[output]]` section drops
 //! its override. Nested, only the scale can change.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use smithay::{
     reexports::{
@@ -121,6 +124,31 @@ pub enum ModeChoice {
     Custom { size: (i32, i32), refresh_mhz: i32 },
 }
 
+/// A mode object's user data: the head it's of and its index there, until
+/// it's finished (the head's modes changed, or its output went). Kept here
+/// and not looked up in the manager's objects: a client that stopped its
+/// manager can still finish the configuration it was building.
+pub struct ModeData {
+    head: String,
+    index: usize,
+    finished: AtomicBool,
+}
+
+impl ModeData {
+    fn new(head: &str, index: usize) -> Self {
+        Self {
+            head: head.to_string(),
+            index,
+            finished: AtomicBool::new(false),
+        }
+    }
+
+    /// Its index on `head`, if it's one of its modes and not finished.
+    fn index_on(&self, head: &str) -> Option<usize> {
+        (self.head == head && !self.finished.load(Ordering::Relaxed)).then_some(self.index)
+    }
+}
+
 /// A client's manager and the head/mode objects it was given.
 struct ClientHeads {
     heads: HashMap<String, (ZwlrOutputHeadV1, Vec<ZwlrOutputModeV1>)>,
@@ -183,6 +211,9 @@ pub struct Outputs {
     /// monitor, seconds after it's off) comes back off
     /// (`Pila::keep_off_until_input`).
     pub off_until_input: Vec<String>,
+    /// None came on with the input that should have woken them: a press tries
+    /// again, not each step of the pointer (`Pila::wake_monitors`).
+    pub wake_failed: bool,
     /// A laptop's lid is closed (libinput's lid switch): with a monitor
     /// on, the built-in screen is off (`Pila::effective_output_config`).
     pub lid_closed: bool,
@@ -212,6 +243,15 @@ pub fn output_to_keep(
         .map(|(i, _)| i)
 }
 
+/// Where an output goes among the others as the outputs are placed, one right
+/// of the other (sorted by it): left to right as they are now, `x`. Of those
+/// in the same place, first one the config places (`positioned`), which the
+/// others go right of; then one that's off, as it gave its place to the one
+/// that moved there.
+pub fn placing_order(x: i32, positioned: bool, on: bool) -> (i32, bool, bool) {
+    (x, !positioned, on)
+}
+
 impl Pila {
     /// The lid was closed or opened: with it closed and a monitor on, the
     /// built-in screen goes off, its windows onto the monitor; opened, it
@@ -239,10 +279,15 @@ impl Pila {
             .any(|name| !is_internal(name) && self.configured_output_config(name).enabled())
     }
 
-    /// The lid's rule on `config`, `name`'s: off while the lid is closed if
-    /// it's built in and a monitor is on.
+    /// Whether the lid keeps the output `name` off: closed, with it built in
+    /// and a monitor on.
+    fn lid_keeps_off(&self, name: &str) -> bool {
+        self.outputs.lid_closed && is_internal(name) && self.a_monitor_is_on()
+    }
+
+    /// The lid's rule on `config`, `name`'s (`lid_keeps_off`).
     pub(crate) fn lid_rule(&self, name: &str, config: &mut crate::config::OutputConfig) {
-        if self.outputs.lid_closed && is_internal(name) && self.a_monitor_is_on() {
+        if self.lid_keeps_off(name) {
             config.enabled = Some(false);
         }
     }
@@ -278,6 +323,13 @@ fn send_mode(mode: &ZwlrOutputModeV1, info: &ModeInfo) {
     }
 }
 
+fn finish_mode(mode: &ZwlrOutputModeV1) {
+    if let Some(data) = mode.data::<ModeData>() {
+        data.finished.store(true, Ordering::Relaxed);
+    }
+    mode.finished();
+}
+
 /// The settings that only an enabled head has.
 fn send_enabled_state(head: &ZwlrOutputHeadV1, modes: &[ZwlrOutputModeV1], info: &HeadInfo) {
     if let Some(mode) = info.current_mode.and_then(|i| modes.get(i)) {
@@ -308,10 +360,10 @@ impl ClientHeads {
         head.physical_size(info.physical.0, info.physical.1);
         let mut modes = Vec::new();
         for (i, mode_info) in info.modes.iter().enumerate() {
-            let Ok(mode) = client.create_resource::<ZwlrOutputModeV1, (String, usize), Pila>(
+            let Ok(mode) = client.create_resource::<ZwlrOutputModeV1, ModeData, Pila>(
                 dh,
                 version,
-                (info.name.clone(), i),
+                ModeData::new(&info.name, i),
             ) else {
                 continue;
             };
@@ -350,24 +402,18 @@ impl ClientHeads {
             return;
         };
         if old.modes != new.modes {
-            // Modes change in place where they can (the nested window
-            // resizing), else the list is trimmed or extended.
-            for (mode, info) in modes.iter().zip(&new.modes) {
-                send_mode(mode, info);
+            // Modes are immutable in wlr-output-management: finish the old
+            // objects and advertise fresh ones for the new mode list.
+            for mode in modes.drain(..) {
+                finish_mode(&mode);
             }
-            if new.modes.len() < modes.len() {
-                for mode in modes.drain(new.modes.len()..) {
-                    mode.finished();
-                }
-            } else if let Some(client) = manager.client() {
-                for (i, info) in new.modes.iter().enumerate().skip(modes.len()) {
-                    let Ok(mode) = client
-                        .create_resource::<ZwlrOutputModeV1, (String, usize), Pila>(
-                            dh,
-                            manager.version(),
-                            (new.name.clone(), i),
-                        )
-                    else {
+            if let Some(client) = manager.client() {
+                for (i, info) in new.modes.iter().enumerate() {
+                    let Ok(mode) = client.create_resource::<ZwlrOutputModeV1, ModeData, Pila>(
+                        dh,
+                        manager.version(),
+                        ModeData::new(&new.name, i),
+                    ) else {
                         continue;
                     };
                     head.mode(&mode);
@@ -407,7 +453,7 @@ impl ClientHeads {
     fn remove_head(&mut self, name: &str) {
         if let Some((head, modes)) = self.heads.remove(name) {
             for mode in modes {
-                mode.finished();
+                finish_mode(&mode);
             }
             head.finished();
         }
@@ -597,8 +643,11 @@ impl Pila {
 
     /// Apply a checked configuration: it becomes the outputs' runtime
     /// settings, over the config file's. If the backend can't do it they go
-    /// back to what they were: `false`.
-    fn apply_output_configuration(&mut self, heads: HashMap<String, HeadConfig>) -> bool {
+    /// back to what they were: `false`. A head said to be off that the lid
+    /// keeps off stays as it was set: the client only repeats what it's
+    /// shown, and the lid opened must bring it back.
+    fn apply_output_configuration(&mut self, mut heads: HashMap<String, HeadConfig>) -> bool {
+        heads.retain(|name, config| config.enabled || !self.lid_keeps_off(name));
         let previous = self.outputs.overrides.clone();
         for (name, config) in heads {
             let info = self
@@ -737,13 +786,13 @@ impl Dispatch<ZwlrOutputHeadV1, String> for Pila {
     }
 }
 
-impl Dispatch<ZwlrOutputModeV1, (String, usize)> for Pila {
+impl Dispatch<ZwlrOutputModeV1, ModeData> for Pila {
     fn request(
         _: &mut Self,
         _: &Client,
         _: &ZwlrOutputModeV1,
         _: mode::Request,
-        _: &(String, usize),
+        _: &ModeData,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -913,12 +962,11 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for Pila {
         }
         match request {
             config_head::Request::SetMode { mode } => {
-                let index = mode.data::<(String, usize)>();
-                match index {
-                    Some((head, i)) if head == name => config.mode = Some(ModeChoice::Index(*i)),
-                    _ => resource.post_error(
+                match mode.data::<ModeData>().and_then(|m| m.index_on(name)) {
+                    Some(i) => config.mode = Some(ModeChoice::Index(i)),
+                    None => resource.post_error(
                         config_head::Error::InvalidMode,
-                        "the mode belongs to another head",
+                        "the mode is finished or belongs to another head",
                     ),
                 }
             }
@@ -966,7 +1014,19 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for Pila {
 
 #[cfg(test)]
 mod tests {
-    use super::output_to_keep;
+    use super::{output_to_keep, placing_order};
+
+    /// The lid opened: the built-in screen, off, and the monitor that took its
+    /// place are in the same one. The screen gets it back, unless the
+    /// monitor's was set.
+    #[test]
+    fn an_output_back_on_gets_the_place_it_gave() {
+        let lid = placing_order(0, false, false);
+        let monitor = placing_order(0, false, true);
+        assert!(lid < monitor);
+        assert!(placing_order(0, true, true) < lid);
+        assert!(monitor < placing_order(9, true, false));
+    }
 
     #[test]
     fn the_output_kept_is_the_built_in_one_else_the_leftmost() {

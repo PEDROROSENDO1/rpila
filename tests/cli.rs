@@ -73,6 +73,33 @@ fn check_config_accepts_a_valid_file() {
     assert!(String::from_utf8_lossy(&out.stdout).contains(": OK"));
 }
 
+/// A `RUST_LOG` that doesn't read (a typo) is said, not taken for unset;
+/// unset or empty, it's quiet.
+#[test]
+fn a_rust_log_that_doesnt_read_is_said() {
+    let path = temp_config("rust-log", "workspaces = 3\n");
+    let check = |rust_log: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pila"));
+        command.args(["--check-config", "--config", path.to_str().unwrap()]);
+        match rust_log {
+            Some(value) => command.env("RUST_LOG", value),
+            None => command.env_remove("RUST_LOG"),
+        };
+        let out = command.output().expect("run pila");
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    let stderr = check(Some("pila=debugg"));
+    assert!(
+        stderr.contains("RUST_LOG") && stderr.contains("pila=debugg"),
+        "{stderr}"
+    );
+    for quiet in [None, Some(""), Some("pila=debug")] {
+        let stderr = check(quiet);
+        assert!(!stderr.contains("RUST_LOG"), "{quiet:?}: {stderr}");
+    }
+}
+
 /// `--check-config` runs no command, so the session's own flags along with
 /// it (a greeter's `--quit-with-command`) change nothing.
 #[test]
@@ -178,6 +205,7 @@ fn check_config_refuses_an_include_that_isnt_a_file() {
     let fifo = dir.join("fifo.toml");
     let _ = std::fs::remove_file(&fifo);
     let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: `name` is a valid C string.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let path = temp_config(
         "include-fifo-main",
@@ -341,6 +369,38 @@ fn the_report_has_the_system_and_the_log_without_private_names() {
         said.contains("before"),
         "no warning to read it first: {said}"
     );
+}
+
+/// Given a directory, the report is written in it as pila-report.txt (not
+/// left there under the hidden name it's written under first).
+#[test]
+fn the_report_given_a_directory_is_written_in_it() {
+    let home = report_home("directory");
+    let out_dir = home.join("reports");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_pila"))
+        .parent()
+        .unwrap();
+    let out = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/report"))
+        .arg(&out_dir)
+        .current_dir(&home)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("HOME", &home)
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    let names: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(names, ["pila-report.txt"], "{out:?}");
 }
 
 /// Run where the user doesn't own what's there (an archive unpacked, /tmp),
@@ -669,6 +729,369 @@ fn scripts_check_runs_the_binary_it_is_given() {
     assert!(args.contains("--config"), "{args}");
 }
 
+/// A base config Pila refuses stops the check before it runs Pila, with
+/// Pila's error for that file: Pila would run on its defaults (the example's
+/// autostart among them) and the run would judge those.
+#[test]
+fn scripts_check_refuses_a_base_config_pila_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scripts_copy("refused");
+    let base = dir.join("base.toml");
+    let fake = dir.join("fake-pila");
+    let ran = dir.join("ran");
+    // The real Pila checks configs; any other run is written down.
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --check-config ] && exec {} \"$@\"\necho \"$@\" > {}\n",
+            env!("CARGO_BIN_EXE_pila"),
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(&fake);
+    let run = |config: &str| {
+        std::fs::write(&base, config).unwrap();
+        let _ = std::fs::remove_file(&ran);
+        let out = copied_script(&dir, "check")
+            .args(["--nested", "base.toml"])
+            .current_dir(&dir)
+            .env("PILA_BIN", &fake)
+            .env("XDG_CONFIG_HOME", &dir)
+            .output()
+            .unwrap();
+        (out, ran.exists())
+    };
+    let (out, ran_pila) = run("gaps = 8\nno-such-key = true\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!ran_pila, "it ran Pila on a config Pila refuses: {stderr}");
+    assert!(stderr.contains("no-such-key"), "{stderr}");
+    assert!(stderr.contains(&base.display().to_string()), "{stderr}");
+    // A config it accepts runs.
+    let (out, ran_pila) = run("gaps = 8\n");
+    assert!(ran_pila, "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// From a TTY in a checkout, a build older than the sources may refuse a key
+/// added since: the refusal says so, as the fix is then to rebuild. A build
+/// as new as the sources only gets Pila's error.
+#[test]
+fn scripts_check_names_a_stale_build_that_refuses_the_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scripts_copy("stale");
+    let base = dir.join("base.toml");
+    std::fs::write(&base, "no-such-key = true\n").unwrap();
+    let bin = dir.join("target/release/pila");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    // The real Pila checks configs; nothing else may run.
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --check-config ] && exec {} \"$@\"\nexit 99\n",
+            env!("CARGO_BIN_EXE_pila")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(&bin);
+    let run = |built: &str| {
+        let touched = Command::new("touch")
+            .args(["-d", built])
+            .arg(&bin)
+            .status()
+            .unwrap();
+        assert!(touched.success());
+        let out = copied_script(&dir, "check")
+            .arg("base.toml")
+            .current_dir(&dir)
+            .env_remove("PILA_BIN")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env("XDG_CONFIG_HOME", &dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let stderr = run("2000-01-01");
+    assert!(stderr.contains("no-such-key"), "{stderr}");
+    assert!(
+        stderr.contains("older than the sources (e.g. src/lib.rs)"),
+        "{stderr}"
+    );
+    let stderr = run("2100-01-01");
+    assert!(stderr.contains("no-such-key"), "{stderr}");
+    assert!(!stderr.contains("older than the sources"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fake `pila` for `scripts/check`: the real one checks configs; a run
+/// keeps the directory of the config it's given in `keep` (the check's own,
+/// gone when it exits), with what the real `pila --check-config` makes of
+/// that config and the files it includes then, in `keep/check-config.out`.
+fn fake_pila_keeping_the_config(fake: &std::path::Path, keep: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = env!("CARGO_BIN_EXE_pila");
+    let keep = keep.display();
+    std::fs::write(
+        fake,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = --check-config ] && exec {real} \"$@\"\n\
+             config=\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --config ] && config=$2; shift; done\n\
+             [ -f \"$config\" ] || {{ echo \"no --config\" > {keep}.err; exit 1; }}\n\
+             rm -rf {keep}; mkdir {keep}; cp \"$(dirname \"$config\")\"/*.toml {keep}/\n\
+             RUST_LOG=pila::config=info {real} --check-config --config \"$config\" \
+             > {keep}/check-config.out 2>&1\n\
+             echo \"exit=$?\" >> {keep}/check-config.out\n\
+             echo 'check: done' >&2\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(fake);
+}
+
+/// The base config's included files reach the config the check makes, in
+/// the order given, whatever way `include` names them (a quoted key, any
+/// kind of string, a relative path, `~/`), and without what the check
+/// leaves out of the base: animations, permissions, `workspaces`,
+/// `render-late`. Pila takes that config.
+#[test]
+fn scripts_check_keeps_the_base_configs_includes_without_what_it_leaves_out() {
+    let dir = scripts_copy("includes");
+    let conf = dir.join("conf");
+    // A `]` in a multi-line string mustn't end the list early.
+    std::fs::create_dir_all(conf.join("more]")).unwrap();
+    std::fs::write(
+        conf.join("colors.toml"),
+        "gaps = 23\n\n[animations]\nenabled = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        conf.join("more]/keys.toml"),
+        "workspaces = 9\nrender-late = false\ncorner-radius = 6\n\n[permissions]\nenforce = true\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("home-colors.toml"), "button-layout = \"close\"\n").unwrap();
+    std::fs::write(
+        conf.join("base.toml"),
+        "\"include\" = [\n    '''colors.toml''',  # a \"comment\" with [brackets]\n    \"\"\"\nmore]/keys.toml\"\"\",\n    \"~/home-colors.toml\", \"missing.toml\",\n]\ncorner-radius = 4\n",
+    )
+    .unwrap();
+    let fake = dir.join("fake-pila");
+    let keep = dir.join("kept");
+    fake_pila_keeping_the_config(&fake, &keep);
+    let out = copied_script(&dir, "check")
+        .args(["--nested", "conf/base.toml"])
+        .current_dir(&dir)
+        .env("PILA_BIN", &fake)
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    let checked = std::fs::read_to_string(keep.join("check-config.out"))
+        .unwrap_or_else(|_| panic!("it didn't run pila: {out:?}"));
+    assert!(
+        checked.contains(": OK\n") && checked.contains("exit=0"),
+        "{checked}"
+    );
+    // Each one found by Pila, in order; the missing one still named.
+    let loaded: Vec<&str> = checked
+        .lines()
+        .filter_map(|line| {
+            line.split_once("loading included config path=")
+                .map(|(_, p)| p)
+        })
+        .collect();
+    assert_eq!(loaded.len(), 3, "{checked}");
+    assert!(checked.contains("missing.toml"), "{checked}");
+    let config = std::fs::read_to_string(keep.join("config.toml")).unwrap();
+    let copy = |n: usize| {
+        let name = std::path::Path::new(loaded[n]).file_name().unwrap();
+        std::fs::read_to_string(keep.join(name)).unwrap()
+    };
+    let (colors, keys, home) = (copy(0), copy(1), copy(2));
+    assert!(colors.contains("gaps = 23"), "{colors}");
+    assert!(!colors.contains("animations"), "{colors}");
+    assert!(keys.contains("corner-radius = 6"), "{keys}");
+    for left_out in ["workspaces", "render-late", "permissions", "enforce"] {
+        assert!(!keys.contains(left_out), "{left_out} in {keys}");
+    }
+    assert!(home.contains("button-layout"), "{home}");
+    assert!(config.contains("corner-radius = 4"), "{config}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the check leaves out goes however TOML spells it: dotted keys
+/// (`animations.enabled`), inline tables and arrays, quoted and spaced
+/// headers, in the base and in what it includes; a multi-line string that
+/// holds a header-like line is kept whole.
+#[test]
+fn scripts_check_leaves_out_what_it_should_however_it_is_written() {
+    let dir = scripts_copy("dotted");
+    let conf = dir.join("conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(
+        conf.join("base.toml"),
+        "include = [\"more.toml\"]\n\
+         animations.enabled = false\n\
+         permissions . enforce = true\n\
+         'render-late' = false\n\
+         \"workspaces\" = 9\n\
+         window-rule = [\n    { app-id = \"dotted-x\", opacity = 0.5 },\n]\n\
+         gaps = 7\n\
+         launcher = \"\"\"fuzzel\n[animations]\n\"\"\"\n\n\
+         [[ \"layer-rule\" ]]\nnamespace = \"dotted-y\"\nopacity = 0.5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        conf.join("more.toml"),
+        "corner-radius = 3\n\n[ \"animations\" ]\nslowness = 0.25\n\n\
+         [[ permission ]]\nexecutable = \"/usr/bin/dotted-z\"\naccess = \"allow\"\n",
+    )
+    .unwrap();
+    let fake = dir.join("fake-pila");
+    let keep = dir.join("kept");
+    fake_pila_keeping_the_config(&fake, &keep);
+    let out = copied_script(&dir, "check")
+        .args(["--nested", "conf/base.toml"])
+        .current_dir(&dir)
+        .env("PILA_BIN", &fake)
+        .output()
+        .unwrap();
+    let checked = std::fs::read_to_string(keep.join("check-config.out"))
+        .unwrap_or_else(|_| panic!("it didn't run pila: {out:?}"));
+    assert!(checked.contains(": OK\nexit=0"), "{checked}");
+    let config = std::fs::read_to_string(keep.join("config.toml")).unwrap();
+    let copy = std::fs::read_to_string(keep.join("include-1.toml")).unwrap();
+    let all = format!("{config}\n{copy}");
+    for left_out in [
+        "dotted-x",
+        "dotted-y",
+        "dotted-z",
+        "enabled = false",
+        "enforce",
+        "slowness",
+        "render-late",
+        "= 9",
+    ] {
+        assert!(!all.contains(left_out), "{left_out} in:\n{all}");
+    }
+    assert!(config.contains("gaps = 7"), "{config}");
+    assert!(
+        config.contains("launcher = \"\"\"fuzzel\n[animations]\n\"\"\""),
+        "{config}"
+    );
+    assert!(copy.contains("corner-radius = 3"), "{copy}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Paths given relative to where it's run from: the base config and a log
+/// to judge are found there, though the checkout's run works from its root.
+#[test]
+fn scripts_check_takes_paths_relative_to_where_it_is_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scripts_copy("relative");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("base.toml"), "gaps = 31\n").unwrap();
+    let fake = dir.join("fake-pila");
+    let ran = dir.join("ran");
+    // `--config FILE -c ...`: the config it's given, written down (and any
+    // config valid to `--check-config`).
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --check-config ] && exit 0\ncat \"$2\" > {}\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(&fake);
+    copied_script(&dir, "check")
+        .args(["--nested", "base.toml"])
+        .current_dir(&elsewhere)
+        .env("PILA_BIN", &fake)
+        .output()
+        .unwrap();
+    let config = std::fs::read_to_string(&ran).expect("it didn't run pila");
+    assert!(config.contains("gaps = 31"), "{config}");
+
+    std::fs::write(
+        elsewhere.join("run.log"),
+        "INFO pila: starting pila backend=Udev\n\
+         INFO pila::udev::outputs: monitor name=\"eDP-1\" make=\"AUO\" model=\"X\"\n\
+         check: done\n",
+    )
+    .unwrap();
+    let out = copied_script(&dir, "check")
+        .args(["--judge", "run.log"])
+        .current_dir(&elsewhere)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("PASS  monitors were identified (1)"),
+        "{stdout}"
+    );
+    // A log that isn't there is said so.
+    let out = copied_script(&dir, "check")
+        .args(["--judge", "missing.log"])
+        .current_dir(&elsewhere)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("missing.log"),
+        "{out:?}"
+    );
+
+    // scripts/tty too (scripts/layer-namespaces passes its config on).
+    for file in [
+        "resources/xdg/xdg-desktop-portal/pila-portals.conf",
+        "resources/portals/pila.portal",
+    ] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(
+            format!("{}/{file}", env!("CARGO_MANIFEST_DIR")),
+            dir.join(file),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        &fake,
+        format!("#!/bin/sh\necho \"$@\" > {}\n", ran.display()),
+    )
+    .unwrap();
+    wait_until_executable(&fake);
+    let out = copied_script(&dir, "tty")
+        .arg("base.toml")
+        .current_dir(&elsewhere)
+        .env("PILA_BIN", &fake)
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let args = std::fs::read_to_string(&ran).unwrap();
+    assert!(
+        args.contains(&format!(
+            "--config {}",
+            elsewhere.join("base.toml").display()
+        )),
+        "{args}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn scripts_check_and_tty_say_when_the_given_binary_is_missing() {
     let dir = scripts_copy("missing");
@@ -946,6 +1369,122 @@ fn scripts_check_gives_a_verdict_on_a_log_that_stops_early() {
     assert!(stdout.contains("`scripts/report`"), "{stdout}");
 }
 
+/// Frame statistics with no CPU times (an older log's, or a broken line)
+/// don't pass the CPU budget: there's nothing to say it was kept. And the
+/// times are compared as numbers whatever the locale's decimal sign.
+#[test]
+fn scripts_check_judges_the_cpu_budget_only_on_times_it_has() {
+    let dir = scripts_copy("no-cpu");
+    let log = dir.join("no-cpu.log");
+    std::fs::write(
+        &log,
+        "INFO pila::frames: frames output=eDP-1 frames=60 missed=0\ncheck: done\n",
+    )
+    .unwrap();
+    let out = copied_script(&dir, "check")
+        .arg("--judge")
+        .arg(&log)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("FAIL  CPU per frame on average within 4 ms"),
+        "{stdout}"
+    );
+}
+
+/// The memory scenario's samples: what grows in both halves of the cycles
+/// fails (a leak), what grows once and stays doesn't (a cache warming), and
+/// GPU memory a run couldn't read is said, not judged.
+#[test]
+fn scripts_check_finds_memory_that_grows_cycle_after_cycle() {
+    let dir = scripts_copy("memory");
+    let judge = |name: &str, samples: [&str; 3]| {
+        let log = dir.join(name);
+        let mut text = String::from("check: memory begin\n");
+        for (cycle, sample) in [3, 8, 13].into_iter().zip(samples) {
+            text.push_str(&format!("check: memory sample cycle={cycle} {sample}\n"));
+        }
+        text.push_str("check: memory end\ncheck: done\n");
+        std::fs::write(&log, text).unwrap();
+        let out = copied_script(&dir, "check")
+            .arg("--judge")
+            .arg(&log)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let leaking = judge(
+        "leaking.log",
+        [
+            "rss_kb=100000 fds=40 gpu_kb=200000",
+            "rss_kb=140000 fds=45 gpu_kb=260000",
+            "rss_kb=180000 fds=50 gpu_kb=320000",
+        ],
+    );
+    assert!(
+        leaking.contains("FAIL  Pila's open files don't grow cycle after cycle (40 45 50)"),
+        "{leaking}"
+    );
+    assert!(
+        leaking
+            .contains("FAIL  Pila's GPU memory doesn't grow cycle after cycle (195, 254, 312 MiB)"),
+        "{leaking}"
+    );
+    assert!(
+        leaking.contains("INFO  Pila's anonymous memory over the cycles: 98, 137, 176 MiB"),
+        "{leaking}"
+    );
+
+    // A cache filled in the first half, then nothing more; an fd open at one
+    // sample, gone at the next.
+    let warming = judge(
+        "warming.log",
+        [
+            "rss_kb=100000 fds=40 gpu_kb=200000",
+            "rss_kb=140000 fds=41 gpu_kb=260000",
+            "rss_kb=141000 fds=40 gpu_kb=262000",
+        ],
+    );
+    assert!(
+        warming.contains("PASS  Pila's open files don't grow cycle after cycle (40 41 40)"),
+        "{warming}"
+    );
+    assert!(
+        warming.contains("PASS  Pila's GPU memory doesn't grow cycle after cycle"),
+        "{warming}"
+    );
+
+    let software = judge(
+        "software.log",
+        ["rss_kb=1 fds=40", "rss_kb=1 fds=40", "rss_kb=1 fds=40"],
+    );
+    assert!(
+        software.contains("INFO  GPU memory not measured"),
+        "{software}"
+    );
+    assert!(!software.contains("GPU memory doesn't grow"), "{software}");
+
+    // A scenario cut short says so.
+    let log = dir.join("short.log");
+    std::fs::write(
+        &log,
+        "check: memory begin\ncheck: memory sample cycle=3 rss_kb=1 fds=40\ncheck: done\n",
+    )
+    .unwrap();
+    let out = copied_script(&dir, "check")
+        .arg("--judge")
+        .arg(&log)
+        .output()
+        .unwrap();
+    let short = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        short.contains("FAIL  memory was sampled three times"),
+        "{short}"
+    );
+}
+
 /// scripts/check installed as `pila-check` with its helpers, laid out under
 /// `root` as scripts/install (and the packages made from it) lays them out with
 /// `PREFIX=/usr`, next to a fake `pila` that writes its arguments to `ran` and
@@ -1008,7 +1547,12 @@ fn run_installed_check(root: &std::path::Path, args: &[&str]) -> std::process::O
 #[test]
 fn pila_check_runs_from_its_install_with_the_pila_next_to_it() {
     let root = installed_check("run");
-    for helper in ["toplevel-action", "workspace-action", "capture-stream"] {
+    for helper in [
+        "toplevel-action",
+        "workspace-action",
+        "capture-stream",
+        "wayland_wire.py",
+    ] {
         let path = root.join("usr/share/pila/check").join(helper);
         assert!(path.is_file(), "{} isn't installed", path.display());
     }
@@ -1019,7 +1563,7 @@ fn pila_check_runs_from_its_install_with_the_pila_next_to_it() {
         .unwrap_or_else(|_| panic!("it didn't run the pila next to it: {stdout}{stderr}"));
     assert!(args.contains("--config"), "{args}");
     // The scenarios are its own, run by the installed script.
-    let workload = format!("{} --workload", root.join("usr/bin/pila-check").display());
+    let workload = format!("'{}' --workload", root.join("usr/bin/pila-check").display());
     assert!(args.contains(&workload), "{args}");
     // The log goes with Pila's own logs, not where it was run from (a
     // tester's home, or anywhere else).
@@ -1029,6 +1573,124 @@ fn pila_check_runs_from_its_install_with_the_pila_next_to_it() {
     assert!(stdout.contains(&log.display().to_string()), "{stdout}");
     let left: Vec<_> = std::fs::read_dir(root.join("elsewhere")).unwrap().collect();
     assert!(left.is_empty(), "it left files where it was run: {left:?}");
+}
+
+/// Run an `installed_check` from a TTY (no option, or `--vrr`), no graphical
+/// session around; `dbus-run-session` (Pila's own D-Bus session there) just
+/// runs what it's given, as a system without D-Bus has none.
+fn run_installed_check_on_a_tty(
+    root: &std::path::Path,
+    args: &[&str],
+    config_home: &str,
+) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("stub-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let dbus = bin.join("dbus-run-session");
+    std::fs::write(&dbus, "#!/bin/sh\n[ \"$1\" = -- ] && shift\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&dbus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until_executable(&dbus);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Command::new("bash")
+        .arg(root.join("usr/bin/pila-check"))
+        .args(args)
+        .current_dir(root.join("elsewhere"))
+        .env("HOME", root.join("home"))
+        .env("XDG_STATE_HOME", root.join("home/state"))
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("PATH", path)
+        .env_remove("PILA_BIN")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap()
+}
+
+/// With `--vrr`, monitors set in an included file ask for adaptive sync too,
+/// and keep their settings: the check's own `[[output]]` sections would
+/// otherwise replace that file's whole list. However the header is spelled
+/// (spaced, quoted), in the included file or the main one, and never a line
+/// inside a value that only looks like one.
+#[test]
+fn pila_check_vrr_keeps_the_monitors_of_an_included_file() {
+    let launcher = "launcher = \"\"\"fuzzel\n[[output]]\n\"\"\"\n";
+    for (n, header, in_main) in [
+        (1, "[[output]]", false),
+        (2, "[[ output ]]", false),
+        (3, "[[ \"output\" ]]", false),
+        (4, "[[ output ]]", true),
+    ] {
+        let root = installed_check(&format!("vrr-includes-{n}"));
+        let keep = root.join("kept");
+        fake_pila_keeping_the_config(&root.join("usr/bin/pila"), &keep);
+        let conf = root.join("home/pila");
+        std::fs::create_dir_all(&conf).unwrap();
+        let monitors = format!("{launcher}{header}\nname = \"PILA-TEST-1\"\nscale = 1.5\n");
+        let (main, included) = if in_main {
+            (format!("gaps = 5\n{monitors}"), String::new())
+        } else {
+            ("include = [\"monitors.toml\"]\ngaps = 5\n".into(), monitors)
+        };
+        std::fs::write(conf.join("config.toml"), main).unwrap();
+        std::fs::write(conf.join("monitors.toml"), included).unwrap();
+        let home = root.join("home").display().to_string();
+        let out = run_installed_check_on_a_tty(&root, &["--vrr"], &home);
+        let config = std::fs::read_to_string(keep.join("config.toml"))
+            .unwrap_or_else(|_| panic!("{header}: it didn't run pila: {out:?}"));
+        assert!(
+            config.contains(&format!(
+                "{header}\nadaptive-sync = true\nname = \"PILA-TEST-1\"\nscale = 1.5"
+            )),
+            "{header}, in the main file: {in_main}:\n{config}"
+        );
+        // Once, in the made config and its included copies: moved, not
+        // copied; and the string holding a line like the header is as it
+        // was. (A connected monitor gets an [[output]] of the check's own,
+        // as a CI runner's virtual one does.)
+        let mut all = String::new();
+        for entry in std::fs::read_dir(&keep).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "toml") {
+                all += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+        assert_eq!(all.matches("PILA-TEST-1").count(), 1, "{header}:\n{all}");
+        assert_eq!(all.matches(launcher).count(), 1, "{header}:\n{all}");
+        let checked = std::fs::read_to_string(keep.join("check-config.out")).unwrap();
+        assert!(
+            checked.contains(": OK\nexit=0"),
+            "{header}: no warning: {checked}"
+        );
+    }
+}
+
+/// A relative `XDG_CONFIG_HOME` is ignored, as Pila ignores it: the base is
+/// `~/.config/pila/config.toml`, not one under wherever the check runs from.
+#[test]
+fn pila_check_ignores_a_relative_config_home() {
+    let root = installed_check("relative-config-home");
+    let keep = root.join("kept");
+    fake_pila_keeping_the_config(&root.join("usr/bin/pila"), &keep);
+    for (dir, gaps) in [
+        ("home/.config/pila", 31),
+        ("elsewhere/.config/pila", 77),
+        ("usr/.config/pila", 78),
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(
+            root.join(dir).join("config.toml"),
+            format!("gaps = {gaps}\n"),
+        )
+        .unwrap();
+    }
+    let out = run_installed_check_on_a_tty(&root, &[], ".config");
+    let config = std::fs::read_to_string(keep.join("config.toml"))
+        .unwrap_or_else(|_| panic!("it didn't run pila: {out:?}"));
+    assert!(config.contains("gaps = 31"), "{config}");
 }
 
 #[test]
@@ -1176,6 +1838,32 @@ fn the_session_log_is_written_as_it_happens() {
     assert!(written, "the log is held back in a buffer");
 }
 
+/// The system log gets each line as it's logged, with its level: not held
+/// back in the buffer of whichever awk marks them (mawk's).
+#[test]
+fn the_system_log_gets_the_lines_as_they_happen() {
+    let (mut command, dir) = session_copy(
+        "journal",
+        "echo '2026-01-01T00:00:00Z  WARN pila: careful' >&2\nexec sleep 30",
+    );
+    let root = dir.parent().unwrap().parent().unwrap();
+    let journal = root.join("journal");
+    write_executable(
+        &root.join("bin/systemd-cat"),
+        &format!("#!/bin/sh\nexec cat >'{}'\n", journal.display()),
+    );
+    let mut session = command.spawn().unwrap();
+    let written = session_log_has(
+        &journal,
+        "<4>2026-01-01T00:00:00Z  WARN pila: careful",
+        std::time::Duration::from_secs(5),
+    );
+    session.kill().unwrap();
+    session.wait().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    assert!(written, "the system log's lines are held back in a buffer");
+}
+
 /// A session that ends below the limit leaves its log as it was written: no
 /// note of a limit reached.
 #[test]
@@ -1285,12 +1973,15 @@ fn a_second_systemd_session_is_refused() {
 fn ending_the_login_session_stops_pila_service() {
     let (mut command, state) = session_copy("terminate", "exit 0");
     let dir = state.parent().unwrap().parent().unwrap().to_path_buf();
-    // The service runs until `systemctl stop` ends it.
+    // The service runs until `systemctl stop` ends it, as it ends: well.
     let pid = dir.join("service.pid");
     systemd_stub(
         &dir,
         false,
-        &format!("echo $$ > '{}'; exec sleep 30", pid.display()),
+        &format!(
+            "trap 'exit 0' TERM; echo $$ > '{}'; while :; do sleep 0.1; done",
+            pid.display()
+        ),
     );
     let stop = dir.join("bin/systemctl");
     let stub = std::fs::read_to_string(&stop).unwrap().replace(
@@ -1307,6 +1998,7 @@ fn ending_the_login_session_stops_pila_service() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     // What logind does to the session's scope.
+    // SAFETY: only a signal, to this test's own child.
     unsafe { libc::kill(session.id() as i32, libc::SIGTERM) };
     let status = session.wait().unwrap();
     let calls = std::fs::read_to_string(dir.join("systemctl")).unwrap_or_default();
@@ -1315,6 +2007,8 @@ fn ending_the_login_session_stops_pila_service() {
     let shutdown = calls.find("pila-shutdown.target");
     assert!(stopped.is_some(), "{status}: {calls}");
     assert!(shutdown > stopped, "{calls}");
+    // The service's status, not the signal's that interrupted the wait.
+    assert!(status.success(), "{status}");
 }
 
 /// The apps Pila starts run in its service's cgroup: one the kernel kills
@@ -1375,6 +2069,8 @@ fn the_system_log_gets_each_lines_level() {
         "2026-12-04T15:54:51.322041Z  WARN pila: careful",
         "2026-12-04T15:54:51.322041Z  INFO pila: started",
         "2026-12-04T15:54:51.322041Z DEBUG pila::frames: frames",
+        // A client's line can't pass for one of a higher level.
+        "<0>a client forging an emergency",
         "what a client prints",
     ];
     let body = lines
@@ -1385,9 +2081,10 @@ fn the_system_log_gets_each_lines_level() {
     let expected = [
         format!("<3>{}", lines[0]),
         format!("<4>{}", lines[1]),
-        lines[2].to_string(),
+        format!("<6>{}", lines[2]),
         format!("<7>{}", lines[3]),
-        lines[4].to_string(),
+        format!("<6>{}", lines[4]),
+        format!("<6>{}", lines[5]),
     ];
     for service in [false, true] {
         let name = if service { "levels-service" } else { "levels" };
@@ -1433,6 +2130,126 @@ fn the_system_log_gets_each_lines_level() {
             "{name}: system log"
         );
     }
+}
+
+/// Stopping the session signals all its processes at once (systemd's
+/// control group; a display manager's process group): what Pila logs as it
+/// ends still reaches pila.log and the system log, its loggers not ended
+/// before it.
+#[test]
+fn the_last_lines_are_logged_when_the_session_is_stopped() {
+    use std::os::unix::process::CommandExt;
+    let body = "trap 'echo \"last words\" >&2; exit 0' TERM\n\
+                echo started >&2\n\
+                while :; do sleep 0.1; done";
+    for service in [false, true] {
+        let name = if service {
+            "stopped-service"
+        } else {
+            "stopped"
+        };
+        let (mut command, state) = session_copy(name, body);
+        let dir = state.parent().unwrap().parent().unwrap().to_path_buf();
+        let journal = dir.join("journal");
+        write_executable(
+            &dir.join("bin/systemd-cat"),
+            &format!("#!/bin/sh\nexec cat >'{}'\n", journal.display()),
+        );
+        if service {
+            command.arg("--service");
+        } else {
+            command.env("PILA_NO_SYSTEMD", "1");
+        }
+        command
+            .stderr(std::process::Stdio::piped())
+            .process_group(0);
+        let mut child = command.spawn().unwrap();
+        assert!(
+            session_log_has(
+                &state.join("pila.log"),
+                "started",
+                std::time::Duration::from_secs(5)
+            ),
+            "{name}: never started"
+        );
+        let group = format!("-{}", child.id());
+        let killed = Command::new("kill")
+            .args(["-TERM", "--", &group])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        let _ = child.wait();
+        let logged = session_log_has(
+            &state.join("pila.log"),
+            "last words",
+            std::time::Duration::from_secs(2),
+        );
+        let system = if service {
+            stderr
+        } else {
+            let started = std::time::Instant::now();
+            while !std::fs::read_to_string(&journal).is_ok_and(|j| j.contains("last words"))
+                && started.elapsed() < std::time::Duration::from_secs(2)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::fs::read_to_string(&journal).unwrap_or_default()
+        };
+        let file = std::fs::read_to_string(state.join("pila.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(logged, "{name}: pila.log: {file:?}");
+        assert!(
+            system.contains("last words"),
+            "{name}: system log: {system:?}"
+        );
+    }
+}
+
+/// scripts/uninstall with a POSIX rmdir (BusyBox's, no GNU options):
+/// the directories it made go if they're empty, stay otherwise; and an
+/// installed file that's a dangling link goes too.
+#[test]
+fn scripts_uninstall_works_with_a_posix_rmdir() {
+    let dir = std::env::temp_dir().join(format!("pila-uninstall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dest = dir.join("dest");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(
+        &bin.join("rmdir"),
+        "#!/bin/sh\ncase \"$1\" in --*) echo \"rmdir: unrecognized option $1\" >&2; exit 1 ;; esac\n\
+         exec /usr/bin/env -u PATH /usr/bin/rmdir \"$@\"\n",
+    );
+    let empty = dest.join("usr/local/share/wayland-sessions");
+    let kept = dest.join("usr/local/share/applications");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("someone-else.desktop"), "").unwrap();
+    let pila = dest.join("usr/local/bin/pila");
+    std::fs::create_dir_all(pila.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/pila", &pila).unwrap();
+    let out = Command::new("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/uninstall"))
+        .env("DESTDIR", &dest)
+        .env("PREFIX", "/usr/local")
+        .env("SYSCONFDIR", "/etc")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env_remove("XDG_SESSION_DESKTOP")
+        .output()
+        .unwrap();
+    let left_empty = empty.exists();
+    let left_kept = kept.join("someone-else.desktop").exists();
+    let left_link = pila.symlink_metadata().is_ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!left_empty, "an empty directory stayed");
+    assert!(left_kept, "another's file went");
+    assert!(!left_link, "the dangling link stayed");
 }
 
 /// The session entry and pila.service name the wrapper by its installed

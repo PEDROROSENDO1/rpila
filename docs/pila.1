@@ -76,10 +76,14 @@ Nothing is uploaded automatically.
 .PP
 .B pila\-check
 benchmarks and smoke-tests Pila on your hardware.
-Run from a spare TTY (a graphical session can keep running on its own VT), it drives real programs for roughly a
-minute (windows, workspaces, screen capture, blur, fullscreen), prints PASS or FAIL per check along
+Run from a spare TTY (a graphical session can keep running on its own VT), it drives real programs for about two
+minutes (windows, workspaces, screen capture, blur, fullscreen, memory), prints PASS or FAIL per check along
 with frame times and monitor latency, and writes its log to
-.IR ~/.local/state/pila/pila\-tty.log .
+.I ~/.local/state/pila/pila\-tty.log
+(with
+.BR \-\-nested ,
+.I pila\-check.log
+there).
 Pass
 .B \-\-nested
 to run inside a window on your current desktop, or
@@ -97,9 +101,16 @@ configuration.
 .BR \-c ", " \-\-command " " \fICMD\fR
 Run shell command
 .I CMD
-at startup instead of the configured
+at startup, after the config file's own
 .B autostart
-list (which defaults to swaybg, waybar, mako, and swayidle).
+list. A file that leaves
+.B autostart
+out, or keeps the example's list unchanged (this release's or an earlier one's),
+runs
+.I CMD
+alone: the example's default list (swaybg, waybar, mako, and swayidle) applies
+only without
+.BR \-c .
 .TP
 .B \-\-quit\-with\-command
 Quit when the
@@ -154,13 +165,15 @@ Print usage summary and exit.
 .B pila msg
 communicates with a running Pila instance:
 .TP
-.BR "pila msg " [ \-\-json ] " windows" | outputs | workspaces | keyboard | colors | switch | focused | version | config
-Query windows, enabled monitors, workspaces, keyboard layouts,
+.BR "pila msg " [ \-\-json ] " windows" | layers | outputs | workspaces | keyboard | colors | switch | focused | version | config
+Query windows, the layer surfaces shown (bars, launchers, notifications, by the namespace
+.B [[layer\-rule]]
+matches), enabled monitors, workspaces, keyboard layouts,
 .B [colors]
-values, active window-switcher state, the focused window, Pila's version, or whether the
-config file is in use (and why not) with its warnings.
+values, active window-switcher state, the focused window, Pila's version, or the config file
+Pila reads, whether it is in use (and why not), and its warnings.
 .TP
-.BR "pila msg " [ \-\-json ] " subscribe " [ windows | workspaces | outputs | keyboard | colors | switch | captures | config ...]
+.BR "pila msg " [ \-\-json ] " subscribe " [ windows | workspaces | outputs | keyboard | colors | switch | captures | config | layers ...]
 Stream full state snapshots whenever any subscribed category changes, until Pila exits.
 .TP
 .BI "pila msg action " action
@@ -203,7 +216,7 @@ Run
 .B pila msg \-\-help
 for full syntax.
 Exit codes: 0 on success, 1 if Pila refused the request, 2 for invalid arguments, 3 if Pila could
-not be reached.
+not be reached (or, while subscribed, was lost).
 .SH DEFAULT BINDINGS
 Mod defaults to Super on a TTY or login session and Alt when nested, unless overridden with
 .B mod
@@ -352,9 +365,10 @@ and
 .B swipe\-3\-right
 switch windows;
 .B swipe\-3\-up
-toggles maximize;
+snaps toward the top, as Mod+Up does;
 .B swipe\-3\-down
-restores a snapped or maximized window;
+restores a snapped or maximized window, else the window minimized last (not over a fullscreen
+window);
 .B swipe\-4\-left
 and
 .B swipe\-4\-right
@@ -397,8 +411,8 @@ When configured in
 .BR [cursor] ,
 Pila also exports these values to launched apps.
 .TP
-.BR XKB_DEFAULT_LAYOUT ", " XKB_DEFAULT_VARIANT ", " XKB_DEFAULT_OPTIONS
-Fallback XKB keyboard layout settings when
+.BR XKB_DEFAULT_LAYOUT ", " XKB_DEFAULT_VARIANT ", " XKB_DEFAULT_MODEL ", " XKB_DEFAULT_OPTIONS
+Fallback XKB keyboard settings when
 .B [keyboard]
 leaves them unset.
 .TP
@@ -452,7 +466,9 @@ On first start without a config file (and without
 Pila writes the example file there.
 Its
 .B include
-key names other files merged under it (relative to its directory), whose changes reload it too.
+key names other files merged under it (relative to its directory, or starting with ~/), whose
+changes reload it too; each must be a regular file of yours (or root's) that no one else can write
+to, or the config fails to load.
 .TP
 .I /usr/share/doc/pila/noctalia.toml
 A config for Noctalia as the desktop shell, to copy to
@@ -535,10 +551,14 @@ Portal configuration routing ScreenCast, Screenshot, and GlobalShortcuts to Pila
 to xdg\-desktop\-portal\-gtk.
 .SH EXIT STATUS
 .B pila
-exits with 2 for invalid arguments and non-zero if startup fails.
+exits with 2 for invalid arguments and non-zero if startup fails. With
+.BR \-\-quit\-with\-command ,
+it exits with the command's status (128 plus the signal number if a signal ended it; 127 if it
+couldn't start).
 .B pila \-\-check\-config
 exits with 0 if valid and 1 if invalid.
 .SH SEE ALSO
+.BR pila\-settings (1),
 .BR Xwayland (1),
 .BR xkeyboard\-config (7)
 .PP

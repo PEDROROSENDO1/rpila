@@ -2,6 +2,447 @@
 
 ## Unreleased
 
+- **Fixed:** windows and input:
+  - A popover opened from a menu's item could be refused, when its app asked for it just after the
+    menu closed: Rename in Nautilus's context menu did nothing the first time, and left Nautilus
+    not answering clicks (#98).
+  - A window maximized, made fullscreen or snapped (by a key, a taskbar or its app) while it was
+    being dragged went on with the pointer at that size, out of place. It now stays there until
+    the pointer moves some way, then comes back at its size under it, as when a maximized window
+    is dragged. Done while it was being resized, it could end up at the resize's size, or
+    displaced: it now stays maximized or snapped.
+  - The screen could lock or turn off during a video: an app that inhibited idling twice for one
+    window and gave one back was taken as inhibiting no more.
+  - With the monitors turned off by idling and then unplugged, the next key or click was lost
+    though the screen left was on.
+  - A keyboard layout with a typo, saved while an on-screen keyboard was in use, left the real
+    keyboard on that program's keymap.
+  - Two monitors turned off and on again, or unplugged and plugged in together, could swap windows:
+    those of the first to go came back on the second. Each now goes back to its own.
+  - A window being resized while another monitor was unplugged, turned off or rearranged could
+    jump in size by a monitor's width, and one being moved, put back with Escape, end up off the
+    screen. The drag now ends there, the window as it was.
+  - After closing a panel of Pila's from the keyboard (the quit question, the shortcuts, the
+    window switcher, the color picker, a question to share), the first click or scroll was lost if
+    the pointer hadn't moved since.
+  - `Mod+Tab` given up with Escape while the desktop was shown (`Mod+H`) left `Mod+H` unable to
+    bring the windows back.
+  - A dialog opened by a minimized window couldn't be minimized.
+  - A window's minimized dialog stayed on its monitor when the window was sent to another. It now
+    goes along, and comes back there.
+  - A window on all workspaces (`Mod+P`) sent to the workspace shown (`Mod+Shift+` its number)
+    stayed on all of them. It's now on that one alone, as when it's sent to any other.
+  - Escape while dragging a window out of fullscreen forgot the half of the screen it was snapped
+    to before.
+  - On the lock screen, a scroll or modifier tap bound with `allow-when-locked = true` did nothing;
+    and a lock screen that crashed couldn't be started again by a binding whose command does more
+    than run it (`spawn playerctl pause; swaylock`).
+  - A binding to a digit of the keypad (`Mod+KP_1`) never ran with Num Lock on.
+  - A click on the border of a snapped window, or a resize given up with Escape, left it no longer
+    snapped, so restoring it didn't bring it back to its size.
+  - A window that can't be as small as half the screen, snapped to the right or bottom, went off
+    the screen's edge. It now stays on it, over the other half.
+  - A dialog minimized with the desktop (`Mod+H`) didn't come back with its window when that one
+    was restored; a dialog opened by a minimized window was hidden as `Mod+Tab` passed over the
+    window; and a window's minimized dialog stayed on all workspaces when the window no longer was.
+  - With two monitors unplugged one after the other, the minimized windows of the first came back
+    on the second.
+  - Dragging a window in the overview to the hot corner's corner closed the overview, and the drag
+    with it.
+  - A menu opened at the very edge of a monitor could open on the one beside it.
+  - A window unsnapped by a key while its border was held went back to the snapped size as the
+    button was let go, and one snapped by a key while it was dragged at the screen's edge was
+    unsnapped as it was dropped. Each now stays as the key left it.
+  - The preview of a window that can't be as small as half the screen, dragged to the right or
+    bottom edge, wasn't where the window landed.
+  - A minimized dialog whose window was sent to another monitor could go back to a monitor unplugged
+    before, once plugged in again, apart from its window.
+
+- **Fixed:** what Pila draws:
+  - The window switcher didn't fit a screen less than 1040 pixels wide (1080p at scale 2): its
+    first and last windows were cut. It now shows as many to a row, and as many rows, as fit.
+  - In the overview, a window closing faded out full size over the others; and a dialog on
+    another monitor than its window's wasn't kept up to date over it.
+  - The picture that follows the pointer in a drag and drop was missing, or left behind, on the
+    next monitor where it reached onto it.
+  - The window menu could open over a dialog of Pila's, the question to share the screen
+    included, and couldn't be used or closed.
+  - Going to another tab of the share dialog and back quickly could leave the other's text.
+  - An app drawing at another scale than its monitor's (one without fractional scaling at 150%, or
+    a preview in the switcher or the overview) could leave faint traces where something had just
+    changed, such as around a terminal's cursor that moved.
+  - With two monitors showing the same, the cursor made bigger by shaking it stayed big on one.
+
+- **Fixed:** apps, through the portal:
+  - The question to share the screen or take a screenshot, the color picker and the panel for an
+    app's shortcuts stayed on the screen, taking every key and click, until answered, though the
+    app that asked had given up or closed. They now go with it.
+  - Two shortcuts of apps could be given the same keys, and only one of them worked. The second
+    is now left for you to set.
+  - A region to share couldn't reach the last row and column of pixels of the screen.
+  - The color picker gave the color of a pixel beside the pointer's on a scaled monitor.
+  - The color picker's crosshair was invisible with the cursor hidden (`hide-when-typing`,
+    `hide-after-inactive`), even when moved with the arrows.
+  - An app sharing the screen that connected again to a share showed no pointer until it changed
+    shape.
+  - After xdg-desktop-portal restarted or crashed, a share it had going went on with no one to stop
+    it, a question stayed on the screen, and apps' shortcuts kept their keys from being given again.
+
+- **Fixed:** monitors:
+  - A display tool (`wdisplays`, `kanshi`) that applied the monitors with the laptop's lid closed
+    left its screen off once the lid was opened.
+  - Opening the lid could swap the screen and the monitor beside it, now and then.
+  - With the monitors turned off by idling, one that failed to come on at the first key or move of
+    the pointer stayed dark: the next press now tries again.
+  - Turning a monitor off, or one failing to come on, could leave the others black until something
+    changed on them, where the bandwidth was short; and a graphics card that failed to resume after
+    a switch of virtual terminal was tried again without the reset it needs.
+  - Each monitor's serial number was written to Pila's log, and so to a log attached to a bug
+    report. It no longer is; logs kept from earlier versions still have it.
+
+- **Fixed:** X11 apps:
+  - LibreOffice's menus, context menus and drop-down lists closed as they opened.
+  - A window its app (or `wmctrl`) made extremely large closed every X11 app.
+  - A maximized or snapped window whose app dropped or asked for the title bar left a gap or went
+    past the screen's edge.
+  - An app changing its window's opacity didn't show until something else did, and one going back
+    to opaque stayed see-through.
+  - Pasting a large text or image copied in an X11 app into a Wayland one cut it short, or hung.
+  - What `xclip` or another X11 program copied as it started Xwayland was lost, and
+    `wl-copy --clear` didn't clear what an X11 app had copied for the other X11 apps.
+  - An app setting the focus itself (Java's, among others) got the keys while another window showed
+    as focused, and clicking that one didn't bring them back. One that insists is left with it
+    after a few times.
+  - A window an app turned from a menu into a plain one before showing it (Wine), or the other way
+    round, opened with the wrong size or place.
+  - Titles with a dash or other characters past Latin-1 were blank in LibreOffice and older apps.
+  - An open window asking to stay off taskbars didn't leave them, and one asking to be on top and on
+    all workspaces at once was only on top.
+
+- **Fixed:** what an app copied just as another window opened and took the keyboard was lost, with
+  nothing told to the app (`wl-copy` run by a terminal as it starts, with wl-clipboard 2.2).
+
+- **Fixed:** the config was no longer reloaded as it changed once its directory was replaced (a
+  backup put back, a dotfiles link pointed elsewhere).
+
+- **Fixed:** a screen locker that died with the pointer over it filled the log with an error.
+
+- **Fixed:** a screen recorder that gave up a frame while Pila was copying it (paused, or changing
+  its buffers) could get no other until something moved on the screen, or miss what had changed;
+  and one that ended a capture with a frame still waiting was never told that none would come.
+
+- **Fixed:** a screenshot or recording of a rotated monitor through wlr-screencopy (an older
+  `grim`, `wf-recorder`) came out turned the wrong way, or stretched.
+
+- **Fixed:** a `~/.config/waybar/style.css` of your own, with no waybar config beside it, was ignored
+  for Pila's; it now restyles Pila's bar.
+
+- **Fixed:** on Debian and Ubuntu (whose awk is mawk), Pila's lines reached the system log late, in
+  blocks, and the last ones before a crash not at all; `pila.log` had them.
+
+- **Fixed:** Pila Settings:
+  - Changing a monitor's scale, resolution or rotation left a gap beside it, or put it over the
+    next one, where they had been arranged. Those beside it now follow.
+  - Two monitors with the same make, model and serial number (some makers don't number them) got
+    each other's settings. They are now told apart by their connectors.
+  - Changing one of two monitors that share a section (two of the same model, named by it) changed
+    the other too.
+  - Entering and leaving a number's field rounded a value with more decimals than it shows.
+  - With `config.toml`, or a file it includes, a link to a file kept elsewhere (dotfiles), a change
+    made to it in an editor wasn't noticed, and a rule or display changed next could be another one.
+  - Changing a shortcut moved its line to the end of `[bindings]`, and its comments to the next
+    one or away; setting a display's value back to its default deleted the comment above it.
+  - Window rules and outputs written inline (`window-rule = [{ ... }]`) weren't shown, and a rule
+    added was lost without a word or, for those of an included file, replaced them all.
+
+- **Fixed:** with two monitors side by side, a window dragged to the edge they share could snap to
+  a half of the other monitor, the one most of the window was on. It now snaps on the monitor the
+  pointer is on.
+
+- **Fixed:** an X11 window minimized or covered by one kept on top just after it opened could stay
+  under another X11 window for X while Pila showed it on top, so its clicks went to the window
+  below; and X11 taskbars and pagers (`_NET_CLIENT_LIST`) listed each X11 window twice. Found by
+  the random window management tests, which now mix X11 apps in.
+
+- **Changed:** the panels' text reads better (WCAG's 4.5:1): the accent (`[colors] snap-preview`,
+  which also colors the drag-snap overlay) is now a lighter blue, `#6b9be64d`, with dark text on
+  it, and the dimmed text (`icon-inactive`, also an unfocused title's) is lighter, `#90939a`.
+  The `config.toml` Pila wrote on first start sets the old values, which stay: to take the new
+  ones, change or delete those two lines in `[colors]`. With an accent that light text reads
+  better on, text on it stays light.
+
+- **Changed (breaking):** the Debian, Ubuntu and Fedora packages and repositories support the latest
+  release of each distro alone: Ubuntu 26.04 LTS, Debian 13 and Fedora 45. On Ubuntu 24.04, apt
+  holds the new `pila` back (it needs glibc 2.41), and on Fedora 44 dnf refuses it (glibc 2.44):
+  upgrade the distro, or stay on 0.15.0, which the repositories keep for two more releases. When a
+  distro ships a new release, the next Pila release moves to it.
+
+- **Changed (breaking):** `[animations] speed` is now `slowness`, which says which way it goes
+  (2.0 makes animations twice as slow), and `[cursor] hide-after-inactive-ms` is now
+  `hide-after-inactive`, in milliseconds as before. Pila still reads the old names, with a warning
+  to rename them; Pila Settings writes the new name in the old one's place.
+
+- **Changed (breaking):** the `[[window-rule]]` keys that act only when a window opens all start
+  with `open-`, as `open-maximized` does: `size` is now `open-size`, `position` is
+  `open-position`, `always-on-top` is `open-always-on-top` and `all-workspaces` is
+  `open-on-all-workspaces`. The old names are still read, with a warning to rename them.
+
+- **Changed (breaking):** the action `snap <left|right|up|down>` (the default Mod+arrows) is now
+  `snap-toward <left|right|up|down>`, apart from `snap-left`, `snap-top` and the others, which snap
+  straight to a half or a quarter. `snap left` is still read, with a warning to rename it.
+
+- **Changed (breaking):** in `pila msg --json screen-shares`, what a share shares is in `target`,
+  as in `captures`, no longer in `shares`; the IPC `protocol` is now 3. A script reading
+  `.shares` reads `.target` instead.
+
+- **Changed:** GTK apps without a header bar of their own (Thunar, Xarchiver, ...) now get Pila's
+  title bar on Wayland, with its minimize and maximize buttons, instead of drawing one that
+  `title-bar = false` couldn't hide (#87). Apps with buttons in their header bar keep it. A GTK
+  window that asked for no title bar at all (a splash screen, a launcher) gets Pila's too, as Pila
+  can't tell them apart: a `title-bar = false` rule takes it off.
+
+- **Changed:** a three-finger swipe up (`swipe-3-up`) now runs `snap-toward up`, as `Mod+Up` does,
+  rather than `maximize`: it maximizes a floating window, but a second swipe no longer restores it,
+  and on a window snapped to a half it snaps to the top quarter. To keep the old swipe, set
+  `"swipe-3-up" = "maximize"` under `[gestures]`.
+
+- **Changed:** `restore` (a three-finger swipe down by default) on a window with no snap or
+  maximize to undo brings back the window minimized last on the workspace, focused (but not over a
+  fullscreen window).
+
+- **Changed:** dragging a window to the left or right edge snaps it to a quarter anywhere in the top
+  or bottom quarter of the screen's height, no longer only within a few pixels of the corner; the
+  half in between is as easy to hit. Dragging it to the bottom edge snaps it to the bottom half, so
+  a window dropped low never ends up under a bottom bar, out of reach.
+
+- **Added:** the color picker and a region to share or take work from the keyboard alone. In the
+  color picker the arrows move the pointer 10 pixels (one with Ctrl) and Enter or Space picks the
+  color under it. Selecting a region, the first arrow puts a rectangle in the middle of the
+  monitor under the pointer; the arrows move it, Shift+arrows resize it and Enter shares it. An
+  arrow held goes on, at the keyboard's repeat rate.
+
+- **Added:** `pila-check` (`scripts/check`) checks Pila's memory: it opens a window, the overview
+  and a screenshot again and again, and fails if Pila's open files or GPU memory (read from the
+  kernel's DRM fdinfo) keep growing; its other memory is shown. The run now takes about two minutes.
+
+- **Added:** an X11 app can put its window on all workspaces through `_NET_WM_DESKTOP`, before
+  mapping it or later (`wmctrl -t -1`), as it already could through `_NET_WM_STATE_STICKY`.
+
+- **Added:** Pila repeats a held key itself for apps that let it (those binding `wl_seat` 10):
+  the repeat follows `[keyboard] repeat-delay` and `repeat-rate` whatever toolkit the app uses,
+  and stops when the window loses the keyboard. Older apps repeat keys themselves, as before, and
+  so does an input method holding the keyboard (fcitx5). A modifier pressed while a key repeats
+  no longer stops it, a binding's with `repeat = true` included: only another key that repeats
+  does, as in apps.
+
+- **Fixed:** an unfocused window asking for attention has its title in the focused window's text
+  color (`[colors] icon`): in the dimmed one, on the amber bar, it could hardly be read (1.6:1;
+  4.7:1 now with the default colors).
+
+- **Fixed:** login screens describe the Pila session in Spanish and Simplified Chinese too, as
+  Pila's own text is.
+
+- **Fixed:** `pila-check` (`scripts/check`) stops with Pila's error when `pila --check-config`
+  refuses its base config (yours, or the one given; a keymap xkbcommon can't build too), instead of
+  running and judging Pila on its defaults.
+
+- **Fixed:** `pila-check` (`scripts/check`) keeps the files the base config includes (by a
+  relative path, `include = ["colors.toml"]`, it lost them), without what it leaves out of the base
+  (animations, rules, capture permissions, `workspaces`, `render-late`, `autostart`); with `--vrr`,
+  the monitors an included file sets keep their settings. A relative `XDG_CONFIG_HOME` is ignored,
+  as Pila ignores it. What it leaves out goes however it's written (`animations.enabled = false`,
+  an inline `window-rule = [...]`, a quoted header), and a multi-line string holding a line like a
+  header no longer makes it refuse the config it makes. With `--vrr`, a monitor's `[[ output ]]`
+  spaced or quoted asks for adaptive sync and keeps its settings too.
+
+- **Fixed:** Pila Settings finds the files `include` names as Pila does: with `HOME` empty or not
+  an absolute path, `~/` in an `include` no longer led it to a file Pila doesn't read.
+
+- **Fixed:** an app's global shortcuts (the desktop portal's) reach it again after Pila once failed
+  to start the thread that sends them, rather than never for the rest of the session.
+
+- **Fixed:** Pila Settings shows a name, command or message holding words in braces (`{file}`)
+  as it is: in a text with several parts filled in, such words were taken for a later part's
+  place and replaced.
+
+- **Fixed:** Pila Settings, adding a rule for a bar, launcher or notifications, says to find its
+  namespace with `pila msg layers`, not with a script the packages don't install.
+
+- **Fixed:** Pila Settings, at the size it first opens at, cut short its own name and a title of the
+  Rules page in Spanish. It's now called "Ajustes de Pila" there.
+
+- **Added:** `opacity` in `[[layer-rule]]`, as in `[[window-rule]]`: a bar, dock or panel (its menus
+  too) drawn see-through, its blur behind it left as it is. Pila Settings has it on its Rules page.
+
+- **Added:** `pila msg layers` lists the layer surfaces shown (bars, launchers, notifications,
+  wallpapers) with their namespace, which `[[layer-rule]]` matches, their layer, monitor, place,
+  reserved room and how they take the keyboard; `pila msg subscribe layers` follows them.
+
+- **Fixed:** screen sharing with PipeWire 1.4 (Debian 13): an app that fell behind, held every
+  frame and caught up never got the last change made meanwhile, while the screen stayed still.
+
+- **Fixed:** screen sharing with PipeWire 1.0 (Ubuntu 24.04): now and then an app got no picture at
+  all until something changed on the screen, and a shared window or monitor that changed size went
+  on showing its old size. Ubuntu 24.04 is supported again, built from source: there are still no
+  packages for it.
+
+- **Fixed:** with rounded corners (the default), what Pila draws see-through was much fainter than
+  its color says: the drag-snap overlay (`snap-preview`, about three times stronger now), the
+  bell's flash, which hardly showed on windows with a title bar, and the title bars of windows with
+  an `opacity`. If the overlay is too strong for you, lower the last two digits of `snap-preview`.
+
+- **Fixed:** text copied in a Wayland app couldn't be pasted in a remote computer through FreeRDP
+  (`xfreerdp3`). An X11 app that asks for the clipboard while no X11 window has the keyboard is
+  still refused, but is now told of it again once one does
+  ([#85](https://github.com/igalmarino/pila/issues/85)).
+
+- **Fixed:** a config file an earlier Pila wrote, whose `autostart` is that version's example list,
+  no longer notifies at every login that a program of it isn't installed (such as `pila-bar`, gone
+  since 0.8): those are defaults, skipped silently when missing, as the current example's are.
+
+- **Changed (breaking):** `pila -c CMD` runs `CMD` after the config file's own `autostart`, no
+  longer instead of it, so a greeter or kiosk can keep an idle daemon next to its program. A file
+  that leaves `autostart` out, or has the example's list unchanged (this release's or an earlier
+  one's, as a file an earlier Pila wrote holds it), still runs `CMD` alone (the example's list
+  applies only without `-c`). To run `CMD` alone with a file that sets `autostart`, use another file, or set
+  `autostart = []` in it.
+
+- **Smithay updated** (28 commits to `ac5991e`, fork rebased; 0.15.0's pin kept by the fork's
+  `claude/smithay-rev-a8bee57b` branch): a bar or panel anchored to two opposite edges keeps the size it
+  asked for, centered between them, instead of stretching across; a drag between
+  X11 and Wayland apps no longer runs code for an X11 window manager that's gone; a DRM cursor
+  buffer write is bounded (the fix Smithay's 0.7.1 release carries). The fork drops its
+  subsurface patch (now Smithay's).
+
+- **Added:** the packages install the licenses of the Rust crates built into Pila and its settings
+  app, as MIT and Apache-2.0 ask of a binary: `/usr/share/licenses/pila/third-party.txt` and
+  `/usr/share/licenses/pila-settings/third-party.txt` (`scripts/install` too, under its `PREFIX`).
+
+- **Changed:** the config file is read as TOML 1.1, as Pila Settings already read it: an inline
+  table may span lines and end with a comma (`gestures = { ... }` over several lines). Every
+  other dependency is updated to its latest compatible version as well.
+
+## 0.15.0 (2026-12-09)
+
+- **Fixed:** with `other-gpus` on, a monitor on a second device that renders with the main GPU (a
+  DisplayLink dock, a display-only device) stayed set up after the device was unplugged, and
+  turning `other-gpus` off again didn't take it away.
+
+- **Fixed:** a title bar, label or overview caption drawn while Pila was loading a fallback font
+  (for CJK or emoji text) held the frame until the font was ready; it's drawn a frame later now.
+
+- **Fixed:** a program's output starting `<0>` (or any `<N>`) reached the journal as an emergency
+  (or that level) of the system's; every line Pila's session logs now carries its own level, info
+  for a program's. Stopping the session also ended its loggers along with Pila, losing what Pila
+  logged as it ended, and the display manager's stop made the session exit with the signal's status.
+
+- **Changed:** `pila-settings --config FILE` opens a window of its own on that file; while another
+  Pila Settings ran, it showed that one's window, on its file, instead.
+
+- **Fixed:** Pila Settings checked a change with the session's `PILA_MOD`, `PILA_TERMINAL` and
+  `PILA_LAUNCHER` in force, so a file Pila would refuse without them was saved; and a `pila` that
+  never answered the check held every later save. The check is of the file alone now, and gives up
+  after 10 s.
+
+- **Fixed:** Pila Settings closed right after a change (before it's saved, 400 ms later) lost it;
+  it now saves it first, and shows the window again if Pila refuses it. A change made after
+  dropping refused ones while a save was under way was lost too.
+
+- **Fixed:** an `[environment]` variable whose name systemd doesn't take (`my-var`) made
+  `systemd --user` refuse the whole session environment, `WAYLAND_DISPLAY` included, so the portals
+  it starts couldn't find Pila; it's now left out for systemd alone.
+
+- **Fixed:** a `pila msg` subscriber that's done sending (a script's here-document, `socat -u`) was
+  disconnected at once instead of getting its events.
+
+- **Changed (breaking):** a binding whose key is Alt's, Super's or Ctrl's own key (`"Alt_L"`,
+  `"Ctrl+Super_R"`) is a config error naming the tap to bind instead; such a binding never fired.
+  With its own modifier alone it's that tap, either side (`"Alt+Alt_R"` is `"Alt"`).
+- **Fixed:** `terminal = ""` is no terminal, as `launcher = ""` is no launcher: Mod+Return does
+  nothing, instead of running an empty command.
+
+- **Fixed:** a pointer locked by a subsurface (a game's or a browser's drawing area inside its
+  window) didn't follow the app's cursor hint, and an app couldn't warp the pointer onto one.
+
+- **Fixed:** a window minimized in the middle of a drag to an output's top edge was maximized
+  when the drag ended, and came back maximized.
+
+- **Fixed:** a window dragged to another workspace (Mod+number during the drag) left its
+  dialogs behind on the workspace it came from; they come along now, as when it's sent there.
+
+- **Fixed:** an app's `org.freedesktop.ScreenSaver` inhibit stayed for good if the session bus
+  went away (its daemon restarted or gone): the monitors never turned off or locked by idling.
+
+- **Fixed:** an app could open a grabbing menu with no input of the user's behind it, from a
+  window that wasn't focused, and take the keyboard (and the clipboard's offers) from the focused
+  window, a launcher or Pila's own panels. A menu's grab now needs a key or click the app got
+  since it had the keyboard, or a click on it; other menus are dismissed.
+
+- **Added:** Pila Settings lists the screen shares apps remembered (Remember in the share picker)
+  on its Rules page, each with a button that forgets it, so its app asks again.
+
+- **Fixed:** Pila Settings opened too large for a small screen (taller than 1920×1080 at scale
+  1.5); it now opens smaller, made to fit the monitors, and at the size it had when last closed
+  (maximized, if it was).
+
+## 0.14.0 (2026-12-09)
+
+- **Added:** Pila Settings has a search (Ctrl+F, or the button above its pages): it lists the rows
+  of every page, shortcuts and monitors included, whose title, group or tooltip holds the words
+  typed, and picking one shows that row on its page. A keyboard layout's variant list says
+  "Variant" in its tooltip, so searching "variant" finds it.
+
+- **Changed:** in Pila Settings, "Add a layout" lists every keyboard layout's variants too
+  ("English (intl., with AltGr dead keys)"), so one is added in one step, and a layout's list of
+  variants says "Variant" under the layout's name.
+
+- **Fixed:** Pila no longer quits when it has run out of file descriptors (the limit reached)
+  as a screen capture, the capture's tray icon, the screen-sharing portal or work off the event
+  loop starts: it does without the thread or icon, and copies captures on the event loop.
+
+- **Fixed:** an app's global shortcuts pressed while PipeWire was still loading, right after
+  Pila started, didn't reach the app: the portal answered, but the shortcut's press, its
+  release and a change of its keys weren't sent.
+
+- **Fixed:** in Pila Settings, a setting set back to its default no longer takes the comment
+  lines above it out of the file (the file's own first comment, above its first key, too): they
+  stay above what came after it.
+
+- **Fixed:** in Pila Settings, a long list's search (keyboard layouts and their variants, actions,
+  cursor themes) finds a word anywhere in an item, not only at its start: "altgr" finds US's
+  "English (intl., with AltGr dead keys)". With libadwaita 1.6 or newer; 1.5 still matches the start.
+
+- **Fixed:** in Pila Settings, moving a keyboard layout up or taking one out after choosing a
+  layout's variant wrote the layouts without the variant; choosing a second layout's variant lost
+  the first's.
+
+## 0.13.0 (2026-12-08)
+
+- **Changed (breaking):** an included config file is read only if it's a regular file of yours
+  (or root's) that no one else can write to (your own group may): it can bind commands and set
+  `autostart` as your config does. Otherwise the config fails to load and names the file: Pila
+  starts with the defaults ("Invalid config, using the defaults"), and a reload keeps the config
+  it had. After updating, `pila --check-config` names such a file: make it yours and not writable
+  by others (`chmod o-w FILE`), or copy it into your config directory. A FIFO no longer hangs the
+  reload.
+
+- **Added:** Pila Settings (`pila-settings`), an app to change Pila's config file in a window
+  (GTK 4 and libadwaita): looks, keyboard layouts and pointing devices, displays (arranged by
+  dragging; a risky change goes back unless kept), shortcuts (keys taken as they're pressed) and
+  rules. It edits the file in place, keeping its comments, and writes a change only once
+  `pila --check-config` takes it; Pila's live reload applies it. In English, Spanish and
+  Simplified Chinese. A package of its own (`pila-settings`, `pila-settings-git` in the AUR, the
+  flake's `pila-settings`), which `pila-desktop` now pulls in; `scripts/install` builds it where
+  GTK 4 and libadwaita are. **A preview:** what it writes is checked by Pila before it's saved,
+  but its Displays, Rules and Keyboard pages have no tests of their own yet; keep a copy of your
+  config, and report what goes wrong.
+
+- **Added:** `pila msg config` names the config file Pila reads (`path`), so a program can edit
+  the file in use.
+
+- **Changed:** each "Config reloaded" notification (or "not reloaded", or "with a warning")
+  replaces the one before on screen rather than piling up.
+
 - **Fixed:** a screen share whose negotiated format held a malformed choice could crash Pila.
 
 - **Fixed:** showing the desktop left on screen a dialog whose window was minimized, and X11
@@ -45,11 +486,6 @@
 - **Fixed:** a script sending thousands of `pila msg` requests at once held Pila for a frame or
   more while it answered them all; Pila now answers a few at a time between frames. The IPC socket
   also turns away a client of another user.
-
-- **Changed:** an included config file is read only if it's a regular file of yours (or root's)
-  that no one else can write to (your own group may): it can bind commands and set `autostart` as
-  your config does. Otherwise the config fails to load and names the file; a FIFO no longer hangs
-  the reload.
 
 - **Fixed:** an app with a remembered screen share could start it again and again, with no one
   asked, each one a stream Pila drew; an app now shares at most 4 things at a time, all apps 16.

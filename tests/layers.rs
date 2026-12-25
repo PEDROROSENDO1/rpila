@@ -3,14 +3,14 @@
 
 mod common;
 
+use common::client::Client;
 use common::protocols::{LayerSpec, Placement, Surf};
 use common::*;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
-const BAR: i64 = 28;
 const RED: [u8; 4] = [255, 255, 0, 0];
 const GREEN: [u8; 4] = [255, 0, 255, 0];
 const BLUE: [u8; 4] = [255, 0, 0, 255];
@@ -78,11 +78,11 @@ fn a_moved_window_keeps_its_title_bar_below_a_top_bar() {
     // Up into the bar (short of the top edge, which would maximize).
     pila.move_to((x + 20) as f64, 20.0);
     pila.wait("stopped below the bar", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, 40 + BAR, 400, 300)
+        geometry_in(s, "a") == (x, 40 + BAR, 400, 300)
     });
     pila.move_to((x + 60) as f64, 200.0);
     pila.wait("following again", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x + 40, 200 + BAR / 2, 400, 300)
+        geometry_in(s, "a") == (x + 40, 200 + BAR / 2, 400, 300)
     });
     pila.move_to((x + 20) as f64, 20.0);
     pila.release("left");
@@ -106,13 +106,11 @@ fn windows_open_and_maximize_inside_the_usable_area() {
     assert_eq!(rect(&w["geometry"]), (440, 30 + 221 + BAR, 400, 300));
     pila.combo("Super+m");
     pila.wait("maximized below the bar", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 30 + BAR, 1280, 770 - BAR)
+        geometry_in(s, "a") == (0, 30 + BAR, 1280, 770 - BAR)
     });
     // Fullscreen takes the whole output anyway.
     pila.combo("Super+f");
-    pila.wait("fullscreen", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 0, 1280, 800)
-    });
+    pila.wait("fullscreen", |s| geometry_in(s, "a") == (0, 0, 1280, 800));
 }
 
 #[test]
@@ -132,13 +130,13 @@ fn maximized_windows_refit_when_the_zone_changes_or_goes() {
     client.wl_surface_of(bar).commit();
     client.flush();
     pila.wait("refit to the taller bar", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 60 + BAR, 1280, 740 - BAR)
+        geometry_in(s, "a") == (0, 60 + BAR, 1280, 740 - BAR)
     });
     layer.destroy();
     client.wl_surface_of(bar).destroy();
     client.flush();
     pila.wait("refit to the whole output", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+        geometry_in(s, "a") == (0, BAR, 1280, 800 - BAR)
     });
 }
 
@@ -175,7 +173,7 @@ fn snapped_windows_refit_when_the_zone_changes() {
     pila.wait_focus("a");
     pila.combo("Super+Left");
     pila.wait("snapped", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 640, 800 - BAR)
+        geometry_in(s, "a") == (0, BAR, 640, 800 - BAR)
     });
     // Another window in front of it, which the refit leaves there.
     client.window("b").create();
@@ -183,7 +181,7 @@ fn snapped_windows_refit_when_the_zone_changes() {
     let (bar, _) = client.layer_surface("bar", &top_bar(30), BLUE);
     client.wait_surface_configured(bar);
     let state = pila.wait("refit below the bar", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 30 + BAR, 640, 770 - BAR)
+        geometry_in(s, "a") == (0, 30 + BAR, 640, 770 - BAR)
     });
     let stack = |app: &str| window_in(&state, app).unwrap()["stack"].as_u64().unwrap();
     assert!(stack("a") < stack("b"), "a stays behind b");
@@ -200,7 +198,7 @@ fn hidden_snapped_windows_refit_when_the_zone_changes() {
     pila.wait_focus("a");
     pila.combo("Super+Left");
     pila.wait("snapped", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 640, 800 - BAR)
+        geometry_in(s, "a") == (0, BAR, 640, 800 - BAR)
     });
     pila.combo("Super+n");
     pila.wait("minimized", |s| {
@@ -228,7 +226,7 @@ fn hidden_maximized_windows_refit_when_the_zone_changes() {
     pila.wait_focus("a");
     pila.combo("Super+m");
     pila.wait("maximized", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+        geometry_in(s, "a") == (0, BAR, 1280, 800 - BAR)
     });
     pila.combo("Super+n");
     pila.wait("minimized", |s| {
@@ -336,8 +334,67 @@ fn a_fullscreen_window_only_covers_the_top_layer_of_its_own_output() {
     assert_eq!(pila.pixel((x + 10) as f64, (y + 10) as f64), rgba(BLUE));
 }
 
+/// A fullscreen window whose minimum size is larger than the output it was
+/// moved onto still covers that output's `Top` layer (and not the larger
+/// neighbor output its overflow mostly overlaps).
 #[test]
-fn an_exclusive_keyboard_layer_keeps_the_keyboard() {
+fn a_fullscreen_window_moved_to_a_smaller_output_covers_that_outputs_top_layer() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:640x480,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let (panel_a, _) = client.layer_surface(
+        "panel-a",
+        &LayerSpec {
+            layer: Layer::Top,
+            output: Some("A".into()),
+            anchor: Anchor::Top | Anchor::Left,
+            size: (100, 100),
+            ..LayerSpec::default()
+        },
+        RED,
+    );
+    client.wait_surface_configured(panel_a);
+    pila.wait_pixel(20.0, 20.0, rgba(RED));
+
+    let (panel_b, _) = client.layer_surface(
+        "panel-b",
+        &LayerSpec {
+            layer: Layer::Top,
+            output: Some("B".into()),
+            anchor: Anchor::Top | Anchor::Left,
+            size: (100, 100),
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    client.wait_surface_configured(panel_b);
+    pila.wait_pixel(660.0, 20.0, rgba(BLUE));
+
+    pila.move_to(1000.0, 300.0);
+    let w = client.window("w").size(1280, 800).color(GREEN).create();
+    pila.wait_focus("w");
+    pila.combo("Super+f");
+    pila.wait("fullscreen on B", |s| {
+        geometry_in(s, "w") == (640, 0, 1280, 800)
+    });
+    pila.wait_pixel(660.0, 20.0, rgba(GREEN));
+
+    // Keep the old 1280x800 buffer while moving from B (1280x800) to A
+    // (640x480): the buffer still overlaps B more than A, yet the window is
+    // fullscreen on A and must cover A's Top layer, not B's.
+    client.set_auto_draw(w, false);
+    pila.combo("Super+Shift+o");
+    pila.wait("moved to A", |s| geometry_in(s, "w") == (0, 0, 1280, 800));
+    pila.settle();
+    assert_eq!(pila.pixel(20.0, 20.0), rgba(GREEN));
+    assert_eq!(pila.pixel(660.0, 20.0), rgba(BLUE));
+}
+
+/// A window "a", and over it a launcher (an overlay layer surface taking
+/// the keyboard exclusively) that has the keyboard.
+fn launcher_over_a_window() -> (TestPila, Client, Surf, ZwlrLayerSurfaceV1) {
     let mut pila = TestPila::start();
     let client = pila.client();
     client.window("a").size(400, 300).create();
@@ -355,6 +412,12 @@ fn an_exclusive_keyboard_layer_keeps_the_keyboard() {
     pila.wait("the launcher has the keyboard", |s| {
         s["keyboard_focus"] == "layer:launcher"
     });
+    (pila, client, launcher, layer)
+}
+
+#[test]
+fn an_exclusive_keyboard_layer_keeps_the_keyboard() {
+    let (mut pila, client, launcher, layer) = launcher_over_a_window();
     client.wait("the client sees it", |s| {
         s.keyboard_name.as_deref() == Some("launcher")
     });
@@ -680,7 +743,7 @@ fn a_moved_window_without_a_title_bar_stops_at_a_top_bar() {
     // Up past the bar (short of the top edge, which would maximize).
     pila.move_to((x + 100) as f64, 20.0);
     pila.wait("stopped at the bar's edge", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, 40, 400, 300)
+        geometry_in(s, "a") == (x, 40, 400, 300)
     });
     pila.release("left");
     pila.key_release("Super");
@@ -691,23 +754,7 @@ fn a_moved_window_without_a_title_bar_stops_at_a_top_bar() {
 /// the keyboard back to a window at once, with no new buffer and no click.
 #[test]
 fn a_layer_that_stops_taking_the_keyboard_gives_it_back() {
-    let mut pila = TestPila::start();
-    let client = pila.client();
-    client.window("a").size(400, 300).create();
-    pila.wait_focus("a");
-    let (launcher, layer) = client.layer_surface(
-        "launcher",
-        &LayerSpec {
-            layer: Layer::Overlay,
-            keyboard: KeyboardInteractivity::Exclusive,
-            ..LayerSpec::default()
-        },
-        BLUE,
-    );
-    client.wait_surface_configured(launcher);
-    pila.wait("the launcher has the keyboard", |s| {
-        s["keyboard_focus"] == "layer:launcher"
-    });
+    let (mut pila, client, launcher, layer) = launcher_over_a_window();
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     client.wl_surface_of(launcher).commit();
     client.flush();
@@ -784,4 +831,164 @@ fn a_top_layer_shown_on_demand_leaves_the_keyboard_to_an_overlay_one() {
         std::time::Duration::from_millis(200),
         |s| s["keyboard_focus"] == "layer:launcher",
     );
+}
+
+/// `opacity` in a layer rule blends the surface (its popups too) with
+/// what's behind it, and a reload changes it on the screen; a surface
+/// the rule doesn't match stays as drawn.
+#[test]
+fn a_layer_rule_opacity_blends_the_surface_with_whats_behind() {
+    let mut pila =
+        TestPila::with_config("[[layer-rule]]\nnamespace = \"glass-*\"\nopacity = 0.5\n");
+    let client = pila.client();
+    let spec = |anchor| LayerSpec {
+        layer: Layer::Top,
+        anchor,
+        size: (200, 100),
+        ..LayerSpec::default()
+    };
+    let (glass, _) = client.layer_surface("glass-panel", &spec(Anchor::Left), RED);
+    client.wait_surface_configured(glass);
+    let (solid, _) = client.layer_surface("panel", &spec(Anchor::Right), RED);
+    client.wait_surface_configured(solid);
+    // A popup of the glass panel, at its right, over the background too.
+    let (popup, _) = client.popup(
+        "glass-popup",
+        Err(glass),
+        &Placement {
+            size: (100, 50),
+            anchor_rect: (200, 0, 1, 1),
+            ..Placement::default()
+        },
+        false,
+        RED,
+    );
+    client.wait_surface_configured(popup);
+    // Below the windows, whose popups are drawn apart, above them.
+    let (low, _) = client.layer_surface(
+        "glass-dock",
+        &LayerSpec {
+            layer: Layer::Bottom,
+            ..spec(Anchor::Bottom)
+        },
+        RED,
+    );
+    client.wait_surface_configured(low);
+    let (low_popup, _) = client.popup(
+        "glass-dock-popup",
+        Err(low),
+        &Placement {
+            size: (100, 50),
+            anchor_rect: (200, 0, 1, 1),
+            ..Placement::default()
+        },
+        false,
+        RED,
+    );
+    client.wait_surface_configured(low_popup);
+    let state = pila.settle();
+    let left = layer_in(&state, "glass-panel").unwrap()["geometry"].clone();
+    let right = layer_in(&state, "panel").unwrap()["geometry"].clone();
+    let middle = |g: &Value| {
+        (
+            g["x"].as_f64().unwrap() + 100.0,
+            g["y"].as_f64().unwrap() + 50.0,
+        )
+    };
+    // The background, where nothing is.
+    let background = pila.pixel(640.0, 100.0);
+    let half_red = [
+        (255 + background[0] as i32) / 2,
+        background[1] as i32 / 2,
+        background[2] as i32 / 2,
+    ];
+    let about =
+        |px: [u8; 4], expected: [i32; 3]| (0..3).all(|c| (px[c] as i32 - expected[c]).abs() <= 3);
+    let (x, y) = middle(&left);
+    let px = pila.pixel(x, y);
+    assert!(about(px, half_red), "{px:?} is not about {half_red:?}");
+    let px = pila.pixel(x + 150.0, y - 25.0);
+    assert!(
+        about(px, half_red),
+        "the popup: {px:?} is not about {half_red:?}"
+    );
+    let dock = layer_in(&state, "glass-dock").unwrap()["geometry"].clone();
+    let (x, y) = middle(&dock);
+    let px = pila.pixel(x, y);
+    assert!(
+        about(px, half_red),
+        "the dock: {px:?} is not about {half_red:?}"
+    );
+    let px = pila.pixel(x + 150.0, y - 25.0);
+    assert!(
+        about(px, half_red),
+        "the dock's popup: {px:?} is not about {half_red:?}"
+    );
+    let (x, y) = middle(&right);
+    let px = pila.pixel(x, y);
+    assert!(about(px, [255, 0, 0]), "{px:?} isn't red");
+
+    pila.write_config("[[layer-rule]]\nnamespace = \"glass-*\"\nopacity = 1.0\n");
+    let (x, y) = middle(&left);
+    let started = std::time::Instant::now();
+    while !about(pila.pixel(x, y), [255, 0, 0]) {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the glass panel stays see-through"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A `Top` layer surface pushed behind a fullscreen window keeps its popups
+/// behind that fullscreen window too (neither drawn nor hit above it).
+#[test]
+fn a_popup_of_a_fullscreen_covered_top_layer_stays_below_the_fullscreen_window() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let (bar, _) = client.layer_surface(
+        "bar",
+        &LayerSpec {
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            size: (0, 30),
+            exclusive_zone: 30,
+            ..LayerSpec::default()
+        },
+        RED,
+    );
+    client.wait_surface_configured(bar);
+    let (popup, _) = client.popup(
+        "bar-popup",
+        Err(bar),
+        &Placement {
+            size: (120, 120),
+            anchor_rect: (100, 30, 1, 1),
+            ..Placement::default()
+        },
+        false,
+        BLUE,
+    );
+    client.wait_surface_configured(popup);
+    pila.wait_pixel(150.0, 80.0, rgba(BLUE));
+
+    let app = pila.client();
+    app.window("fs").fullscreen().color(GREEN).create();
+    pila.wait_focus("fs");
+    pila.wait("fullscreen", |s| geometry_in(s, "fs") == (0, 0, 1280, 800));
+    pila.settle();
+    assert_eq!(
+        pila.pixel(150.0, 80.0),
+        rgba(GREEN),
+        "covered Top layer popup stays drawn below fullscreen window"
+    );
+    let app_before = app.buttons().len();
+    pila.click_at(150.0, 80.0);
+    app.wait("click reaches fullscreen window", |s| {
+        s.events
+            .iter()
+            .filter(|e| matches!(e, common::client::Ev::Button { .. }))
+            .count()
+            > app_before
+    });
 }

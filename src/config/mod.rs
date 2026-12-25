@@ -27,7 +27,7 @@
 //! A bare modifier (`"Mod"`, `"Super"`, `"Alt"`, `"Ctrl"`) is a tap: it runs
 //! when that key is released with no other key, button, scroll, gesture or
 //! touch since its press (`input.rs`), never on the press (`action_for`
-//! skips modifier keys; `tap_action` looks taps up).
+//! skips modifier keys; `tap_binding` looks taps up).
 //!
 //! Nested, Alt is the default because a host desktop such as GNOME grabs
 //! Super while pila runs inside it.
@@ -41,14 +41,22 @@
 mod bindings;
 mod input;
 mod look;
+mod mode;
 mod outputs;
+mod paths;
+mod renamed;
 #[cfg(test)]
 mod tests;
 
 pub use bindings::*;
 pub use input::*;
 pub use look::*;
+pub use mode::ModeSpec;
 pub use outputs::*;
+pub use paths::home;
+pub use renamed::{renamed_action, RENAMED};
+
+use paths::{absolute_dir, config_dir, resolve_include};
 
 use crate::edid::Monitor;
 
@@ -670,9 +678,15 @@ pub struct Config {
     /// `None`: no launcher (`launcher = ""`; unset, `EXAMPLE`'s
     /// `fuzzel`).
     pub launcher: Option<String>,
-    /// Commands run at startup (when no `-c` is given; unset, `EXAMPLE`'s
+    /// Commands run at startup, before `-c`'s (unset, `EXAMPLE`'s
     /// `waybar`).
     pub autostart: Vec<String>,
+    /// `autostart` is `EXAMPLE`'s: the file leaves it out or has the example's
+    /// list as it is (a file Pila wrote from it, or from an earlier one:
+    /// `EARLIER_EXAMPLE_AUTOSTARTS`). `-c` doesn't run it: a
+    /// greeter's or a kiosk's file gets no bar or idle daemon, on its first
+    /// run or any later one.
+    pub autostart_is_example: bool,
     pub keyboard: KeyboardConfig,
     pub bindings: Vec<Binding>,
     /// Touchpad swipes pila handles (the others reach the clients).
@@ -788,11 +802,49 @@ fn example_parsed() -> &'static ConfigFile {
     PARSED.get_or_init(|| toml::from_str(EXAMPLE).unwrap_or_default())
 }
 
+/// Every `autostart` list `EXAMPLE` had before, a release's or a build's
+/// between releases (`scripts/install` installs from a checkout): the files
+/// Pila wrote from it (`create_default_file`) still hold them, and `-c`
+/// leaves them out as it does the current one's
+/// (`Config::autostart_is_example`). When the example's list changes, the
+/// one it had goes here (`the_examples_autostart_is_the_one_known`).
+const EARLIER_EXAMPLE_AUTOSTARTS: &[&[&str]] = &[
+    // v0.7.
+    &["pila-bar"],
+    // Builds between v0.7 and v0.8 (but their `["waybar"]` alone, a list
+    // users write as their own: `-c` runs it).
+    &["pila-bar", "pila-switcher"],
+    &["pila-wallpaper", "pila-bar", "pila-switcher"],
+    &[
+        "waybar",
+        "mako",
+        "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    ],
+    // v0.8 to v0.9.
+    &[
+        "swaybg",
+        "waybar",
+        "mako",
+        "swayidle -w timeout 300 'swaylock -f' timeout 600 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+    ],
+];
+
 /// `EXAMPLE`'s own `autostart` commands: the defaults, which a file made from
 /// it (`create_default_file`) holds too, as opposed to commands the user
 /// chose (`Pila::autostart_installed`).
 pub fn example_autostart() -> &'static [String] {
     example_parsed().autostart.as_deref().unwrap_or_default()
+}
+
+/// Whether `command` is, as written, one of the `autostart` commands
+/// `EXAMPLE` has or had (`EARLIER_EXAMPLE_AUTOSTARTS`): a default a file
+/// made from it holds, as opposed to a command the user chose
+/// (`Pila::autostart_installed`).
+pub fn is_example_autostart(command: &str) -> bool {
+    example_autostart().iter().any(|c| c == command)
+        || EARLIER_EXAMPLE_AUTOSTARTS
+            .iter()
+            .any(|list| list.contains(&command))
 }
 
 /// Whether `command` is, as written, one of `EXAMPLE`'s own commands: its
@@ -832,30 +884,8 @@ pub fn create_default_file(path: &Path) -> std::io::Result<bool> {
 
 /// The user's configuration directory: `$XDG_CONFIG_HOME`, else `~/.config`.
 pub fn config_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-}
-
-/// The directory a config's relative `include` paths start from: the config
-/// file's (`--config foo.toml`: the current one).
-fn config_dir(path: Option<&Path>) -> PathBuf {
-    path.and_then(Path::parent)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .to_path_buf()
-}
-
-/// An `include` entry as a path: `~/` is the home directory, and a relative
-/// path is in `dir`, the config's directory.
-fn resolve_include(dir: &Path, name: &str) -> PathBuf {
-    if let Some(rest) = name.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    dir.join(name)
+    absolute_dir(std::env::var_os("XDG_CONFIG_HOME"))
+        .or_else(|| home().map(|home| home.join(".config")))
 }
 
 /// A config file merged with what it includes (`with_includes`).
@@ -872,22 +902,22 @@ struct WithIncludes {
 /// file is checked on its own first, for errors that say where they are.
 fn with_includes(text: &str, path: Option<&Path>) -> Result<WithIncludes, String> {
     let file: ConfigFile = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+    let mut main: toml::Table = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
+    let mut warnings = old_names(&main, "");
+    new_names(&mut main);
     let names = file.include.clone().unwrap_or_default();
     if names.is_empty() {
-        return Ok(WithIncludes {
-            file,
-            warnings: Vec::new(),
-        });
+        return Ok(WithIncludes { file, warnings });
     }
     let dir = config_dir(path);
-    let main: toml::Table = toml::from_str(text).map_err(|err| toml_error(text, &err))?;
     let mut merged = toml::Table::new();
-    let mut warnings = Vec::new();
     for name in &names {
         let included = resolve_include(&dir, name);
         let shown = included.display().to_string();
         let text = match read_include(&included) {
             Ok(text) => text,
+            // scripts/check reads these two lines, from `pila --check-config`
+            // with `RUST_LOG=pila::config=info`, for the files a config includes.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 info!(path = %shown, "included config file not there (yet); skipped");
                 continue;
@@ -902,8 +932,10 @@ fn with_includes(text: &str, path: Option<&Path>) -> Result<WithIncludes, String
                 "{shown}: include: an included file can't include others"
             ));
         }
-        let table: toml::Table =
+        let mut table: toml::Table =
             toml::from_str(&text).map_err(|err| format!("{shown}: {}", toml_error(&text, &err)))?;
+        warnings.extend(old_names(&table, &format!("{shown}: ")));
+        new_names(&mut table);
         for key in overridden(&table, &main) {
             warnings.push(format!(
                 "{shown}: the config file sets everything it sets in {key}, and the config file \
@@ -917,6 +949,53 @@ fn with_includes(text: &str, path: Option<&Path>) -> Result<WithIncludes, String
         .try_into::<ConfigFile>()
         .map_err(|err| format!("with what it includes: {}", err.message().trim()))?;
     Ok(WithIncludes { file, warnings })
+}
+
+/// A warning for each key `table` (a file's, `shown` before what's said)
+/// names by its old name (`renamed.rs`).
+fn old_names(table: &toml::Table, shown: &str) -> Vec<String> {
+    renamed::RENAMED
+        .iter()
+        .filter(|(at, _, old)| match table.get(*at) {
+            Some(toml::Value::Table(table)) => table.contains_key(*old),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .any(|item| item.as_table().is_some_and(|t| t.contains_key(*old))),
+            _ => false,
+        })
+        .map(|(at, name, old)| {
+            format!(
+                "{shown}[{at}] {old} is now called {name}: rename it, as the old name may stop \
+                 working in a later release"
+            )
+        })
+        .collect()
+}
+
+/// `table`'s renamed keys (`renamed.rs`) by their new names, before files
+/// merge: an include that names one by its old name and the config file
+/// by its new (Pila Settings writes it so) set one key, the later file's,
+/// not two that serde takes for one field twice. Each file alone was
+/// checked not to name both. Only tables: an array of tables is one
+/// file's whole.
+fn new_names(table: &mut toml::Table) {
+    for (at, name, old) in renamed::RENAMED {
+        if let Some(toml::Value::Table(table)) = table.get_mut(*at) {
+            if let Some(value) = table.remove(*old) {
+                table.insert((*name).to_owned(), value);
+            }
+        }
+    }
+}
+
+/// A warning for an action written by its old name (`renamed.rs`), bound
+/// to `bound` (`binding "Mod+Left"`).
+fn old_action(bound: &str, action: &str) -> Option<String> {
+    let new = renamed_action(action)?;
+    Some(format!(
+        "{bound}: {action:?} is now written {new:?}: rename it, as the old name may stop \
+         working in a later release"
+    ))
 }
 
 /// An included file's text, if it's one to trust as the config file is (it
@@ -1139,6 +1218,17 @@ impl Config {
             .or(example.launcher)
             .filter(|launcher| !launcher.trim().is_empty());
         // Unset in both: nothing to start.
+        // Left out, or the example's list as it is (a file Pila made from it,
+        // this release or an earlier one): the example's, whatever the file.
+        let autostart_is_example = match &file.autostart {
+            None => true,
+            Some(list) => {
+                file.autostart == example.autostart
+                    || EARLIER_EXAMPLE_AUTOSTARTS
+                        .iter()
+                        .any(|earlier| list == earlier)
+            }
+        };
         let autostart = file.autostart.or(example.autostart).unwrap_or_default();
 
         let workspaces = in_range(
@@ -1208,6 +1298,12 @@ impl Config {
             .enumerate()
             .map(|(i, rule)| rule.validate(i + 1, workspaces))
             .collect::<Result<Vec<_>, _>>()?;
+        let layer_rules = file
+            .layer_rules
+            .into_iter()
+            .enumerate()
+            .map(|(i, rule)| rule.validate(i + 1))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // The example's first, then the user's: a user binding replaces one
         // of the example's for the same combo, and "none" removes it. Mod+N
@@ -1269,6 +1365,7 @@ impl Config {
                 }
                 written_by_user.push((combo, written, action));
             }
+            binding_warnings.extend(old_action(&format!("binding {written:?}"), action));
             let action =
                 Action::parse(action).map_err(|err| format!("binding {written:?}: {err}"))?;
             let held_key = matches!(combo.trigger, Trigger::Key(sym) if tap_sym(sym).is_none());
@@ -1306,6 +1403,7 @@ impl Config {
         let user = file.gestures.iter().map(|(g, a)| (g.as_str(), a.as_str()));
         for (written, action) in defaults.chain(user) {
             let gesture = Gesture::parse(written)?;
+            binding_warnings.extend(old_action(&format!("gesture {written:?}"), action));
             let action =
                 Action::parse(action).map_err(|err| format!("gesture {written:?}: {err}"))?;
             gestures.retain(|(g, _)| *g != gesture);
@@ -1372,6 +1470,7 @@ impl Config {
             terminal,
             launcher,
             autostart,
+            autostart_is_example,
             keyboard,
             bindings,
             gestures,
@@ -1397,7 +1496,7 @@ impl Config {
             permissions,
             permission_rules,
             window_rules,
-            layer_rules: file.layer_rules,
+            layer_rules,
             warnings,
             environment,
         })
@@ -1415,8 +1514,9 @@ impl Config {
     /// The terminal to run: the configured one, else the first of
     /// `TERMINALS` that is installed (`None` if none is).
     pub fn terminal_command(&self) -> Option<String> {
+        // "" (or blank) is none, like `launcher`.
         if let Some(terminal) = &self.terminal {
-            return Some(terminal.clone());
+            return (!terminal.trim().is_empty()).then(|| terminal.clone());
         }
         let found = TERMINALS.iter().find(|t| in_path(t)).map(|t| t.to_string());
         if found.is_none() {
@@ -1476,33 +1576,42 @@ impl Config {
         })
     }
 
-    /// The action bound to a wheel step that way with exactly the pressed
+    /// The binding of a wheel step that way with exactly the pressed
     /// modifiers.
-    pub fn wheel_action(&self, direction: WheelDirection, mods: &ModifiersState) -> Option<Action> {
-        self.bound(KeyCombo {
+    pub fn wheel_binding(
+        &self,
+        direction: WheelDirection,
+        mods: &ModifiersState,
+    ) -> Option<&Binding> {
+        self.binding(KeyCombo {
             mods: mods.into(),
             trigger: Trigger::Wheel(direction),
         })
     }
 
-    /// The action of tapping the modifier key `sym` alone, `mods` being the
+    /// The binding of tapping the modifier key `sym` alone, `mods` being the
     /// modifiers its press left (its own).
-    pub fn tap_action(&self, sym: Keysym, mods: &ModifiersState) -> Option<Action> {
-        self.bound(KeyCombo {
+    pub fn tap_binding(&self, sym: Keysym, mods: &ModifiersState) -> Option<&Binding> {
+        self.binding(KeyCombo {
             mods: mods.into(),
             trigger: Trigger::Key(tap_sym(sym)?),
         })
     }
 
-    fn bound(&self, combo: KeyCombo) -> Option<Action> {
-        self.binding(combo).map(|b| b.action.clone())
-    }
-
     fn binding(&self, combo: KeyCombo) -> Option<&Binding> {
         let binding = self.bindings.iter().find(|b| b.combo == combo)?;
-        // Mod+D does nothing without a launcher (and isn't swallowed).
+        // Mod+D does nothing without a launcher (and isn't swallowed), nor
+        // Mod+Return with `terminal = ""`.
         match binding.action {
             Action::Launcher if self.launcher.is_none() => None,
+            Action::Terminal
+                if self
+                    .terminal
+                    .as_deref()
+                    .is_some_and(|t| t.trim().is_empty()) =>
+            {
+                None
+            }
             _ => Some(binding),
         }
     }

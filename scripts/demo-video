@@ -29,6 +29,13 @@
 # PILA_BIN.
 set -euo pipefail
 
+# $1 quoted for any POSIX shell (Pila runs -c's command with /bin/sh, maybe
+# dash or BusyBox's ash): printf %q can write bash's $'...', which they don't read.
+sh_quote() {
+    local quoted=${1//\'/\'\\\'\'}
+    printf "'%s'" "$quoted"
+}
+
 cd "$(dirname "$0")/.."
 here=$(pwd)
 out="$here/pila-demo"
@@ -58,20 +65,8 @@ for tool in "${tools[@]}"; do
     fi
 done
 bin="${PILA_BIN:-target/release/pila}"
-if [ ! -x "$bin" ]; then
-    echo "$bin not found; build it first: cargo build --release, or set PILA_BIN" >&2
-    exit 1
-fi
-# A build older than the sources would film old code. A binary given by
-# hand isn't this checkout's.
-newer=""
-if [ -z "${PILA_BIN:-}" ]; then
-    newer="$(scripts/stale-build "$bin" || true)"
-fi
-if [ -n "$newer" ]; then
-    echo "$bin is older than the sources (e.g. $newer); rebuild it: cargo build --release" >&2
-    exit 1
-fi
+# A build older than the sources would film old code.
+scripts/stale-build --require "$bin" "cargo build --release" || exit 1
 bin=$(realpath "$bin")
 
 sealed=$(mktemp -d)
@@ -100,42 +95,49 @@ scale = 1.5
 
 [[window-rule]]
 title = "GTK Demo"
-position = [40, 24]
-size = [760, 540]
+open-position = [40, 24]
+open-size = [760, 540]
 
 [[window-rule]]
 title = "simple-egl"
-position = [1060, 80]
-size = [190, 145]
+open-position = [1060, 80]
+open-size = [190, 145]
 
 [[window-rule]]
 app-id = "pila-shell"
-position = [60, 300]
-size = [700, 390]
+open-position = [60, 300]
+open-size = [700, 390]
 
 [[window-rule]]
 app-id = "pila-config"
-position = [690, 290]
-size = [540, 340]
+open-position = [690, 290]
+open-size = [540, 340]
 
 [[window-rule]]
 app-id = "pila-glass"
-position = [430, 40]
-size = [560, 200]
+open-position = [430, 40]
+open-size = [560, 200]
 blur = true
 EOF
 
 echo "Playing the scenes on a headless Pila (about a minute)..."
 status=0
+# The same variables left out as scripts/apps leaves out (keep the two lists
+# alike): the host session's sockets and input method (apps reach theirs
+# through Pila), and Pila's overrides of the config and its language: the
+# scenes press its keys (Mod is Super) and show its English.
 env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u PILA_SOCKET \
-    -u XDG_SESSION_DESKTOP -u DESKTOP_SESSION \
+    -u NIRI_SOCKET -u SWAYSOCK -u I3SOCK -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u XDG_SESSION_DESKTOP -u DESKTOP_SESSION -u GTK_IM_MODULE -u QT_IM_MODULE -u XMODIFIERS \
+    -u PILA_MOD -u PILA_TERMINAL -u PILA_LAUNCHER -u LANGUAGE -u LC_ALL -u LC_MESSAGES \
     HOME="$home" XDG_RUNTIME_DIR="$sealed/run" TZ=UTC PATH="$sealed/bin:$PATH" GTK_THEME=Adwaita:dark \
     XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" \
     XDG_CACHE_HOME="$home/.cache" XDG_DATA_HOME="$home/.local/share" \
     RUST_LOG=info,pila::frames=debug \
     timeout 300 dbus-run-session -- "$bin" --backend headless \
     --headless-outputs "eDP-1:1920x1080@60=Pila/Demo" \
-    -c "$(printf '%q play %q --%q >%q 2>&1' "$here/scripts/demo-scenes" "$out" "$mode" "$out/scenes.log")" \
+    -c "$(sh_quote "$here/scripts/demo-scenes") play $(sh_quote "$out") --$mode >$(sh_quote "$out/scenes.log") 2>&1" \
+    --quit-with-command \
     >"$out/pila.log" 2>&1 || status=$?
 
 if ! grep -qx "demo-scenes: done" "$out/scenes.log"; then

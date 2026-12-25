@@ -20,6 +20,10 @@
 use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     process::Stdio,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -52,8 +56,8 @@ use smithay::{
     },
     xwayland::{
         xwm::{
-            Reorder, ResizeEdge as X11ResizeEdge, WmInputModel, WmWindowProperty, WmWindowType,
-            XwmId,
+            Reorder, ResizeEdge as X11ResizeEdge, SpaceAssignment, WmInputModel, WmWindowProperty,
+            WmWindowType, XwmId,
         },
         X11Surface, X11Wm, XWayland, XWaylandDisplay, XWaylandEvent, XwmHandler,
     },
@@ -61,6 +65,21 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{focus::KeyboardFocus, sync::Locked, x11_focus::OnMap, Pila};
+
+/// Which value a thread telling X something sets: only the latest one
+/// asked for; a thread with an older one gives up (`x11_primary.rs`,
+/// `x11_workarea.rs`).
+#[derive(Debug, Default)]
+pub struct LatestAsk(Arc<AtomicU64>);
+
+impl LatestAsk {
+    /// A new ask, superseding those before: whether it's still the latest.
+    pub fn ask(&self) -> impl Fn() -> bool + Send + 'static {
+        let asks = self.0.clone();
+        let ask = asks.fetch_add(1, Ordering::Relaxed) + 1;
+        move || asks.load(Ordering::Relaxed) == ask
+    }
+}
 
 /// Where X servers put their sockets. Usually created at boot (tmpfiles)
 /// or by the first X server; a minimal system or a container may lack it,
@@ -124,14 +143,20 @@ fn ensure_x11_socket_dir() -> bool {
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
-/// Whether Xwayland may be started again after failing `now`, given when it
-/// failed lately.
-fn may_restart(failures: &mut Vec<Instant>, now: Instant) -> bool {
-    failures.retain(|at| now.duration_since(*at) < RESTART_WINDOW);
-    if failures.len() >= MAX_RESTARTS {
+/// How many times X's focus is put back within `FOCUS_WINDOW` after apps set
+/// it themselves (`XwmHandler::focus_taken`): one that takes it again each time
+/// it loses it would keep Pila and itself busy forever.
+const MAX_FOCUS_RESTORES: usize = 10;
+const FOCUS_WINDOW: Duration = Duration::from_secs(1);
+
+/// Whether what was done at `times` lately may be done again `now` (then
+/// noted), at most `most` times within `window`.
+fn may_again(times: &mut Vec<Instant>, now: Instant, most: usize, window: Duration) -> bool {
+    times.retain(|at| now.duration_since(*at) < window);
+    if times.len() >= most {
         return false;
     }
-    failures.push(now);
+    times.push(now);
     true
 }
 
@@ -229,6 +254,21 @@ pub struct Reservation {
     pub authority: crate::xauth::Xauthority,
 }
 
+/// Xwayland's process, as Pila runs it.
+pub enum Process {
+    /// Not started, or stopped and done with.
+    None,
+    /// Started: its event source, removed to stop it (`kill_xwayland`), and
+    /// its process id.
+    Running {
+        token: RegistrationToken,
+        pid: Option<u32>,
+    },
+    /// Stopped for being idle: its window manager's connection closing,
+    /// still to come, isn't a crash (`xwayland_gone`).
+    StoppedIdle,
+}
+
 /// Xwayland and the display it serves (`Pila::xwayland`).
 pub struct XwaylandState {
     /// The X display pila holds from startup, whether Xwayland runs or not.
@@ -241,28 +281,27 @@ pub struct XwaylandState {
     /// Its window manager, once it's ready.
     pub wm: Option<X11Wm>,
     pub shell_state: XWaylandShellState,
-    /// Its event source while it runs, removed to stop it (`kill_xwayland`),
-    /// and its process.
-    pub token: Option<RegistrationToken>,
-    pub pid: Option<u32>,
-    /// When it failed lately (`may_restart`).
+    pub process: Process,
+    /// When it failed lately (`MAX_RESTARTS`).
     pub failures: Vec<Instant>,
+    /// When X's focus was put back lately (`MAX_FOCUS_RESTORES`).
+    pub focus_restores: Vec<Instant>,
     /// The Wayland clipboard's and primary selection's MIME types, offered to
     /// a window manager that starts after they were set.
     pub clipboard: Option<Vec<String>>,
     pub primary: Option<Vec<String>>,
+    /// An X11 app was refused a selection, none having the keyboard: they're
+    /// offered again as one gets it (`reoffer_refused_selections`).
+    pub selection_refused: bool,
     /// The idle check's timer (`[xwayland] idle-timeout`), while one's due.
     pub idle_check: Option<RegistrationToken>,
-    /// Xwayland was stopped for being idle: its window manager's connection
-    /// closing isn't a crash (`xwayland_gone`).
-    pub stopped_idle: bool,
     /// The output X was last told is primary (`x11_primary.rs`), and the
     /// latest ask, which supersedes a thread still waiting.
     pub primary_output: Option<String>,
-    pub primary_ask: crate::x11_primary::Ask,
+    pub primary_ask: LatestAsk,
     /// The work area X was last told (`x11_workarea.rs`), and the latest ask.
     pub workarea: Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
-    pub workarea_ask: crate::x11_workarea::Ask,
+    pub workarea_ask: LatestAsk,
     /// Pila's own X client reading windows' user times, while Xwayland runs
     /// (`x11_focus.rs`).
     pub user_times: Option<crate::x11_focus::UserTimes>,
@@ -275,13 +314,13 @@ impl XwaylandState {
             listening: Vec::new(),
             wm: None,
             shell_state,
-            token: None,
-            pid: None,
+            process: Process::None,
             failures: Vec::new(),
+            focus_restores: Vec::new(),
             clipboard: None,
             primary: None,
+            selection_refused: false,
             idle_check: None,
-            stopped_idle: false,
             primary_output: None,
             primary_ask: Default::default(),
             workarea: None,
@@ -301,6 +340,11 @@ impl XwaylandState {
     /// Whether Xwayland is up, with its window manager.
     pub fn running(&self) -> bool {
         self.wm.is_some()
+    }
+
+    /// Whether Xwayland's process was started and not stopped since.
+    fn started(&self) -> bool {
+        matches!(self.process, Process::Running { .. })
     }
 }
 
@@ -481,7 +525,7 @@ impl Pila {
     /// which takes the connection waiting in the socket.
     fn x11_app_connecting(&mut self) {
         self.stop_listening();
-        if self.xwayland.token.is_none() {
+        if !self.xwayland.started() {
             self.spawn_xwayland();
         }
     }
@@ -522,7 +566,7 @@ impl Pila {
             }
         };
         info!(display = number, "starting Xwayland for an X11 app");
-        self.xwayland.pid = xwayland.pid();
+        let pid = xwayland.pid();
         let inserted = self.loop_handle.insert_source(
             XWaylandSource {
                 xwayland,
@@ -564,7 +608,7 @@ impl Pila {
             },
         );
         match inserted {
-            Ok(token) => self.xwayland.token = Some(token),
+            Ok(token) => self.xwayland.process = Process::Running { token, pid },
             Err(err) => {
                 warn!(error = ?err.error, "failed to watch Xwayland");
                 self.xwayland_failed();
@@ -580,10 +624,15 @@ impl Pila {
     }
 
     /// Wait for the next X11 app after Xwayland failed, unless it failed too
-    /// often lately (`may_restart`): then let the display go, so apps get
+    /// often lately (`MAX_RESTARTS`): then let the display go, so apps get
     /// refused rather than start it forever.
     fn listen_again_unless_failing(&mut self) {
-        if may_restart(&mut self.xwayland.failures, Instant::now()) {
+        if may_again(
+            &mut self.xwayland.failures,
+            Instant::now(),
+            MAX_RESTARTS,
+            RESTART_WINDOW,
+        ) {
             self.listen_for_x11();
         } else {
             warn!("Xwayland keeps failing; X11 apps won't run until pila restarts");
@@ -600,9 +649,8 @@ impl Pila {
         // The next Xwayland is told again.
         self.xwayland.primary_output = None;
         self.xwayland.workarea = None;
-        self.xwayland.pid = None;
-        self.xwayland.stopped_idle = false;
-        if let Some(token) = self.xwayland.token.take() {
+        let process = std::mem::replace(&mut self.xwayland.process, Process::None);
+        if let Process::Running { token, .. } = process {
             self.loop_handle.remove(token);
         }
         if let Some(token) = self.xwayland.idle_check.take() {
@@ -623,7 +671,7 @@ impl Pila {
     /// being idle, or died. The next X11 app starts it again, on the same
     /// display, unless it keeps dying.
     fn xwayland_gone(&mut self) {
-        if self.xwayland.stopped_idle {
+        if matches!(self.xwayland.process, Process::StoppedIdle) {
             info!("Xwayland stopped; it starts again when an X11 app connects");
             self.forget_xwayland();
             self.listen_for_x11();
@@ -698,10 +746,7 @@ impl Pila {
     /// Xwayland runs, leave it to its apps until it stops (`listen_for_x11`).
     /// Then time the idle check again.
     pub fn xwayland_config_changed(&mut self) {
-        if !self.config.xwayland.enabled
-            && !self.xwayland.running()
-            && self.xwayland.token.is_none()
-        {
+        if !self.config.xwayland.enabled && !self.xwayland.running() && !self.xwayland.started() {
             if self.xwayland.reservation.is_some() {
                 info!("Xwayland is turned off; X11 display released");
                 self.stop_xwayland();
@@ -736,13 +781,14 @@ impl Pila {
     /// The idle timeout is over with no X11 window: ask X, on a thread (it
     /// blocks), whether only pila's own clients are left.
     fn check_xwayland_idle(&mut self) {
-        let (Some(wm), Some(reservation), Some(pid)) = (
+        let (Some(wm), Some(reservation), Process::Running { pid: Some(pid), .. }) = (
             &self.xwayland.wm,
             &self.xwayland.reservation,
-            self.xwayland.pid,
+            &self.xwayland.process,
         ) else {
             return;
         };
+        let pid = *pid;
         let display = reservation.display.display_number();
         let cookie = reservation.authority.cookie();
         if self.config.xwayland.idle_timeout.is_none() || self.has_x11_windows() {
@@ -771,15 +817,19 @@ impl Pila {
                 info!("no X11 clients left; stopping Xwayland");
                 // Only the server: its window manager, which X may still send
                 // events to, goes when the connection closes (`xwayland_gone`).
-                self.xwayland.stopped_idle = true;
-                if let Some(token) = self.xwayland.token.take() {
-                    self.loop_handle.remove(token);
-                }
+                let Process::Running { token, pid } = self.xwayland.process else {
+                    return;
+                };
+                self.xwayland.process = Process::StoppedIdle;
+                self.loop_handle.remove(token);
                 // Dropping the source only marks its Wayland client dead,
                 // until a Wayland client's next request: end it at once. Not
                 // reaped before that client's cleanup, the process is still
                 // Xwayland.
-                if let Some(pid) = self.xwayland.pid.and_then(|pid| i32::try_from(pid).ok()) {
+                // Never 0 or less: that would signal Pila's own process
+                // group, or every process it may signal.
+                let pid = pid.and_then(|pid| i32::try_from(pid).ok());
+                if let Some(pid) = pid.filter(|pid| *pid > 0) {
                     // SAFETY: a signal, to pila's own child.
                     unsafe { libc::kill(pid, libc::SIGTERM) };
                 }
@@ -792,7 +842,17 @@ impl Pila {
         }
     }
 
-    /// Offer X the Wayland selections set before its window manager started.
+    /// An X11 window got the keyboard: its app may read the selections now.
+    /// One refused before may ask only as a selection changes hands (FreeRDP,
+    /// to tell the remote computer what was copied), so they're offered anew.
+    pub fn reoffer_refused_selections(&mut self) {
+        if std::mem::take(&mut self.xwayland.selection_refused) {
+            self.offer_selections_to_x11();
+        }
+    }
+
+    /// Offer X the Wayland selections: those set before its window manager
+    /// started, or that an app was refused.
     fn offer_selections_to_x11(&mut self) {
         let Some(wm) = self.xwayland.wm.as_mut() else {
             return;
@@ -803,7 +863,10 @@ impl Pila {
         ];
         for (target, mime_types) in selections {
             if let Some(mime_types) = mime_types {
-                if let Err(err) = wm.new_selection(target, Some(mime_types)) {
+                // Not over one an X11 app just took (`xclip`, which Xwayland
+                // starts for): the newer one, which `new_selection` is about
+                // to bring.
+                if let Err(err) = wm.offer_selection(target, mime_types) {
                     warn!(?err, ?target, "failed to offer the selection to X11 apps");
                 }
             }
@@ -1206,12 +1269,17 @@ impl XwmHandler for Pila {
         // Above and sticky set before mapping (`mpv --ontop`), unless a rule
         // says otherwise.
         if surface.is_above() {
-            props.always_on_top.get_or_insert(true);
+            props.open_always_on_top.get_or_insert(true);
         }
         if surface.is_sticky() {
-            props.all_workspaces.get_or_insert(true);
+            props.open_on_all_workspaces.get_or_insert(true);
         }
-        if let Some((w, h)) = props.size {
+        // All workspaces set before mapping (`_NET_WM_DESKTOP`), as sticky
+        // is; one workspace isn't taken (`space_assignment_request`).
+        if matches!(surface.space_assignment(), Some(SpaceAssignment::All)) {
+            props.open_on_all_workspaces.get_or_insert(true);
+        }
+        if let Some((w, h)) = props.open_size {
             let loc = surface.last_configure().loc;
             debug!(target: "pila::rules", app_id = surface.class(), w, h, "initial size");
             configure_shown(&surface, Rectangle::new(loc, (w, h).into()));
@@ -1263,6 +1331,10 @@ impl XwmHandler for Pila {
         let takes_keyboard = override_redirect_takes_keyboard(&surface, || {
             times.and_then(|times| times.of(surface.window_id()))
         });
+        // A menu of the app that has the keyboard already (LibreOffice types
+        // its menus nothing, and closes one as its window loses the
+        // keyboard): not a launcher, whatever it looks like.
+        let takes_keyboard = takes_keyboard && !self.x11_app_focused(&surface);
         let window = Window::new_x11_window(surface.clone());
         // Its looks, and whether it's blocked out of captures with its app.
         self.resolve_window_rules(&window);
@@ -1300,11 +1372,14 @@ impl XwmHandler for Pila {
             // `_NET_WM_STATE`. The states Pila writes there would otherwise
             // read back as its app asking when it maps again
             // (`map_window_request`: kept on top, on all workspaces, urgent,
-            // minimized).
+            // minimized, maximized, fullscreen, modal).
             let _ = surface.set_above(false);
             let _ = surface.set_sticky(false);
             let _ = surface.set_demands_attention(false);
             let _ = surface.set_hidden(false);
+            let _ = surface.set_maximized(false);
+            let _ = surface.set_fullscreen(false);
+            let _ = surface.set_modal(false);
         }
         if was_focused {
             // A launcher closing over another one still open (its own
@@ -1359,11 +1434,14 @@ impl XwmHandler for Pila {
             let _ = surface.configure(geo);
             return;
         }
+        // Within what Pila draws: past it (`wmctrl -e` with a negative size
+        // reads as 65535) its buffers wouldn't show.
+        let extent = |asked: u32| asked.clamp(1, crate::surface_limits::MAX_EXTENT as u32) as i32;
         if let Some(w) = w {
-            geo.size.w = w as i32;
+            geo.size.w = extent(w);
         }
         if let Some(h) = h {
-            geo.size.h = h as i32;
+            geo.size.h = extent(h);
         }
         let start = Point::from((x.unwrap_or(geo.loc.x), y.unwrap_or(geo.loc.y)));
         match window {
@@ -1429,23 +1507,45 @@ impl XwmHandler for Pila {
                 self.x11_frame_extents_changed(&window);
             }
         }
+        // Its app fades it: drawn with it from now on.
+        if property == WmWindowProperty::Opacity {
+            if let Some(window) = self.window_for_x11(&surface) {
+                self.queue_redraw_window(&window);
+                self.overview_committed(&window);
+            }
+        }
         if property == WmWindowProperty::TransientFor {
             if let Some(window) = self.window_for_x11(&surface) {
                 self.transient_parent_changed(&window);
             }
         }
-        // The title bar and taskbars show the title; decorations may change.
+        // The title bar and taskbars show the title, the overview both;
+        // decorations may change. Its outputs redraw, as a Wayland window's
+        // (`XdgShellHandler::title_changed`).
         if matches!(
             property,
             WmWindowProperty::Title | WmWindowProperty::Class | WmWindowProperty::MotifHints
         ) {
             if let Some(window) = self.window_for_x11(&surface) {
                 self.update_foreign_toplevel_x11(&window);
-                if property != WmWindowProperty::MotifHints {
+                self.queue_redraw_window(&window);
+                self.overview_committed(&window);
+                // The title bar it may have lost, measured out of what's
+                // redrawn above: its place, which can be on an output the
+                // window itself isn't on.
+                if property == WmWindowProperty::MotifHints {
+                    if let Some(loc) = self.space.element_location(&window) {
+                        let height = crate::decoration::TITLE_BAR_HEIGHT;
+                        self.queue_redraw_rect(Rectangle::new(
+                            (loc.x, loc.y - height).into(),
+                            (window.geometry().size.w, height).into(),
+                        ));
+                    }
+                    self.x11_title_bar_changed(&window, &surface);
+                } else {
                     self.rules_maybe_changed(&window);
                 }
             }
-            self.queue_redraw();
         }
     }
 
@@ -1461,6 +1561,27 @@ impl XwmHandler for Pila {
 
     fn stick_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         self.x11_on_all_workspaces(&surface, true);
+    }
+
+    /// `_NET_WM_DESKTOP` asked once mapped: all workspaces, as sticky is.
+    /// One workspace isn't taken: Pila publishes no `_NET_CURRENT_DESKTOP`,
+    /// so an app meaning the one shown names 0 (GTK 3 unsticking a window,
+    /// Qt opening one), which would take its window to the first.
+    fn space_assignment_request(
+        &mut self,
+        _xwm: XwmId,
+        surface: X11Surface,
+        assignment: SpaceAssignment,
+    ) {
+        match assignment {
+            SpaceAssignment::All => self.x11_on_all_workspaces(&surface, true),
+            SpaceAssignment::Single(desktop) => {
+                debug!(
+                    desktop,
+                    "X11 window asking for one workspace: left where it is"
+                );
+            }
+        }
     }
 
     fn unstick_request(&mut self, _xwm: XwmId, surface: X11Surface) {
@@ -1523,6 +1644,52 @@ impl XwmHandler for Pila {
         }
     }
 
+    /// X's focus set by an app itself (`XSetInputFocus`: Java, Tk, SDL), where
+    /// the keys Xwayland gets go: Pila's follows it to another window of the
+    /// app that has the keyboard, and it's put back otherwise, but not to an
+    /// app that keeps taking it (`MAX_FOCUS_RESTORES`): it has it until Pila
+    /// focuses another X11 window, or none.
+    fn focus_taken(&mut self, _xwm: XwmId, surface: Option<X11Surface>) {
+        if let Some(surface) = &surface {
+            if self.x11_app_focused(surface) {
+                // Its menu, taking its own keys.
+                if surface.is_override_redirect() {
+                    return;
+                }
+                if let Some(window) = self.window_for_x11(surface) {
+                    self.activate_window(&window);
+                }
+            }
+        }
+        let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let given = match &focus {
+            Some(KeyboardFocus::X11(focused)) => Some(focused),
+            _ => None,
+        };
+        if surface.is_some() && surface.as_ref() == given {
+            return;
+        }
+        let to = surface.map(|s| s.class());
+        let restores = &mut self.xwayland.focus_restores;
+        if !may_again(restores, Instant::now(), MAX_FOCUS_RESTORES, FOCUS_WINDOW) {
+            debug!(to, "X's focus set by an X11 app: left there");
+            return;
+        }
+        if restores.len() == MAX_FOCUS_RESTORES {
+            warn!(to, "X11 apps keep taking X's focus: not put back for now");
+        }
+        debug!(to, "X's focus set by an X11 app: put back");
+        if let Some(wm) = &self.xwayland.wm {
+            if let Err(err) = wm.restore_focus() {
+                warn!(%err, "failed to put X's focus back");
+            }
+        }
+    }
+
+    fn skip_taskbar_changed(&mut self, _xwm: XwmId, _surface: X11Surface) {
+        self.refresh_toplevels();
+    }
+
     fn minimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.window_for_x11(&surface) {
             self.minimize_window(&window);
@@ -1581,7 +1748,8 @@ impl XwmHandler for Pila {
 
     // Selections (clipboard, primary) the other way: X11 apps set and read
     // them. Only the X11 app with keyboard focus may read, like Wayland's
-    // data device.
+    // data device; one refused hears of them again when it may
+    // (`reoffer_refused_selections`).
     fn allow_selection_access(&mut self, xwm: XwmId, _selection: SelectionTarget) -> bool {
         let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
         let allowed = matches!(
@@ -1589,6 +1757,7 @@ impl XwmHandler for Pila {
             Some(KeyboardFocus::X11(window)) if window.xwm_id() == Some(xwm)
         );
         debug!(allowed, ?focus, "X11 app asks to read a selection");
+        self.xwayland.selection_refused |= !allowed;
         allowed
     }
 
@@ -1796,6 +1965,23 @@ impl Pila {
         )))
     }
 
+    /// An X11 window may have dropped its title bar or taken one
+    /// (`_MOTIF_WM_HINTS`): filled or snapped, it fills its place again,
+    /// with or without it; floating, its new bar stays on the output.
+    fn x11_title_bar_changed(&mut self, window: &Window, surface: &X11Surface) {
+        if !crate::snap::is_placed(window) {
+            let at = self.space.element_location(window);
+            let asked = surface.last_configure();
+            if let Some(loc) = at
+                .and_then(|_| self.x11_place_asked(window, surface, asked.loc, asked.size))
+                .filter(|loc| Some(*loc) != at)
+            {
+                self.move_window(window, loc);
+            }
+        }
+        self.x11_frame_extents_changed(window);
+    }
+
     /// An X11 app asking for its window to be always on top, or not.
     fn x11_on_top(&mut self, surface: &X11Surface, on: bool) {
         if let Some(window) = self.window_for_x11(surface) {
@@ -1878,11 +2064,12 @@ mod tests {
     fn xwayland_stops_restarting_if_it_keeps_dying() {
         let start = Instant::now();
         let mut failures = Vec::new();
+        let mut may_restart = |now| may_again(&mut failures, now, MAX_RESTARTS, RESTART_WINDOW);
         for _ in 0..MAX_RESTARTS {
-            assert!(may_restart(&mut failures, start));
+            assert!(may_restart(start));
         }
-        assert!(!may_restart(&mut failures, start + Duration::from_secs(1)));
-        assert!(may_restart(&mut failures, start + RESTART_WINDOW));
+        assert!(!may_restart(start + Duration::from_secs(1)));
+        assert!(may_restart(start + RESTART_WINDOW));
     }
 
     #[test]

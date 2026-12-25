@@ -1,5 +1,5 @@
 //! `org.freedesktop.ScreenSaver`'s `Inhibit` on the session bus: how
-//! desktop apps (Firefox and Chromium for a video or a call, mpv, Electron
+//! desktop apps (Firefox and Chromium for a video or a call, Electron
 //! apps) and, through xdg-desktop-portal-gtk's Inhibit, Flatpaks ask to keep
 //! the screen on. While a cookie is held, idle is inhibited (`idle.rs`) as it
 //! is by a visible Wayland idle inhibitor: swayidle neither locks nor turns
@@ -76,7 +76,7 @@ struct Cookies {
     held: BTreeMap<u32, Held>,
     /// The last cookie given.
     last: u32,
-    send: calloop::channel::Sender<Request>,
+    send: crate::channel::Sender<Request>,
 }
 
 impl Cookies {
@@ -252,7 +252,7 @@ async fn withdraw(server: &zbus::ObjectServer) {
 
 /// Serve the interface on `connection` (the portal's, on its thread) and
 /// take the name; a name someone else has already is left to them, logged.
-pub async fn serve(connection: &zbus::Connection, send: calloop::channel::Sender<Request>) {
+pub async fn serve(connection: &zbus::Connection, send: crate::channel::Sender<Request>) {
     let cookies = Arc::new(Mutex::new(Cookies {
         held: BTreeMap::new(),
         last: 0,
@@ -309,7 +309,8 @@ async fn set_up(
     Ok(departures)
 }
 
-/// Drop the cookies of each app that leaves the bus.
+/// Drop the cookies of each app that leaves the bus, and all of them when
+/// the bus goes away.
 async fn watch_departures(
     mut departures: fdo::NameOwnerChangedStream,
     cookies: Arc<Mutex<Cookies>>,
@@ -336,5 +337,14 @@ async fn watch_departures(
         if told {
             cookies.changed();
         }
+    }
+    // The bus is gone, and every app with it: no cookie may keep the screen
+    // on for ever.
+    let mut cookies = cookies.locked();
+    let told = cookies.held.values().any(|held| held.confirmed);
+    cookies.held.clear();
+    if told {
+        info!("idle: the session bus went away with the apps' inhibitors");
+        cookies.changed();
     }
 }

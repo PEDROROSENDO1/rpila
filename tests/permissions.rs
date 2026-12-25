@@ -107,7 +107,7 @@ fn prompt_allows_and_denies_capture_and_blocks_app_input() {
     let mut pila = TestPila::with_config(
         "[permissions]\nenforce = true\n\
          [[window-rule]]\napp-id = \"app\"\ntitle-bar = false\n\
-         size = [400, 300]\nposition = [440, 250]\n",
+         open-size = [400, 300]\nopen-position = [440, 250]\n",
     );
     let client = pila.client();
     client.window("app").color(RED).create();
@@ -633,17 +633,13 @@ fn a_deny_rule_reloaded_fails_a_waiting_screencopy() {
     pila.settle();
     let manager: ZwlrScreencopyManagerV1 = client.bind("zwlr_screencopy_manager_v1", 3);
     let output = client.output("HEADLESS-1");
-    let first = manager.capture_output(0, &output, &client.qh, "first".into());
-    client.flush();
-    client.wait_logged("first", "BufferDone");
+    let first = client.screencopy_frame(&manager, &output, None, "first");
     let (buffer, _) = client.capture_buffer((1280, 800), Format::Xrgb8888);
     first.copy_with_damage(&buffer);
     client.flush();
     client.wait_logged("first", "Ready");
     // Nothing changes: the next one waits.
-    let second = manager.capture_output(0, &output, &client.qh, "second".into());
-    client.flush();
-    client.wait_logged("second", "BufferDone");
+    let second = client.screencopy_frame(&manager, &output, None, "second");
     let (buffer, _) = client.capture_buffer((1280, 800), Format::Xrgb8888);
     second.copy_with_damage(&buffer);
     client.flush();
@@ -890,4 +886,106 @@ fn the_quit_dialog_and_a_capture_prompt_wait_for_each_other() {
     assert!(pila.state()["quit_dialog"]["shown"].is_null());
     pila.key("Escape");
     client.wait_logged("waits", "Stopped");
+}
+
+/// Show the quit dialog (Mod+Shift+E): a capture prompt asked for then
+/// waits behind it.
+fn quit_dialog_shown(pila: &mut TestPila) {
+    pila.combo("Super+Shift+e");
+    pila.wait("the quit dialog", |s| {
+        s["quit_dialog"]["shown"]["text"] == true
+    });
+}
+
+/// Captures a program asks for while its prompt waits behind the quit
+/// dialog wait in that one prompt: once allowed, both go on.
+#[test]
+fn captures_asked_for_behind_the_quit_dialog_share_one_prompt() {
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    quit_dialog_shown(&mut pila);
+    let _first = start_ext_session(&client, "HEADLESS-1", "first");
+    let _second = start_ext_session(&client, "HEADLESS-1", "second");
+    client.roundtrip();
+    pila.stays("waiting", Duration::from_millis(200), |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
+    pila.key("Escape");
+    wait_armed(&mut pila);
+    pila.key("Return");
+    client.wait_logged("first", "Done");
+    client.wait_logged("second", "Done");
+    pila.wait("no prompt left", |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
+}
+
+/// A capture waiting behind the quit dialog for its prompt is refused when
+/// the session locks: no prompt over the lock screen, nor after it.
+#[test]
+fn locking_denies_a_capture_waiting_behind_the_quit_dialog() {
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    quit_dialog_shown(&mut pila);
+    let _session = start_ext_session(&client, "HEADLESS-1", "waits");
+    client.roundtrip();
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 0, 255]);
+    locker.wait_logged("lock", "Locked");
+    client.wait_logged("waits", "Stopped");
+    pila.stays("no prompt", Duration::from_millis(200), |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
+}
+
+/// `enforce` turned off at a reload allows what its prompts asked: the one
+/// shown and one waiting behind the quit dialog.
+#[test]
+fn enforce_turned_off_allows_what_its_prompts_asked() {
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    let _shown = start_ext_session(&client, "HEADLESS-1", "shown");
+    pila.wait("the prompt", |s| {
+        s["capture_permission"]["shown"]["text"] == true
+    });
+    pila.write_config("[permissions]\nenforce = false\n");
+    client.wait_logged("shown", "Done");
+    pila.wait("the prompt closed", |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
+
+    pila.write_config("[permissions]\nenforce = true\n");
+    pila.wait("enforced", |s| s["capture_permission"]["enforce"] == true);
+    let other = pila.client();
+    quit_dialog_shown(&mut pila);
+    let _queued = start_ext_session(&other, "HEADLESS-1", "queued");
+    other.roundtrip();
+    pila.write_config("[permissions]\nenforce = false\n");
+    other.wait_logged("queued", "Done");
+    assert!(!other.has_logged("queued", "Stopped"));
+}
+
+/// A `[[permission]]` allow rule added at a reload lets a capture waiting
+/// behind the quit dialog through, without a prompt.
+#[test]
+fn an_allow_rule_reloaded_lets_a_queued_capture_through() {
+    let mut pila = TestPila::with_config("[permissions]\nenforce = true\n");
+    let client = pila.client();
+    pila.settle();
+    quit_dialog_shown(&mut pila);
+    let _session = start_ext_session(&client, "HEADLESS-1", "queued");
+    client.roundtrip();
+    pila.write_config(&format!(
+        "[permissions]\nenforce = true\n\n[[permission]]\nexecutable = {:?}\naccess = \"allow\"\n",
+        current_exe()
+    ));
+    client.wait_logged("queued", "Done");
+    pila.key("Escape");
+    pila.stays("no prompt", Duration::from_millis(200), |s| {
+        s["capture_permission"]["shown"].is_null()
+    });
 }

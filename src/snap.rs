@@ -4,21 +4,23 @@
 //! A snapped window fills a half of its output's usable area (left, right, top
 //! or bottom) or a quarter (below its title bar). It remembers where it was before (`SnapState`), so
 //! snapping the same side again, `restore`, or dragging it away restores that. The arrows
-//! (`snap <direction>`, Mod+arrows) step from a half to a quarter and around (`step`).
+//! (`snap-toward <direction>`, Mod+arrows) step from a half to a quarter and around (`step`).
 //! xdg windows are told they're tiled (`TiledLeft`/`TiledRight` plus top and
 //! bottom), so client-side decorations can drop their shadows.
 //!
 //! Dragging a window with the pointer at the left/right edge of an output
 //! previews the half it would snap to (`Pila::snap_preview`, drawn above the
-//! windows); the top edge previews maximizing. Releasing applies it
+//! windows), a quarter of the height at either end of it the quarter; the
+//! bottom edge previews the bottom half, the top edge maximizing. Releasing applies it
 //! (`move_grab.rs`).
 
 use std::cell::Cell;
 
 use smithay::{
     desktop::Window,
+    output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
@@ -35,7 +37,9 @@ const EDGE: f64 = 2.0;
 /// title bar right above the output, and a button released over it never
 /// reaches pila, so the preview must show before the pointer gets there.
 const EDGE_TOP: f64 = 10.0;
-/// How near a corner, along either edge, a drag asks for a quarter.
+/// How near a corner, along the top or bottom edge, a drag asks for a
+/// quarter. Along a side, a quarter of the output's height does
+/// (`edge_target`).
 const CORNER: f64 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +123,7 @@ enum Span {
     End,
 }
 
-/// The arrow of `snap <direction>`.
+/// The arrow of `snap-toward <direction>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     Left,
@@ -137,7 +141,7 @@ pub enum Placement {
     Snapped(Side),
 }
 
-/// What `snap <direction>` does to a window.
+/// What `snap-toward <direction>` does to a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Snap(Side),
@@ -211,6 +215,14 @@ fn set_snap_state(window: &Window, state: Option<(Side, Rectangle<i32, Logical>)
         .set(state);
 }
 
+/// A snapped window's side, where it was before and where the snap has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Snapped {
+    side: Side,
+    before: Rectangle<i32, Logical>,
+    at: Rectangle<i32, Logical>,
+}
+
 /// Whether a window is placed by Pila rather than where it was put:
 /// maximized, fullscreen or snapped.
 pub fn is_placed(window: &Window) -> bool {
@@ -267,7 +279,16 @@ pub(crate) fn set_tiled(state: &mut smithay::wayland::shell::xdg::ToplevelState,
 #[derive(Default)]
 struct SnapUnderFullscreen(Cell<Option<(Side, Rectangle<i32, Logical>)>>);
 
-fn set_snap_under_fullscreen(window: &Window, state: Option<(Side, Rectangle<i32, Logical>)>) {
+/// The side `window` had before fullscreen, and where it was before that.
+pub(crate) fn snap_under_fullscreen(window: &Window) -> Option<(Side, Rectangle<i32, Logical>)> {
+    let kept = window.user_data().get::<SnapUnderFullscreen>()?;
+    kept.0.get()
+}
+
+pub(crate) fn set_snap_under_fullscreen(
+    window: &Window,
+    state: Option<(Side, Rectangle<i32, Logical>)>,
+) {
     window
         .user_data()
         .get_or_insert(SnapUnderFullscreen::default)
@@ -275,21 +296,40 @@ fn set_snap_under_fullscreen(window: &Window, state: Option<(Side, Rectangle<i32
         .set(state);
 }
 
+/// Change where a snapped window (or one snapped under fullscreen) goes
+/// back to when unsnapped: it follows its output, or comes back onto one.
+pub(crate) fn map_snap_restore_geometry(
+    window: &Window,
+    mut change: impl FnMut(&mut Rectangle<i32, Logical>),
+) {
+    if let Some(state) = window.user_data().get::<SnapState>() {
+        if let Some((side, mut before)) = state.0.get() {
+            change(&mut before);
+            state.0.set(Some((side, before)));
+        }
+    }
+    if let Some(state) = window.user_data().get::<SnapUnderFullscreen>() {
+        if let Some((side, mut before)) = state.0.get() {
+            change(&mut before);
+            state.0.set(Some((side, before)));
+        }
+    }
+}
+
 impl Pila {
     /// `side_rect` of `area` for `window`: under its title bar, with the
-    /// configured gaps.
+    /// configured gaps; no smaller than its minimum size, against the edges
+    /// the side touches (from the right, it reaches over the left half, not
+    /// off the output), but its top left corner stays in `area`.
     fn window_side_rect(
         &self,
         window: &Window,
         area: Rectangle<i32, Logical>,
         side: Side,
     ) -> Rectangle<i32, Logical> {
-        side_rect(
-            area,
-            side,
-            decoration::layout_offset(window, false),
-            self.config.gaps,
-        )
+        let bar = decoration::layout_offset(window, false);
+        let rect = side_rect(area, side, bar, self.config.gaps);
+        at_least(rect, crate::fill::min_size(window), area, side, bar)
     }
 }
 
@@ -323,6 +363,27 @@ pub fn side_rect(
     Rectangle::new((x, y + bar).into(), (w, (h - bar).max(1)).into())
 }
 
+/// `rect`, `side_rect`'s of `area`, grown to `min` away from the edges `side`
+/// touches, as far as `area` goes (a `bar` above it) and past it on the
+/// right or below.
+fn at_least(
+    rect: Rectangle<i32, Logical>,
+    min: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+    side: Side,
+    bar: i32,
+) -> Rectangle<i32, Logical> {
+    let size = Size::from((rect.size.w.max(min.w), rect.size.h.max(min.h)));
+    let mut loc = rect.loc;
+    if !side.touches_left() {
+        loc.x = (loc.x - (size.w - rect.size.w)).max(area.loc.x);
+    }
+    if !side.touches_top() {
+        loc.y = (loc.y - (size.h - rect.size.h)).max(area.loc.y + bar);
+    }
+    Rectangle::new(loc, size)
+}
+
 /// Which snap the pointer at `pos` asks for, given the output it's on.
 pub fn edge_target(
     output: Rectangle<i32, Logical>,
@@ -338,14 +399,19 @@ pub fn edge_target(
     let near_right = pos.x >= right - CORNER;
     let near_top = pos.y <= geo.loc.y + CORNER;
     let near_bottom = pos.y >= bottom - CORNER;
+    // Along a side, the quarters take a quarter of the height at either end,
+    // as easy to hit as the half between them.
+    let end = geo.size.h / 4.0;
+    let upper = pos.y < geo.loc.y + end;
+    let lower = pos.y >= geo.loc.y + geo.size.h - end;
     let corner = |side| Some(SnapTarget::Side(side));
-    if (at_left && near_top) || (at_top && near_left) {
+    if (at_left && (upper || near_top)) || (at_top && near_left) {
         corner(Side::TopLeft)
-    } else if (at_right && near_top) || (at_top && near_right) {
+    } else if (at_right && (upper || near_top)) || (at_top && near_right) {
         corner(Side::TopRight)
-    } else if (at_left && near_bottom) || (at_bottom && near_left) {
+    } else if (at_left && (lower || near_bottom)) || (at_bottom && near_left) {
         corner(Side::BottomLeft)
-    } else if (at_right && near_bottom) || (at_bottom && near_right) {
+    } else if (at_right && (lower || near_bottom)) || (at_bottom && near_right) {
         corner(Side::BottomRight)
     } else if at_left {
         corner(Side::Left)
@@ -353,6 +419,9 @@ pub fn edge_target(
         corner(Side::Right)
     } else if at_top {
         Some(SnapTarget::Maximize)
+    } else if at_bottom {
+        // Not left under a bottom bar, out of reach.
+        corner(Side::Bottom)
     } else {
         None
     }
@@ -392,21 +461,23 @@ impl Pila {
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
             }
+            crate::grabs::resize_grab::placed_otherwise(window);
         } else if let Some(x11) = window.x11_surface() {
             crate::xwayland::configure_shown(x11, rect);
         }
-        if raise || self.space.element_location(window).is_none() {
-            self.map_window(window.clone(), rect.loc, true);
-            self.keep_transients_above(window);
-        } else {
-            self.move_window(window, rect.loc);
-        }
+        self.place_window(window, rect.loc, raise);
         self.x11_window_moved(window);
         self.queue_redraw_window(window);
     }
 
     /// Snap `window` to `side`, or restore it if it's already there.
     pub fn snap_window(&mut self, window: &Window, side: Side) {
+        self.snap_window_on(window, side, None);
+    }
+
+    /// `snap_window`, to `side` of `output` instead of the output the
+    /// window is on (dropped at the edge of the pointer's output).
+    pub(crate) fn snap_window_on(&mut self, window: &Window, side: Side, output: Option<&Output>) {
         if self.is_locked() || !crate::fill::resizable(window) {
             return;
         }
@@ -428,7 +499,11 @@ impl Pila {
         if is_filled(window) {
             self.clear_fill_state(window);
         }
-        let Some(area) = self.usable_area_for(window) else {
+        let area = match output {
+            Some(output) => self.output_area(output, true),
+            None => self.usable_area_for(window),
+        };
+        let Some(area) = area else {
             return;
         };
         let rect = self.window_side_rect(window, area, side);
@@ -502,6 +577,20 @@ impl Pila {
         Some(before)
     }
 
+    /// How `window` is snapped, if it is (`snap_again`).
+    pub(crate) fn snapped(&self, window: &Window) -> Option<Snapped> {
+        let (side, before) = snap_state(window)?;
+        let at = self.window_rect(window)?;
+        Some(Snapped { side, before, at })
+    }
+
+    /// Snap `window` as it was: a drag that unsnapped it was given up.
+    pub(crate) fn snap_again(&mut self, window: &Window, was: Snapped) {
+        set_snap_state(window, Some((was.side, was.before)));
+        self.place_rect(window, was.at, Some(was.side), false);
+        self.keep_transients_above(window);
+    }
+
     /// `window`, snapped, goes fullscreen: it stops being snapped but keeps
     /// its side, to be snapped again as it leaves fullscreen
     /// (`snap_after_fullscreen`). Where it was before snapping, as
@@ -546,7 +635,7 @@ impl Pila {
         Some((side, rect))
     }
 
-    /// `snap <direction>` (Mod+arrows): one `step` from where it is.
+    /// `snap-toward <direction>` (Mod+arrows): one `step` from where it is.
     pub fn snap_toward(&mut self, window: &Window, dir: Direction) {
         if self.is_locked() {
             return;
@@ -561,18 +650,24 @@ impl Pila {
         match step(from, dir) {
             Step::Snap(side) => self.snap_window(window, side),
             Step::Maximize => self.set_fill_state(window, true, false),
-            Step::Restore => self.restore_window_size(window),
+            Step::Restore => {
+                self.restore_window_size(window);
+            }
             Step::Nothing => {}
         }
     }
 
-    /// The `restore` action: undo a snap or a maximize.
-    pub fn restore_window_size(&mut self, window: &Window) {
+    /// The `restore` action on a window: undo a snap or a maximize; false
+    /// if it had neither.
+    pub fn restore_window_size(&mut self, window: &Window) -> bool {
         if snapped_side(window).is_some() {
             self.unsnap_window(window, None);
         } else if let (true, fullscreen) = fill_state(window) {
             self.set_fill_state(window, false, fullscreen);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Mod+Shift+arrows: move by `delta`. A snapped window is unsnapped
@@ -642,18 +737,20 @@ impl Pila {
         self.apply_rect(window, Rectangle::new(loc, rect.size), None);
     }
 
-    /// The rectangle the window would get for `target` (for the preview).
+    /// The rectangle the window would get for `target` on `output` (for the
+    /// preview).
     pub fn snap_target_rect(
         &self,
         window: &Window,
         target: SnapTarget,
+        output: &Output,
     ) -> Option<Rectangle<i32, Logical>> {
-        let area = self.usable_area_for(window)?;
+        let area = self.output_area(output, true)?;
         let bar = decoration::layout_offset(window, false);
         match target {
             SnapTarget::Side(side) => {
                 // The preview covers the title bar too.
-                let rect = side_rect(area, side, bar, self.config.gaps);
+                let rect = self.window_side_rect(window, area, side);
                 Some(Rectangle::new(
                     (rect.loc.x, rect.loc.y - bar).into(),
                     (rect.size.w, rect.size.h + bar).into(),
@@ -664,13 +761,14 @@ impl Pila {
         }
     }
 
-    /// Release at the end of a drag: apply what the preview showed.
-    pub fn apply_snap_target(&mut self, window: &Window, target: SnapTarget) {
+    /// Release at the end of a drag: apply what the preview showed, on
+    /// `output`.
+    pub fn apply_snap_target(&mut self, window: &Window, target: SnapTarget, output: &Output) {
         tracing::debug!(?target, rect = ?self.window_rect(window), "drop at an output edge");
         match target {
-            SnapTarget::Side(side) => self.snap_window(window, side),
+            SnapTarget::Side(side) => self.snap_window_on(window, side, Some(output)),
             // Maximizing a snapped window keeps where it was before the snap.
-            SnapTarget::Maximize => self.set_fill_state(window, true, false),
+            SnapTarget::Maximize => self.set_fill_state_on(window, true, false, Some(output)),
         }
         tracing::debug!(fill = ?fill_state(window), rect = ?self.window_rect(window), "after the drop");
     }
@@ -736,8 +834,20 @@ mod tests {
         assert_eq!(at(1920.0, 1439.0), corner(Side::BottomLeft));
         assert_eq!(at(1980.0, 1439.0), corner(Side::BottomLeft));
         assert_eq!(at(4479.0, 1439.0), corner(Side::BottomRight));
-        // Along the bottom away from the corners: nothing.
-        assert_eq!(at(3000.0, 1439.0), None);
+        // Along a side, a quarter of the height at either end (360 of
+        // 1440) asks for a quarter, the half between for a half.
+        assert_eq!(at(1920.0, 359.0), corner(Side::TopLeft));
+        assert_eq!(at(1920.0, 360.0), corner(Side::Left));
+        assert_eq!(at(4479.0, 359.0), corner(Side::TopRight));
+        assert_eq!(at(4479.0, 1079.0), corner(Side::Right));
+        assert_eq!(at(1920.0, 1080.0), corner(Side::BottomLeft));
+        assert_eq!(at(4479.0, 1080.0), corner(Side::BottomRight));
+        // Along the top and bottom, only near the corners: elsewhere the
+        // top maximizes and the bottom snaps to the bottom half.
+        assert_eq!(at(2100.0, 0.0), Some(SnapTarget::Maximize));
+        assert_eq!(at(3000.0, 1439.0), corner(Side::Bottom));
+        assert_eq!(at(3000.0, 1437.0), corner(Side::Bottom));
+        assert_eq!(at(3000.0, 1436.0), None);
     }
 
     #[test]

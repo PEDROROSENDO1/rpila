@@ -178,13 +178,12 @@ impl Pila {
 
     /// Move `window` (with its transient family) from the active workspace
     /// to workspace `index`, staying on this one; a minimized one stays
-    /// minimized there. Not while it's being moved or resized.
+    /// minimized there. One on all workspaces is on that one alone from then
+    /// on, the active one too. Not while it's being moved or resized.
     pub(crate) fn move_window_to_workspace(&mut self, window: &Window, index: usize) {
-        let active = self.workspaces.active;
         let family = self.transient_family(window);
         let grabbed = self.grabbed_window();
-        if index == active
-            || index >= self.config.workspaces
+        if index >= self.config.workspaces
             || grabbed.is_some_and(|grabbed| family.contains(&grabbed))
         {
             return;
@@ -193,12 +192,18 @@ impl Pila {
         // A Mod+Tab in progress must not come back to the parked window.
         self.end_switch();
         leave_all_workspaces(&family);
+        for member in family.iter().filter(|w| self.is_minimized(w)) {
+            leave_space(member, index, space_location(member));
+        }
+        if index == self.workspaces.active {
+            return; // It's shown there already.
+        }
+        // (Those minimized aren't on the `Space`: left alone.)
         for member in &family {
-            if self.is_minimized(member) {
-                leave_space(member, index, space_location(member));
-            } else {
-                self.park(member, index);
-            }
+            self.park(member, index);
+        }
+        if let Some(hidden) = &mut self.windows.desktop_shown {
+            hidden.windows.retain(|w| !family.contains(w));
         }
         self.focus_recent_window();
         self.refresh_pointer_focus();
@@ -255,11 +260,17 @@ impl Pila {
         self.end_switch();
         self.dismiss_popup_grab();
         let grabbed = self.grabbed_window();
+        // The window dragged comes along with its family, as one sent there
+        // does (`move_window_to_workspace`): no dialog is left behind.
+        let family = grabbed
+            .as_ref()
+            .map(|window| self.transient_family(window))
+            .unwrap_or_default();
         // They stay where they are, in their order, as the others change.
         let staying: Vec<Window> = self
             .space
             .elements()
-            .filter(|w| is_on_all_workspaces(w) || Some(*w) == grabbed.as_ref())
+            .filter(|w| is_on_all_workspaces(w) || family.contains(w))
             .cloned()
             .collect();
         // Each output's picture of the windows leaving, for the slide; the
@@ -284,6 +295,17 @@ impl Pila {
             self.park(&window, from);
         }
         self.workspaces.active = index;
+        // Minimized members of the dragged family follow it onto `index`.
+        for member in &family {
+            if self.is_minimized(member) {
+                leave_space(member, index, space_location(member));
+            }
+        }
+        if !family.is_empty() {
+            if let Some(hidden) = &mut self.windows.desktop_shown {
+                hidden.windows.retain(|w| !family.contains(w));
+            }
+        }
         self.unpark_active();
         match grabbed {
             Some(window) => self.focus_window(Some(window), SERIAL_COUNTER.next_serial()),

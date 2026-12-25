@@ -89,11 +89,11 @@ impl Pila {
     /// `place_new_window` with its window rules already resolved (an X11
     /// window's, whose size had to be set before).
     pub fn place_new_window_with(&mut self, window: Window, props: crate::rules::WindowProps) {
-        self.windows.desktop_shown = None;
+        self.forget_shown_desktop();
         self.mark_new_window(
             &window,
-            props.always_on_top == Some(true),
-            props.all_workspaces == Some(true),
+            props.open_always_on_top == Some(true),
+            props.open_on_all_workspaces == Some(true),
         );
         let pointer_location = self.pointer_location();
         let (maximized, fullscreen) = fill_state(&window);
@@ -103,7 +103,7 @@ impl Pila {
         let rule_output = self.rule_output(&window);
         let restored = self
             .take_session_restore(&window)
-            .filter(|_| props.position.is_none())
+            .filter(|_| props.open_position.is_none())
             .filter(|(_, output)| rule_output.as_ref().is_none_or(|rule| rule == output));
         let restored_rect = restored.as_ref().map(|(rect, _)| *rect);
         let placed_output = rule_output
@@ -165,7 +165,7 @@ impl Pila {
             location
         } else if maximized || fullscreen {
             self.fill_rect(&window, output_geo, fullscreen).loc
-        } else if let Some((x, y)) = props.position {
+        } else if let Some((x, y)) = props.open_position {
             debug!(target: "pila::rules", x, y, "placed by rule");
             output_geo.loc + Point::from((x, y + bar))
         } else if let Some(location) = props.app_position {
@@ -219,7 +219,9 @@ impl Pila {
         let app_id = crate::foreign_toplevel::app_id(&window);
         let focused = props.open_focused != Some(false);
         debug!(app_id, ?location, size = ?window.geometry().size, maximized, fullscreen, focused, "mapping window");
-        self.map_window(window.clone(), location, focused);
+        // Don't activate yet: `focus_window` below does if it actually takes
+        // focus (not parked elsewhere, starting minimized, locked, or no-input).
+        self.map_window(window.clone(), location, false);
         // Mapped on top: the windows kept there go back above it now, not
         // in the focus that follows, which goes to the lock screen while
         // locked and doesn't come for a window that opens unfocused.
@@ -245,10 +247,14 @@ impl Pila {
             || crate::minimize::minimize_at_map(&window).take()
         {
             debug!(app_id, "starts minimized");
-            self.minimize_window(&window);
             if let Some(index) = elsewhere {
-                let at = crate::workspaces::space_location(&window);
-                crate::workspaces::leave_space(&window, index, at);
+                crate::workspaces::leave_space(&window, index, location);
+                self.unmap_window(&window);
+                crate::workspaces::deactivate(&window);
+                self.x11_window_hidden(&window);
+                self.windows.minimized.push(window.clone());
+            } else {
+                self.minimize_window(&window);
             }
             self.refresh_pointer_focus();
             return;

@@ -16,6 +16,7 @@
 //! surfaces alone, at its size, kept while it's covered, minimized or on
 //! another workspace.
 
+use crate::render::Canvas;
 use std::{
     cell::{Cell, RefCell},
     os::fd::OwnedFd,
@@ -40,14 +41,14 @@ use pipewire::{
     stream::{StreamFlags, StreamListener, StreamRc, StreamState},
 };
 use smithay::{
-    backend::{allocator::Fourcc, renderer::damage::OutputDamageTracker},
+    backend::allocator::Fourcc,
     reexports::calloop::{
         channel::Event,
         generic::Generic,
         timer::{TimeoutAction, Timer},
         Interest, Mode, PostAction, RegistrationToken,
     },
-    utils::{Physical, Scale, Size, Transform},
+    utils::{Physical, Scale, Size},
 };
 use tracing::{debug, info, warn};
 
@@ -105,6 +106,11 @@ impl ScreenCasts {
         self.casts
             .iter()
             .map(|cast| (cast.app.as_str(), &cast.target))
+    }
+
+    /// Whether a frame is still to be sent again (`Resends`).
+    pub fn resending(&self) -> bool {
+        self.casts.iter().any(|cast| cast.resends.owed())
     }
 
     /// How many casts there are, for tests (`Pila::state_json`).
@@ -223,9 +229,12 @@ struct Cast {
     /// A consumer is linked: frames go out.
     streaming: bool,
     /// Changes since the last frame sent; `None` before the first.
-    tracker: Option<OutputDamageTracker>,
+    tracker: Option<crate::capture::CaptureTracker>,
     /// Bumped when the stream's buffers change and when the cast ends: a
-    /// copy in flight into one of the old ones is dropped.
+    /// copy in flight into one of the old ones is dropped. A buffer's memory
+    /// goes at once, in `remove_buffer`, during the PipeWire loop's
+    /// `iterate`; its bump follows in `handle_cast_events`, in the same
+    /// callback, before anything else could write into it.
     buffers: Rc<Cell<u64>>,
     /// Ended by Pila (its output or window went away, an error): told to
     /// the app.
@@ -240,6 +249,59 @@ struct Cast {
     retry_armed: Rc<Cell<bool>>,
     /// Tries in a row that found no buffer free.
     busy_tries: u32,
+    /// The frames sent again once the consumer catches up.
+    resends: Resends,
+}
+
+/// The frames a cast sends again, whole, once per buffer, after one its
+/// consumer may have missed:
+/// - the first, sent as the stream starts: with PipeWire 1.0 (Ubuntu 24.04)
+///   the consumer may not take any yet, and a still screen has no other
+///   (`portal::a_region_dragged_is_shared_at_its_size` waited for it for
+///   good, one time in a hundred or so);
+/// - a change held back (no buffer free: the consumer held them all). It may
+///   drop the first after giving its buffers back: with Debian 13's
+///   libpipewire 1.4, one that caught up never got the last change without
+///   them (`portal::a_change_made_while_the_consumer_held_every_buffer_goes_when_it_gives_one_back`).
+///
+/// Owed for those alone: a frame sent again that finds no buffer free owes
+/// no more, or a consumer falling behind again and again would get frames
+/// of a still screen without end.
+#[derive(Debug, Default)]
+struct Resends {
+    /// The next frame sent may not reach the consumer.
+    held: bool,
+    /// Frames still to send again.
+    left: usize,
+}
+
+impl Resends {
+    /// A try found no buffer free; `changed`: it carried a change of the
+    /// picture, not only a frame sent again.
+    fn busy(&mut self, changed: bool) {
+        self.held |= changed;
+    }
+
+    /// The stream starts: its consumer may miss the first frame.
+    fn starting(&mut self) {
+        self.held = true;
+    }
+
+    /// A frame went, into one of the stream's `buffers`: whether another
+    /// is owed.
+    fn sent(&mut self, buffers: usize) -> bool {
+        if std::mem::take(&mut self.held) {
+            self.left = buffers;
+        } else {
+            self.left = self.left.saturating_sub(1);
+        }
+        self.left > 0
+    }
+
+    /// Whether a frame is owed, whether or not the picture changes.
+    fn owed(&self) -> bool {
+        self.left > 0
+    }
 }
 
 /// A cast's `Start`, waiting for its stream to have a node.
@@ -269,7 +331,13 @@ impl Pila {
         let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
             return false;
         };
-        let (send, channel) = calloop::channel::channel();
+        let (send, channel) = match crate::channel::channel() {
+            Ok(channel) => channel,
+            Err(err) => {
+                warn!(?err, "portal: can't listen for requests");
+                return false;
+            }
+        };
         let inserted = self.loop_handle.insert_source(channel, |event, _, state| {
             if let Event::Msg(request) = event {
                 state.portal_request(request);
@@ -288,6 +356,9 @@ impl Pila {
             Request::Serving(connection) => {
                 info!(name = portal::BUS_NAME, "portal: serving ScreenCast");
                 self.screencast.portal = Some(connection);
+                self.startup_step_done();
+            }
+            Request::PipeWireWarm => {
                 // Connected once, now, and kept: connecting holds the event
                 // loop a few ms, a one-time cost paid at startup.
                 if let Err(err) = self.connect_pipewire() {
@@ -296,7 +367,6 @@ impl Pila {
                         "portal: can't connect to PipeWire; trying again at a request"
                     );
                 }
-                self.startup_step_done();
             }
             Request::Failed(err) => {
                 warn!(err, "portal: can't serve the session bus");
@@ -337,6 +407,7 @@ impl Pila {
             Request::UserActivity => self.input_activity |= !self.is_locked(),
             Request::ScreenSaverActive { reply } => reply.send(self.is_locked()),
             Request::Screenshot { shot } => self.portal_screenshot(shot),
+            Request::GivenUp => self.drop_given_up_asks(),
             Request::Close { session } => {
                 debug!(session, "portal: session closed");
                 self.screencast
@@ -502,6 +573,7 @@ impl Pila {
             sent_at: None,
             retry_armed: Rc::new(Cell::new(false)),
             busy_tries: 0,
+            resends: Resends::default(),
         });
         self.capture_indicator_changed();
         // Callbacks may have run while connecting.
@@ -638,7 +710,11 @@ impl Pila {
                     debug!(session = cast.session, "portal: streaming");
                     cast.streaming = true;
                     cast.tracker = None;
-                    // The first frame now, whether or not the screen changes.
+                    // A consumer that just connected has no pointer image.
+                    cast.cursor_sent = None;
+                    // The first frame now, whether or not the screen changes,
+                    // and again: its consumer may not take any yet.
+                    cast.resends.starting();
                     self.capture_due = true;
                     self.wake.ping();
                 }
@@ -651,6 +727,15 @@ impl Pila {
                 CastEvent::Buffers => {
                     cast.buffers.set(cast.buffers.get() + 1);
                     cast.tracker = None;
+                    cast.cursor_sent = None;
+                    // New buffers while streaming (a renegotiation that stays
+                    // in Streaming, as PipeWire 1.0 does): the frame held
+                    // back for them goes now, whether or not the screen
+                    // changes again.
+                    if cast.streaming {
+                        self.capture_due = true;
+                        self.wake.ping();
+                    }
                 }
                 // Shared memory: the texture frames are read back through,
                 // made now, ahead of the first frame (a one-time cost that
@@ -815,11 +900,6 @@ impl Pila {
             cast.scale = scale;
             cast.tracker = None;
         }
-        if size.w <= 0 || size.h <= 0 || cast.memory.borrow().size != (size.w as u32, size.h as u32)
-        {
-            // Still negotiating the new size.
-            return;
-        }
         // Sooner than the consumer takes frames, or than the refresh (a
         // hidden window's commits come at any time, and each frame sent
         // brings it frame callbacks): what changes until then goes in the
@@ -827,6 +907,10 @@ impl Pila {
         // damage since the last frame sent stays to be found.
         let min_interval = {
             let memory = cast.memory.borrow();
+            if size.w <= 0 || size.h <= 0 || memory.size != (size.w as u32, size.h as u32) {
+                // Still negotiating the new size.
+                return;
+            }
             let period = Duration::from_secs(1) / memory.offered.1.max(1);
             memory.min_interval.unwrap_or(period)
         };
@@ -900,7 +984,8 @@ impl Pila {
         let renderer = &mut *renderer;
         let mut elements: Vec<PilaRenderElement> = Vec::new();
         if cast.cursor == CursorMode::Embedded && pointer_over {
-            elements = render::pointer_elements(renderer, input, cursor_theme, origin, scale);
+            elements =
+                render::pointer_elements(renderer, input, cursor_theme, Canvas { origin, scale });
         }
         match &view {
             View::Window(window) => {
@@ -912,15 +997,17 @@ impl Pila {
                 &input.scene,
                 name,
                 *geo,
-                area.loc,
-                scale,
+                Canvas {
+                    origin: area.loc,
+                    scale,
+                },
             )),
         }
 
         let tracker = cast
             .tracker
-            .get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
-        let changed = match crate::capture::damage_of(tracker, &elements, "portal") {
+            .get_or_insert_with(|| crate::capture::CaptureTracker::new(size, scale));
+        let changed = match tracker.damage(&elements, clear, "portal") {
             crate::capture::Damage::Rects(_) => true,
             crate::capture::Damage::Unchanged => false,
             crate::capture::Damage::Unknown => {
@@ -934,7 +1021,9 @@ impl Pila {
                 .as_ref()
                 .is_none_or(|sent| !sent.same_as(frame))
         });
-        if !changed && !cursor_moved {
+        // A picture: a change, or a frame sent again (`Resends`).
+        let picture = changed || cast.resends.owed();
+        if !picture && !cursor_moved {
             return;
         }
         // SAFETY: the stream is alive; the buffer is ours until queued.
@@ -948,6 +1037,7 @@ impl Pila {
             if changed {
                 cast.tracker = None;
             }
+            cast.resends.busy(changed);
             // Tried again a refresh later, then two, four, ... up to 16 (a
             // consumer stuck for good costs a few tries a second): it may
             // have given one back by then, and nothing else may change to
@@ -964,15 +1054,18 @@ impl Pila {
         unsafe { write_header(buffer, pts, cast.seq) };
         cast.seq += 1;
         if let Some(frame) = cursor_frame {
-            let new_image = cast
-                .cursor_sent
-                .as_ref()
-                .is_none_or(|sent| !sent.same_image(&frame));
+            // Again with a frame sent again: the consumer may have dropped
+            // the one that had it.
+            let new_image = cast.resends.owed()
+                || cast
+                    .cursor_sent
+                    .as_ref()
+                    .is_none_or(|sent| !sent.same_image(&frame));
             // SAFETY: dequeued, so ours to write until queued.
             unsafe { write_cursor_meta(buffer, &frame, new_image) };
             cast.cursor_sent = Some(frame);
         }
-        if !changed {
+        if !picture {
             // The pointer alone: no picture in it.
             // SAFETY: as above.
             unsafe {
@@ -987,6 +1080,7 @@ impl Pila {
         let source = Source::Elements {
             elements: &elements,
             clear,
+            transform: smithay::utils::Transform::Normal,
         };
         let dmabuf = match cast.memory.borrow().get(buffer) {
             Some(Memory::Dmabuf(dmabuf)) => Some(dmabuf.clone()),
@@ -1033,25 +1127,42 @@ impl Pila {
             // SAFETY: dequeued from this stream, whose buffers are the same.
             unsafe { stream.queue_raw_buffer(buffer) };
         };
+        // Every frame is drawn whole: one sent again, when the next is due
+        // (`Resends`), needs no change.
+        if cast.resends.sent(cast.memory.borrow().len()) {
+            self.retry_cast(cast, Instant::now() + min_interval);
+        }
         // A window off the screen (or covered) draws for the share: frame
-        // callbacks now, one window frame per frame sent
-        // (`Pila::send_capture_frames`, as screen captures do).
-        if let Some(window) = view.window() {
+        // callbacks now, one window frame per change sent
+        // (`Pila::send_capture_frames`, as screen captures do); a frame
+        // sent again asks for none.
+        if let Some(window) = view.window().filter(|_| changed) {
             self.send_capture_frames(window);
         }
         match copied {
             Ok(copied) => {
                 let wanted = cast.buffers.clone();
+                let ours = cast.buffers.clone();
                 self.when_copied(
                     copied,
                     move || wanted.get() == generation,
-                    move |_, result| queue(result.is_ok()),
+                    move |state, result| {
+                        // The change it carried wasn't sent: drawn whole
+                        // next time, as for a failure now (below).
+                        if result.is_err() {
+                            let casts = &mut state.screencast.casts;
+                            if let Some(cast) =
+                                casts.iter_mut().find(|c| Rc::ptr_eq(&c.buffers, &ours))
+                            {
+                                cast.tracker = None;
+                            }
+                        }
+                        queue(result.is_ok())
+                    },
                 );
             }
             Err(err) => {
-                if let CopyError::Render(err) = err {
-                    warn!(err, "portal: frame failed");
-                }
+                err.log("portal: a frame");
                 cast.tracker = None;
                 queue(false);
             }
@@ -1113,10 +1224,7 @@ impl Pila {
                 let named = self
                     .cursor_theme
                     .get(*icon, crate::scale::buffer_scale(scale));
-                Some(at_scale(
-                    named.image,
-                    scale.x / f64::from(named.scale.max(1)),
-                ))
+                at_scale(named.image, scale.x / f64::from(named.scale.max(1)))
             }
             CursorImageStatus::Surface(surface) => {
                 let hotspot = crate::cursor::surface_position(&self.cursor_status, pointer)
@@ -1133,11 +1241,17 @@ impl Pila {
 }
 
 /// `image` `factor` times as big: itself if that's its size.
-fn at_scale(image: Arc<CursorPixels>, factor: f64) -> Arc<CursorPixels> {
-    if (factor - 1.0).abs() < 1e-6 {
-        return image;
+fn at_scale(image: Arc<CursorPixels>, factor: f64) -> Option<Arc<CursorPixels>> {
+    // Checked before scaling, as an app's (`shm_cursor`): a theme's image
+    // as big as any (its files say 0x7fff) isn't scaled, nor sent.
+    let fits = |n: i32| (f64::from(n) * factor).round() <= f64::from(CURSOR_META_MAX);
+    if !fits(image.width) || !fits(image.height) {
+        return None;
     }
-    Arc::new(image.scaled(factor))
+    if (factor - 1.0).abs() < 1e-6 {
+        return Some(image);
+    }
+    Some(Arc::new(image.scaled(factor)))
 }
 
 /// A client's cursor surface as an image at `scale`, if its buffer is shm
@@ -1288,11 +1402,17 @@ unsafe fn write_cursor_meta(buffer: *mut pw::sys::pw_buffer, frame: &CursorFrame
         };
         let header = std::mem::size_of::<spa_meta_cursor>();
         let bitmap_header = std::mem::size_of::<spa_meta_bitmap>();
-        let bytes = (width * height * 4) as usize;
-        if header + bitmap_header + bytes > room || pixels.len() < bytes {
+        let bytes = usize::try_from(width)
+            .ok()
+            .zip(usize::try_from(height).ok())
+            .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(4));
+        let fits = bytes
+            .and_then(|bytes| (header + bitmap_header).checked_add(bytes))
+            .is_some_and(|total| total <= room);
+        let Some(bytes) = bytes.filter(|bytes| fits && pixels.len() >= *bytes) else {
             debug!(width, height, "portal: a cursor too big for its metadata");
             return;
-        }
+        };
         (*cursor).hotspot.x = hotspot.0;
         (*cursor).hotspot.y = hotspot.1;
         (*cursor).bitmap_offset = header as u32;
@@ -1362,8 +1482,8 @@ unsafe fn chunks<'a>(
 /// Write `pixels` (`w` by `h`) into a dequeued `buffer`'s memory and say so
 /// in its chunk.
 ///
-/// SAFETY: `buffer` is a dequeued buffer of a live stream mapped with
-/// `MAP_BUFFERS`.
+/// SAFETY: `buffer` is a dequeued buffer of a live stream, whose memory
+/// Pila mapped (`Buffers::add`) and still has: its generation unchanged.
 unsafe fn fill(
     buffer: *mut pw::sys::pw_buffer,
     pixels: &ReadBack<'_>,
@@ -1440,7 +1560,8 @@ fn new_stream(
                 return;
             };
             let mut info = VideoInfoRaw::new();
-            if info.parse(param).is_err() {
+            if let Err(err) = info.parse(param) {
+                warn!(%err, "portal: can't read the format negotiated: the share gets no buffers");
                 return;
             }
             let (width, height) = (info.size().width, info.size().height);
@@ -1453,9 +1574,13 @@ fn new_stream(
                     let picked = format_allocator
                         .borrow_mut()
                         .as_mut()
-                        .and_then(|a| a.pick_modifier((width, height), &candidates));
+                        .map(|a| a.pick_modifier((width, height), &candidates));
                     let modifiers = match picked {
-                        Some((modifier, _)) => Modifiers::Fixed(modifier),
+                        Some(Ok((modifier, _))) => Modifiers::Fixed(modifier),
+                        Some(Err(err)) => {
+                            debug!(%err, "portal: no dma-buf of the app's; shared memory");
+                            Modifiers::None
+                        }
                         None => Modifiers::None,
                     };
                     let ((w, h), fps) = format_memory.borrow().offered;
@@ -1471,11 +1596,15 @@ fn new_stream(
                     let planes = format_allocator
                         .borrow_mut()
                         .as_mut()
-                        .and_then(|a| a.pick_modifier((width, height), &[fixed]));
+                        .map(|a| a.pick_modifier((width, height), &[fixed]));
                     match planes {
-                        Some((modifier, planes)) => Kind::Dmabuf { modifier, planes },
+                        Some(Ok((modifier, planes))) => Kind::Dmabuf { modifier, planes },
+                        Some(Err(err)) => {
+                            warn!(%err, "portal: can't allocate the dma-bufs negotiated");
+                            return;
+                        }
                         None => {
-                            warn!("portal: can't allocate the dma-bufs negotiated");
+                            warn!("portal: dma-bufs negotiated with no allocator for them");
                             return;
                         }
                     }
@@ -1745,8 +1874,83 @@ fn buffers_param(width: u32, height: u32, kind: Kind) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// How many frames go, from one that may not reach the consumer until
+    /// none is owed, each sent again finding no buffer free first if
+    /// `busy`.
+    fn sent_until_none_owed(resends: &mut super::Resends, buffers: usize, busy: bool) -> usize {
+        let mut sent = 1;
+        while resends.sent(buffers) {
+            if busy {
+                resends.busy(false);
+            }
+            sent += 1;
+            assert!(sent < 100, "frames owed without end");
+        }
+        sent
+    }
+
+    #[test]
+    fn a_change_held_back_is_sent_again_once_per_buffer() {
+        let mut resends = super::Resends::default();
+        resends.busy(true);
+        assert_eq!(sent_until_none_owed(&mut resends, 4, false), 5);
+        assert!(!resends.owed());
+    }
+
+    #[test]
+    fn the_first_frame_is_sent_again_once_per_buffer() {
+        let mut resends = super::Resends::default();
+        resends.starting();
+        assert_eq!(sent_until_none_owed(&mut resends, 4, false), 5);
+        assert!(!resends.owed());
+    }
+
+    #[test]
+    fn nothing_held_back_owes_nothing() {
+        let mut resends = super::Resends::default();
+        assert!(!resends.sent(4), "a frame of a change that went at once");
+        // The pointer alone found no buffer free.
+        resends.busy(false);
+        assert!(!resends.sent(4));
+    }
+
+    /// A consumer falling behind again while the frames go again: they
+    /// aren't owed anew, or a still screen streams on.
+    #[test]
+    fn a_frame_sent_again_that_finds_no_buffer_owes_no_more() {
+        let mut resends = super::Resends::default();
+        resends.busy(true);
+        assert_eq!(
+            sent_until_none_owed(&mut resends, 4, true),
+            5,
+            "owed once, for the change held back"
+        );
+        // A new change held back is owed again.
+        resends.busy(true);
+        assert_eq!(sent_until_none_owed(&mut resends, 4, false), 5);
+    }
+
     use super::*;
     use crate::screencast_buffers::{format_modifiers, Negotiated};
+
+    /// A theme's cursor image bigger than the cursor metadata takes (as
+    /// big as an Xcursor file may say) is left out, not scaled or sent;
+    /// one that fits once scaled is scaled.
+    #[test]
+    fn a_named_cursor_too_big_for_its_metadata_is_left_out() {
+        let image = |side: i32| {
+            Arc::new(CursorPixels {
+                pixels: vec![0; (side * side * 4) as usize],
+                width: side,
+                height: side,
+                hotspot: (0, 0),
+            })
+        };
+        assert!(at_scale(image(CURSOR_META_MAX + 1), 1.0).is_none());
+        assert!(at_scale(image(100), 3.0).is_none());
+        let scaled = at_scale(image(100), 2.0).unwrap();
+        assert_eq!((scaled.width, scaled.height), (200, 200));
+    }
 
     /// A multi-plane buffer's chunks: emptied (no picture, apps keep the
     /// last one) for every plane, not the first alone, and filled for every

@@ -6,14 +6,10 @@ use crate::{
     Pila,
 };
 use smithay::{
-    backend::input::ButtonState,
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, GestureHoldBeginEvent,
-        GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
-        GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
-        GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
-        RelativeMotionEvent,
+        ButtonEvent, CursorIcon, CursorImageStatus, GrabStartData as PointerGrabStartData,
+        MotionEvent, PointerGrab, PointerInnerHandle,
     },
     output::Output,
     utils::{IsAlive, Logical, Point, Rectangle},
@@ -23,15 +19,18 @@ pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Pila>,
     pub window: Window,
     pub initial_window_location: Point<i32, Logical>,
-    /// Where the window snaps if released now (pointer at an output edge).
-    pub snap: Option<SnapTarget>,
+    /// Where the window snaps if released now (pointer at an output edge),
+    /// and on which output: the pointer's, not the one most of the window
+    /// is on (none, hanging below the bottom edge by its title bar).
+    pub snap: Option<(SnapTarget, Output)>,
     /// The pointer moved since the grab started. The press that started a
     /// modifier or title bar drag reaches the grab after it's installed; only
     /// a press after some motion means a release was lost.
     pub moved: bool,
-    /// The window is maximized, fullscreen or snapped: it's restored (and
-    /// starts following the pointer) only once the pointer has moved
-    /// `RESTORE_DISTANCE` from where the grab started.
+    /// The window is maximized, fullscreen or snapped, when the grab started
+    /// or since (a binding, its app): it's restored (and starts following
+    /// the pointer) only once the pointer has moved `RESTORE_DISTANCE` from
+    /// where it was then (`start_data`'s location).
     pub restore_on_drag: bool,
     /// A move the client asked for on a press (Qt's title bars do): its
     /// window keeps the pointer, and gets the motion and the release, until
@@ -54,7 +53,8 @@ pub struct MoveOrigin {
     pub output: Option<Output>,
     /// The size and place a maximize goes back to.
     pub restore: Option<Rectangle<i32, Logical>>,
-    /// The side it was snapped to, and the size and place it had before.
+    /// The side it was snapped to (before fullscreen, if it was fullscreen),
+    /// and the size and place it had before.
     pub snapped: Option<(Side, Rectangle<i32, Logical>)>,
 }
 
@@ -64,10 +64,7 @@ impl MoveSurfaceGrab {
     /// or snaps again, keeping what it goes back to.
     fn put_back(&mut self, data: &mut Pila) {
         self.cancelled = true;
-        self.snap = None;
-        if data.snap_preview.take().is_some() {
-            data.queue_redraw();
-        }
+        self.forget_snap_target(data);
         // Still waiting for the pointer to move far enough: nothing changed.
         if self.restore_on_drag {
             return;
@@ -83,14 +80,29 @@ impl MoveSurfaceGrab {
             if let Some(restore) = self.origin.restore {
                 set_restore_geometry(window, restore);
             }
+            if self.origin.snapped.is_some() {
+                crate::snap::set_snap_under_fullscreen(window, self.origin.snapped);
+            }
         } else if let Some((side, before)) = self.origin.snapped {
-            // Where it was before, as snapping remembers where it is.
-            data.map_window(window.clone(), before.loc, true);
-            data.snap_window(window, side);
+            // Its output, unless that's gone meanwhile: then the one it's on.
+            let output = (self.origin.output.as_ref())
+                .filter(|output| data.space.outputs().any(|o| o == *output))
+                .cloned();
+            data.snap_window_on(window, side, output.as_ref());
+            crate::snap::map_snap_restore_geometry(window, |rect| *rect = before);
         } else {
-            data.map_window(window.clone(), self.origin.location, true);
+            let focused = data.focused_window().as_ref() == Some(window);
+            data.map_window(window.clone(), self.origin.location, focused);
             data.keep_transients_above(window);
             data.x11_window_moved(window);
+        }
+    }
+
+    /// Released now, the window doesn't snap: no preview.
+    fn forget_snap_target(&mut self, data: &mut Pila) {
+        self.snap = None;
+        if data.snap_preview.take().is_some() {
+            data.queue_redraw();
         }
     }
 }
@@ -140,6 +152,8 @@ const RESTORE_DISTANCE: f64 = 8.0;
 const CLIENT_MOVE_DISTANCE: f64 = 1.0;
 
 impl PointerGrab<Pila> for MoveSurfaceGrab {
+    super::pass_on_to_pointer!();
+
     fn motion(
         &mut self,
         data: &mut Pila,
@@ -154,17 +168,23 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
                 return;
             }
         }
+        let from = handle.current_location();
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
         if std::mem::take(&mut self.keeps_pointer) {
             // A drag: the move took the pointer, and shows its cursor.
             data.set_cursor(CursorImageStatus::Named(CursorIcon::Grabbing));
         }
-        // Minimized, moved to another workspace or closed meanwhile: the
-        // move is over (and must not map the window again).
-        if !self.window.alive() || data.space.element_location(&self.window).is_none() {
+        if super::window_left(&self.window, data) {
             handle.unset_grab(self, data, event.serial, event.time, true);
             return;
+        }
+        // Filled or snapped since the last motion (a binding, a taskbar, its
+        // app): dragged from here as one that was from the start.
+        if !self.restore_on_drag && !self.cancelled && crate::snap::is_placed(&self.window) {
+            self.restore_on_drag = true;
+            self.start_data.location = from;
+            self.forget_snap_target(data);
         }
         if std::mem::take(&mut data.input.cancel_drag) && !self.cancelled {
             self.put_back(data);
@@ -196,36 +216,31 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
             event.location,
             (self.initial_window_location.to_f64() + delta).to_i32_round(),
         );
-        data.map_window(self.window.clone(), new_location, true);
+        let focused = data.focused_window().as_ref() == Some(&self.window);
+        data.map_window(self.window.clone(), new_location, focused);
         data.keep_transients_above(&self.window);
         data.x11_window_moved(&self.window);
 
         // At an output edge: preview where the window would snap (not one
         // that can't change size).
         let target = data
-            .output_geometry_at(event.location)
-            .and_then(|output| edge_target(output, event.location))
+            .output_at(event.location)
+            .and_then(|output| {
+                let geometry = data.space.output_geometry(&output)?;
+                Some((edge_target(geometry, event.location)?, output))
+            })
             .filter(|_| crate::fill::resizable(&self.window));
         if target != self.snap {
             tracing::debug!(?target, location = ?event.location, "move grab: snap target changed");
-            self.snap = target;
-            data.snap_preview = target.and_then(|t| data.snap_target_rect(&self.window, t));
+            self.snap = target.clone();
+            data.snap_preview = target
+                .and_then(|(target, output)| data.snap_target_rect(&self.window, target, &output));
             if let Some(rect) = data.snap_preview {
                 data.snap_preview_buffer
                     .update(rect.size, data.config.colors.snap_preview);
             }
             data.queue_redraw();
         }
-    }
-
-    fn relative_motion(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        focus: Option<(crate::focus::PointerFocus, Point<f64, Logical>)>,
-        event: &RelativeMotionEvent,
-    ) {
-        handle.relative_motion(data, focus, event);
     }
 
     fn button(
@@ -237,110 +252,21 @@ impl PointerGrab<Pila> for MoveSurfaceGrab {
         handle.button(data, event);
         tracing::debug!(button = event.button, state = ?event.state, snap = ?self.snap, "move grab: button");
 
-        // End the grab when the button that started it is released
-        // (left for client moves, left or right for modifier drags). A new
-        // press of that button means its release got lost (nested: released
-        // over the host window's own title bar), so that ends it too.
-        let pressed_again = self.moved
-            && event.state == ButtonState::Pressed
-            && event.button == self.start_data.button;
-        if pressed_again || !handle.current_pressed().contains(&self.start_data.button) {
+        if super::start_button_done(&self.start_data, self.moved, handle, event) {
             // No more buttons are pressed, release the grab (snapping the
             // window if it was dropped at an output edge).
-            if let Some(target) = self.snap.take() {
-                data.apply_snap_target(&self.window, target);
+            // Not a window minimized, parked or closed meanwhile: dropped
+            // where it isn't shown, it isn't snapped or maximized there. Nor
+            // one filled or snapped meanwhile, which stays so (snapped to the
+            // same side again, it would go back).
+            let dragged = self.window.alive()
+                && data.space.element_location(&self.window).is_some()
+                && !crate::snap::is_placed(&self.window);
+            if let Some((target, output)) = self.snap.take().filter(|_| dragged) {
+                data.apply_snap_target(&self.window, target, &output);
             }
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
-    }
-
-    fn axis(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        details: AxisFrame,
-    ) {
-        handle.axis(data, details)
-    }
-
-    fn frame(&mut self, data: &mut Pila, handle: &mut PointerInnerHandle<'_, Pila>) {
-        handle.frame(data);
-    }
-
-    fn gesture_swipe_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeBeginEvent,
-    ) {
-        handle.gesture_swipe_begin(data, event)
-    }
-
-    fn gesture_swipe_update(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeUpdateEvent,
-    ) {
-        handle.gesture_swipe_update(data, event)
-    }
-
-    fn gesture_swipe_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureSwipeEndEvent,
-    ) {
-        handle.gesture_swipe_end(data, event)
-    }
-
-    fn gesture_pinch_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchBeginEvent,
-    ) {
-        handle.gesture_pinch_begin(data, event)
-    }
-
-    fn gesture_pinch_update(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchUpdateEvent,
-    ) {
-        handle.gesture_pinch_update(data, event)
-    }
-
-    fn gesture_pinch_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GesturePinchEndEvent,
-    ) {
-        handle.gesture_pinch_end(data, event)
-    }
-
-    fn gesture_hold_begin(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureHoldBeginEvent,
-    ) {
-        handle.gesture_hold_begin(data, event)
-    }
-
-    fn gesture_hold_end(
-        &mut self,
-        data: &mut Pila,
-        handle: &mut PointerInnerHandle<'_, Pila>,
-        event: &GestureHoldEndEvent,
-    ) {
-        handle.gesture_hold_end(data, event)
-    }
-
-    fn start_data(&self) -> &PointerGrabStartData<Pila> {
-        &self.start_data
     }
 
     fn unset(&mut self, data: &mut Pila) {

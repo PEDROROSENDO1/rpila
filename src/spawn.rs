@@ -152,17 +152,18 @@ impl Pila {
     /// They also wait for Pila to serve the portal (`start_portal`): an app
     /// among them could start xdg-desktop-portal, which reads what a backend
     /// offers when it starts.
-    pub fn start_session(&mut self, commands: Vec<String>) {
-        self.pending_startup = commands;
-        self.startup_waits = u8::from(self.start_portal()) + u8::from(self.export_environment());
+    pub fn start_session(&mut self, autostart: Vec<String>, command: Option<String>) {
+        self.pending_startup = autostart;
+        self.pending_command = command;
+        self.startup_waits =
+            u8::from(self.start_portal()) + u8::from(self.export_environment(true));
         if self.startup_waits == 0 {
             self.run_pending_startup();
         }
     }
 
     /// One of the things the startup commands wait for is done
-    /// (`start_session`); the last one starts them. Later calls (an export
-    /// after a reload) find nothing waiting.
+    /// (`start_session`); the last one starts them.
     pub(crate) fn startup_step_done(&mut self) {
         self.startup_waits = self.startup_waits.saturating_sub(1);
         if self.startup_waits == 0 {
@@ -170,14 +171,19 @@ impl Pila {
         }
     }
 
-    /// The startup programs still waiting, if any (`start_session`). The
-    /// first call is when the session is ready: the environment is exported
-    /// (or that timed out), so systemd hears it now (`sd_notify::ready`, once)
-    /// and starts `graphical-session.target` with it.
+    /// The startup programs still waiting, if any (`start_session`): the
+    /// autostart ones, then `-c`'s, the one `--quit-with-command` quits with.
+    /// Spawned in that order, which doesn't make their surfaces map in it: a
+    /// bar's exclusive zone may come after the command's first window.
+    /// The first call is when the session is ready: the environment is
+    /// exported (or that timed out), so systemd hears it now
+    /// (`sd_notify::ready`, once) and starts `graphical-session.target` with it.
     fn run_pending_startup(&mut self) {
         crate::sd_notify::ready();
         for command in std::mem::take(&mut self.pending_startup) {
-            // `-c`'s, the only one then, under `--quit-with-command`.
+            self.spawn(&command);
+        }
+        if let Some(command) = self.pending_command.take() {
             let quits = self.quit_with == QuitWith::Waiting;
             self.spawn_as(&command, quits);
         }
@@ -199,7 +205,7 @@ impl Pila {
     /// follows when it's done or after `EXPORT_TIMEOUT`. Returns false if
     /// nothing was started. A reload that changes `[environment]` or
     /// `[cursor]`'s theme or size exports again (nothing then waits for it).
-    pub(crate) fn export_environment(&mut self) -> bool {
+    pub(crate) fn export_environment(&mut self, startup: bool) -> bool {
         if !self.backend.as_ref().is_some_and(Backend::is_session) {
             return false;
         }
@@ -211,23 +217,38 @@ impl Pila {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
         let systemd = is_user_bus(&bus, &runtime.to_string_lossy());
         let vars = self.exported_env();
-
+        // Exports run one at a time, and one overtaken by a newer reload's
+        // is skipped: the bus ends with the latest, never an older one.
+        static EXPORTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let started = self.off_loop(
             "pila-dbus-env",
-            move || crate::session_bus::export(&bus, systemd, &vars, EXPORT_TIMEOUT),
+            move || {
+                use crate::sync::Locked;
+                let _one_at_a_time = EXPORTING.locked();
+                if STARTED.load(std::sync::atomic::Ordering::Relaxed) > generation {
+                    return Ok(false);
+                }
+                crate::session_bus::export(&bus, systemd, &vars, EXPORT_TIMEOUT).map(|()| true)
+            },
             move |state, result| {
                 match result {
-                    Ok(()) => info!(systemd, "exported the environment to the session bus"),
+                    Ok(true) => info!(systemd, "exported the environment to the session bus"),
+                    Ok(false) => debug!("an export overtaken by a newer one: skipped"),
                     Err(err) => warn!(err, "can't export the environment"),
                 }
-                state.startup_step_done();
+                // Only the startup's is a step the startup programs wait for.
+                if startup {
+                    state.startup_step_done();
+                }
             },
         );
-        if !started {
-            return false;
+        if !started || !startup {
+            return started;
         }
         let timeout = Timer::from_duration(EXPORT_TIMEOUT);
-        let _ = self.loop_handle.insert_source(timeout, |_, _, state| {
+        let inserted = self.loop_handle.insert_source(timeout, |_, _, state| {
             // Still waiting (for the export, or another step), with programs
             // to start or not: systemd still has to hear the session's ready.
             if state.startup_waits > 0 {
@@ -237,6 +258,12 @@ impl Pila {
             }
             TimeoutAction::Drop
         });
+        // Without it, a bus that never answers would hold the session back.
+        if let Err(err) = inserted {
+            warn!(err = %err.error, "can't time the wait for the session bus; starting now");
+            self.startup_waits = 0;
+            self.run_pending_startup();
+        }
         true
     }
 
@@ -423,18 +450,17 @@ impl Pila {
         if !self.config.tool_configs || !crate::config::is_example_command(command) {
             return command.to_string();
         }
+        // Written at startup, or after the reload that turned them on, off
+        // the event loop (`apply_config`): not yet, as written.
         let colors = self.config.colors;
-        let dir = self
-            .tool_configs_dir
-            .get_or_init(|| crate::tool_configs::prepare_for_session(&colors));
-        let Some(dir) = dir else {
+        let Some(Some(dir)) = self.tool_configs_dir.get() else {
             return command.to_string();
         };
         let run = crate::tool_configs::with_configs(
             command,
             dir,
             &colors,
-            crate::tool_configs::user_has_config,
+            crate::tool_configs::user_has_any,
         );
         if run != command {
             debug!(command = run.as_str(), "with Pila's tool configs");

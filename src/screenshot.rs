@@ -11,6 +11,7 @@
 //! on a thread, into `$XDG_RUNTIME_DIR/pila-screenshots` (the last
 //! `SCREENSHOTS_KEPT` kept); the app gets its `file://` URI.
 
+use crate::render::Canvas;
 use std::path::{Path, PathBuf};
 
 use smithay::{
@@ -136,17 +137,13 @@ impl Pila {
                 elements.extend(crate::capture::window_elements(renderer, window, scale))
             }
             None => {
-                for (name, geo) in &shown {
-                    elements.extend(render::output_elements(
-                        renderer,
-                        blur,
-                        &input.scene,
-                        name,
-                        *geo,
-                        origin,
-                        scale,
-                    ));
-                }
+                elements.extend(render::layout_elements(
+                    renderer,
+                    blur,
+                    &input.scene,
+                    &shown,
+                    Canvas { origin, scale },
+                ));
             }
         }
         let pixels = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -159,6 +156,7 @@ impl Pila {
             Source::Elements {
                 elements: &elements,
                 clear,
+                transform: smithay::utils::Transform::Normal,
             },
             Fourcc::Abgr8888,
             // Memory of its own, new: its pages fault in as it's written.
@@ -182,7 +180,7 @@ impl Pila {
             || true,
             move |_, result| {
                 if let Err(err) = result {
-                    failed(err);
+                    warn!(%err, "portal: the screenshot failed");
                     return reply.send(Err(Refused::Failed));
                 }
                 let pixels = std::mem::take(&mut *pixels.locked());
@@ -216,14 +214,6 @@ impl Pila {
             bounds.size.to_f64(),
             Scale::from(scale),
         ))
-    }
-}
-
-/// A screenshot's drawing or reading back failed: logged.
-fn failed(err: crate::capture::CopyError) {
-    match err {
-        crate::capture::CopyError::Render(err) => warn!(err, "portal: the screenshot failed"),
-        _ => warn!("portal: the screenshot failed"),
     }
 }
 

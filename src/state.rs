@@ -23,6 +23,7 @@ use smithay::{
             self, generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDefaultMode,
         wayland_server::{
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
             Display, DisplayHandle, Resource,
@@ -39,6 +40,7 @@ use smithay::{
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         session_lock::SessionLockManagerState,
         shell::{
+            kde::decoration::KdeDecorationState,
             wlr_layer::WlrLayerShellState,
             xdg::{decoration::XdgDecorationState, XdgShellState},
         },
@@ -92,9 +94,12 @@ pub struct Pila {
 
     /// Xwayland and its window manager (`xwayland.rs`).
     pub xwayland: crate::xwayland::XwaylandState,
-    /// The startup commands, held back until the session bus has pila's
-    /// environment (`export_environment`).
+    /// `autostart`'s commands, held back until the session bus has pila's
+    /// environment (`export_environment`; `start_session`).
     pub pending_startup: Vec<String>,
+    /// `-c`'s command, held back with them and started after them: the one
+    /// `--quit-with-command` quits with (`run_pending_startup`).
+    pub pending_command: Option<String>,
     /// What the startup commands still wait for: the environment's export,
     /// the portal's bus name (`start_session`).
     pub startup_waits: u8,
@@ -169,6 +174,9 @@ pub struct Pila {
     /// window's size or title bar, a layer surface; `pointer_focus.rs`):
     /// checked once the iteration is over (`refresh_stale_pointer_focus`).
     pub pointer_focus_stale: bool,
+    /// Whether a panel of Pila's was over the pointer
+    /// (`Pila::panel_over_pointer_changed`).
+    pub panel_over_pointer: bool,
     /// The window that last had keyboard focus (`SeatHandler::focus_changed`),
     /// so a focus change redraws only the window losing focus and the one
     /// gaining it.
@@ -345,8 +353,9 @@ pub struct InputState {
     /// The configured keymap as text, kept while a virtual keyboard's is in
     /// place; reset when the keyboard config is applied.
     pub configured_keymap: Option<smithay::input::keyboard::KeymapFile>,
-    /// Pointer buttons whose press only woke the monitors: their release
-    /// isn't forwarded either.
+    /// Pointer buttons held whose press Pila took (it woke the monitors, or
+    /// went to a panel or the overview): their release isn't forwarded
+    /// either.
     pub suppressed_buttons: HashSet<u32>,
     /// A right press that closed the window menu, waiting to be replayed
     /// (`window_menu.rs`): whether its release came meanwhile (a quick
@@ -365,8 +374,15 @@ pub struct InputState {
     /// The last pointer button press: a client may ask for the window menu
     /// with its serial after the release (`window_menu::recent_press`).
     pub last_press: Option<crate::window_menu::LastPress>,
+    /// The client holding the keyboard, and the serial it got it with from
+    /// another (or from none): moves among its own surfaces, as from its
+    /// menu back to its window, keep it (`Pila::keyboard_entered`).
+    pub keyboard_client: Option<(
+        smithay::reexports::wayland_server::backend::ClientId,
+        Serial,
+    )>,
     /// A modifier key pressed alone, which runs its tap binding when
-    /// released if nothing else happened before (`Config::tap_action`).
+    /// released if nothing else happened before (`Config::tap_binding`).
     pub mod_tap: Option<ModTap>,
     /// A Super tap waiting to see whether a second Super tap follows within
     /// the double-tap window (`input.rs`).
@@ -377,26 +393,40 @@ pub struct InputState {
     /// Mouse wheel bindings: when one last ran on each axis, for
     /// `wheel-binding-cooldown`.
     pub wheel_ran: [Option<std::time::Instant>; 2],
-    /// The binding running again while its key is held (`input.rs`).
-    pub binding_repeat: Option<BindingRepeat>,
-    /// Set while a repeat runs its action, which may stop the repeat
-    /// (`stop_binding_repeat` leaves the timer to end itself then).
-    pub repeat_firing: bool,
-    /// The repeat was stopped while it ran its action.
-    pub repeat_stopped: bool,
+    /// The key repeating while it's held (`input.rs`).
+    pub repeat: Option<KeyRepeat>,
+    /// Whether the repeat is running its action, which may stop the repeat.
+    pub repeat_firing: RepeatFiring,
     /// The last menu that took a grab: `dismiss_popup_grab` ends it whole,
     /// as its popups go, not when the app gets to destroy them.
-    pub menu_grab: Option<smithay::desktop::PopupGrab<Pila>>,
-    /// That menu has the pointer only, opened while an input method held
-    /// the keyboard (`handlers/xdg_shell.rs`): `dismiss_popup_grab` closes
-    /// it, wherever it is.
-    pub menu_pointer_only: bool,
+    pub menu_grab: Option<MenuGrab>,
 }
 
-/// A binding with `repeat = true` whose key is held: its keycode and the
-/// timer that runs it again.
-pub struct BindingRepeat {
+/// A key's repeat, as its timer runs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatFiring {
+    #[default]
+    Idle,
+    /// Running it: `stop_repeat` leaves the timer to end itself.
+    Running,
+    /// Stopped while running it.
+    Stopped,
+}
+
+/// A menu's grab, and whether it has the pointer only.
+pub struct MenuGrab {
+    pub grab: smithay::desktop::PopupGrab<Pila>,
+    /// Opened while an input method held the keyboard
+    /// (`handlers/xdg_shell.rs`), until its pointer grab ends:
+    /// `dismiss_popup_grab` closes it, wherever it is.
+    pub pointer_only: bool,
+}
+
+/// A held key repeating: its keycode, whether its client gets the repeats
+/// (else it's Pila's: a binding's, the overview's), and the timer.
+pub struct KeyRepeat {
     pub keycode: Keycode,
+    pub for_client: bool,
     pub timer: calloop::RegistrationToken,
 }
 
@@ -413,6 +443,8 @@ pub struct ModTap {
 /// (e.g. launcher), two taps toggle the overview.
 pub struct PendingSuperTap {
     pub action: crate::config::Action,
+    /// Whether the binding runs on the lock screen (`Binding::when_locked`).
+    pub when_locked: bool,
     pub serial: smithay::utils::Serial,
     /// `Some` while waiting for the 2nd press; `None` once the 2nd Super
     /// press has armed the double-tap.
@@ -431,6 +463,7 @@ pub struct Protocols {
     pub data_device: DataDeviceState,
     pub primary_selection: PrimarySelectionState,
     pub xdg_decoration: XdgDecorationState,
+    pub kde_decoration: KdeDecorationState,
     pub xdg_activation: XdgActivationState,
     pub cursor_shape: CursorShapeManagerState,
     /// Its global is created by the backend, which knows the render device
@@ -479,6 +512,7 @@ impl Pila {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let kde_decoration_state = KdeDecorationState::new::<Self>(&dh, KdeDefaultMode::Server);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         let dmabuf_state = DmabufState::new();
@@ -577,8 +611,11 @@ impl Pila {
                 ),
             );
         }
-        if kb.numlock {
-            if let Some(keyboard) = seat.get_keyboard() {
+        if let Some(keyboard) = seat.get_keyboard() {
+            // Pila repeats held keys (`input.rs`): clients binding wl_seat 10
+            // get a rate of 0 and leave it to Pila; older ones repeat them.
+            keyboard.set_compositor_side_repeat(true);
+            if kb.numlock {
                 // No client yet to tell; keyboards connected later take the
                 // LEDs from the seat (`udev/input.rs`).
                 lock_num_lock(&keyboard);
@@ -613,6 +650,7 @@ impl Pila {
                 data_device: data_device_state,
                 primary_selection: primary_selection_state,
                 xdg_decoration: xdg_decoration_state,
+                kde_decoration: kde_decoration_state,
                 xdg_activation: xdg_activation_state,
                 cursor_shape: cursor_shape_state,
                 dmabuf: dmabuf_state,
@@ -632,6 +670,7 @@ impl Pila {
             outputs: Default::default(),
             xwayland: crate::xwayland::XwaylandState::new(xwayland_shell_state),
             pending_startup: Vec::new(),
+            pending_command: None,
             startup_waits: 0,
             children: Vec::new(),
             quit_with: crate::spawn::QuitWith::Nothing,
@@ -657,6 +696,7 @@ impl Pila {
             hidden_frame_timer: false,
             hidden_frames_dirty: false,
             pointer_focus_stale: false,
+            panel_over_pointer: false,
             last_focused: None,
             commit_pacing: Default::default(),
             toplevel_management: Default::default(),
@@ -901,6 +941,7 @@ impl Pila {
         self.drop_lock_surface(output);
         self.drop_ripple_on(output);
         self.share_picker_output_removed(output);
+        self.close_window_menu();
 
         if let Some(pointer) = self.seat.get_pointer() {
             let pos = pointer.current_location();
@@ -908,20 +949,7 @@ impl Pila {
                 // The pointer jumps: a window's move or resize would take the
                 // jump for a drag (a resize hundreds of pixels wide). It ends
                 // where the window is, which goes onto an output below.
-                let window_grab = pointer
-                    .with_grab(|_, grab| {
-                        grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
-                            .is_some()
-                            || grab
-                                .downcast_ref::<crate::grabs::ResizeSurfaceGrab>()
-                                .is_some()
-                    })
-                    .unwrap_or(false);
-                if window_grab {
-                    let time = smithay::backend::input::InputTime::now();
-                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                    pointer.unset_grab(self, serial, time);
-                }
+                self.end_move_or_resize();
                 if let Some(geo) = self.output_geometry_at(pos) {
                     pointer.set_location((geo.loc + geo.size.downscale(2).to_point()).to_f64());
                 }
@@ -1009,11 +1037,13 @@ impl Pila {
                     self.x11_window_moved(&window);
                 }
             }
-            map_restore_geometry(&window, |rect| {
+            let recenter = |rect: &mut Rectangle<i32, Logical>| {
                 if !on_an_output(&self.space, *rect) {
                     rect.loc = centered_location(area, rect.size, bar);
                 }
-            });
+            };
+            map_restore_geometry(&window, recenter);
+            crate::snap::map_snap_restore_geometry(&window, recenter);
         }
         self.refit_to_usable_area();
         // Where those that left an output went (`windows_return.rs`): once
@@ -1119,8 +1149,7 @@ impl Pila {
     }
 
     /// If a menu holds a popup grab, dismiss its popups and release the
-    /// keyboard grab. The pointer grab ends itself once the client destroys
-    /// the dismissed popups. A menu opened while an input method held the
+    /// keyboard's and the pointer's grabs. A menu opened while an input method held the
     /// keyboard has the pointer only (`handlers/xdg_shell.rs`).
     pub fn dismiss_popup_grab(&mut self) {
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -1131,9 +1160,14 @@ impl Pila {
         // A pointer-only menu may be another surface's than the keyboard's (a
         // panel's, while the keyboard is on a window): its grab knows its
         // popups, and the focused surface's aren't its.
-        if std::mem::take(&mut self.input.menu_pointer_only) && pointer_grab {
-            if let Some(mut menu) = self.input.menu_grab.take().filter(|m| !m.has_ended()) {
-                menu.ungrab(PopupUngrabStrategy::All);
+        let pointer_only = self
+            .input
+            .menu_grab
+            .as_ref()
+            .is_some_and(|m| m.pointer_only);
+        if pointer_only && pointer_grab {
+            if let Some(mut menu) = self.input.menu_grab.take().filter(|m| !m.grab.has_ended()) {
+                menu.grab.ungrab(PopupUngrabStrategy::All);
                 // Ended now, as below, not at the next pointer event.
                 self.end_finished_popup_grab();
                 return;
@@ -1159,8 +1193,8 @@ impl Pila {
         // destroyed its menus (one slow to, or that never does, kept it with
         // no menu left, and the next click went to it).
         if let Some(mut menu) = self.input.menu_grab.take() {
-            if !menu.has_ended() {
-                menu.ungrab(PopupUngrabStrategy::All);
+            if !menu.grab.has_ended() {
+                menu.grab.ungrab(PopupUngrabStrategy::All);
             }
         }
         if pointer_grab {
@@ -1199,7 +1233,9 @@ impl Pila {
         }
         // The pointer's menu grab is over (here, or by a click outside it):
         // the keyboard's too, which Smithay would only end at the next key.
-        self.input.menu_pointer_only = false;
+        if let Some(menu) = &mut self.input.menu_grab {
+            menu.pointer_only = false;
+        }
         if self.keyboard_popup_grab() {
             if let Some(keyboard) = self.seat.get_keyboard() {
                 keyboard.unset_grab(self);
@@ -1253,6 +1289,19 @@ impl Pila {
         })
     }
 
+    /// End a window's move or resize, if one is under way, where the window
+    /// is: the outputs changed under it, and the pointer's next place would
+    /// be taken for a drag.
+    pub(crate) fn end_move_or_resize(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if self.moving_or_resizing() {
+            let time = smithay::backend::input::InputTime::now();
+            pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), time);
+        }
+    }
+
     pub fn begin_move(
         &mut self,
         window: Window,
@@ -1300,7 +1349,9 @@ impl Pila {
             fill: fill_state(&window),
             output: self.window_output(&window),
             restore: restore_geometry(&window),
-            snapped: crate::snap::snapped_side(&window).zip(crate::snap::snapped_from(&window)),
+            snapped: crate::snap::snapped_side(&window)
+                .zip(crate::snap::snapped_from(&window))
+                .or_else(|| crate::snap::snap_under_fullscreen(&window)),
         };
         let grab = MoveSurfaceGrab {
             start_data,
@@ -1349,7 +1400,8 @@ impl Pila {
                 CASCADE_STEP / 2
             };
             let loc = Point::from((at.x as i32 - width / 2, at.y as i32 - y_offset));
-            self.map_window(window.clone(), loc, true);
+            let focused = self.focused_window().as_ref() == Some(window);
+            self.map_window(window.clone(), loc, focused);
             self.keep_transients_above(window);
             self.x11_window_moved(window);
         } else if let Some(before) = crate::snap::snapped_from(window) {
@@ -1375,8 +1427,6 @@ impl Pila {
         if is_filled(&window) || self.is_locked() || self.moving_or_resizing() {
             return;
         }
-        // A resized window isn't snapped anymore.
-        self.forget_snap(&window);
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
@@ -1389,10 +1439,9 @@ impl Pila {
             return;
         }
 
-        let size = window.geometry().size;
-
-        let grab =
-            ResizeSurfaceGrab::start(start_data, window, edges, Rectangle::new(location, size));
+        let rect = Rectangle::new(location, window.geometry().size);
+        let snapped = self.snapped(&window);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, snapped);
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After set_grab: clearing the focus resets the cursor to the default.
         self.set_cursor(CursorImageStatus::Named(edges.cursor_icon()));
@@ -1460,6 +1509,7 @@ impl Pila {
         // Every iteration, after the commits applied above: a window opened,
         // closed or raised under a pointer that doesn't move tells the apps
         // at once, not at the next motion (`pointer_focus.rs`).
+        self.panel_over_pointer_changed();
         if self.pointer_focus_stale {
             self.defer_redraws(Self::refresh_stale_pointer_focus);
         }
@@ -1618,9 +1668,16 @@ impl Pila {
                     self.snap_toward(&window, dir);
                 }
             }
+            // The focused window's size, else the window minimized last.
             Action::Restore => {
-                if let Some(window) = self.focused_window() {
-                    self.restore_window_size(&window);
+                let focused = self.focused_window();
+                let restored = focused
+                    .as_ref()
+                    .is_some_and(|window| self.restore_window_size(window));
+                // Nothing over a fullscreen window (a game).
+                let fullscreen = focused.is_some_and(|window| fill_state(&window).1);
+                if !restored && !fullscreen {
+                    self.restore_last_minimized();
                 }
             }
             Action::MoveWindow(x, y) => {

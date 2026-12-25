@@ -21,6 +21,19 @@
 #   PILA_BIN=<path> scripts/tty [...]  another binary, such as an installed one
 set -euo pipefail
 
+# Paths given (a config, PILA_BIN) are where it's run from; it works from the
+# checkout's root.
+started_in=$PWD
+from_start() {
+    case "$1" in
+        /* | '') printf '%s' "$1" ;;
+        *) printf '%s' "$started_in/$1" ;;
+    esac
+}
+case "${PILA_BIN:-}" in
+    */*) PILA_BIN=$(from_start "$PILA_BIN") ;;
+esac
+
 cd "$(dirname "$0")/.."
 
 bin=target/release/pila
@@ -32,11 +45,12 @@ if [ "${1:-}" = "--debug" ]; then
 fi
 config_args=()
 if [ $# -gt 0 ] && [ "$1" != "--" ]; then
-    if [ ! -f "$1" ]; then
-        echo "config $1 not found" >&2
+    config=$(from_start "$1")
+    if [ ! -f "$config" ]; then
+        echo "config $config not found" >&2
         exit 1
     fi
-    config_args=(--config "$1")
+    config_args=(--config "$config")
     shift
 fi
 pila_args=()
@@ -46,18 +60,13 @@ if [ "${1:-}" = "--" ]; then
 fi
 
 bin="${PILA_BIN:-$bin}"
-if [ ! -x "$bin" ]; then
-    echo "$bin not found; build it first: $build, or set PILA_BIN" >&2
+# A build older than the sources would test old code without saying so.
+fresh=0
+scripts/stale-build --require "$bin" "$build" || fresh=$?
+if [ "$fresh" -ne 0 ] && [ "$fresh" -ne 1 ]; then
     exit 1
 fi
-# A build older than the sources would test old code without saying so. A binary
-# given by hand isn't this checkout's.
-newer=""
-if [ -z "${PILA_BIN:-}" ]; then
-    newer="$(scripts/stale-build "$bin" || true)"
-fi
-if [ -n "$newer" ]; then
-    echo "$bin is older than the sources (e.g. $newer); rebuild it: $build" >&2
+if [ "$fresh" -eq 1 ]; then
     if [ -t 0 ]; then
         read -r -p "Run the old build anyway? [y/N] " answer
         case "$answer" in

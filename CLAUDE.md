@@ -4,18 +4,18 @@
 
 A daily-driver **stacking** Wayland compositor (crate/binary name `pila`) written in **Rust**
 on **Smithay**'s main branch (a git dependency pinned to a `rev` in `Cargo.toml`, as
-cosmic-comp does: 0.7.0, the last release, is from June 2025; for now from Pila's fork,
+cosmic-comp does: 0.7.1, the last release, is from Dec 2026; for now from Pila's fork,
 `igalmarino/smithay`, branch `pila`: a rev of Smithay's plus the fixes `Cargo.toml` lists).
 
-Two more files go with this one: `tests/CLAUDE.md` (how the integration tests work) and
-`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video, `scripts/install`, `scripts/report`);
-read the one for the directory before working in `tests/` or `scripts/`. Releases and packaging are in the
-`release` skill (`.claude/skills/release`). `AGENTS.md` inlines this file for other agents
+Three more files go with this one: `tests/CLAUDE.md` (how the integration tests work),
+`scripts/CLAUDE.md` (`scripts/check`, `scripts/apps`, the demo video, `scripts/install`, `scripts/report`)
+and `settings/CLAUDE.md` (the settings app); read the one for the directory before working there. Releases and packaging are in the
+`release` skill. `AGENTS.md` inlines this file for other agents
 (Antigravity, which cuts a rule file past 24,000 bytes: `docs_names` checks it fits).
 
 ## Environment
 
-- You run inside a dev container (Arch Linux base). The host is Arch Linux; the user logs
+- You run inside a dev container (Arch Linux base). The host is Arch Linux with systemd; the user logs
   into Pila itself through a greetd greeter (`scripts/install`), and it's the only desktop
   there: a build that doesn't start leaves no other session to fall back on, so try it with
   `scripts/tty` first.
@@ -51,7 +51,7 @@ timeout 10 cargo run  # nested smoke test; never leave it running
 ```
 
 - Pila ships no desktop programs of its own (no bar, launcher, on-screen display or
-  screenshot tool): its defaults are standard tools packaged by Arch, Debian and Fedora
+  screenshot tool) but its settings app (`settings/`): its defaults are standard tools packaged by Arch, Debian and Fedora
   (fuzzel, waybar, wpctl, brightnessctl, playerctl, grim, slurp, wl-copy), named in
   `config.example.toml` alone (swayidle and swaylock to lock and turn the monitors off,
   swaybg for the wallpaper, which Pila draws as a PNG in `[colors]`: `wallpaper.rs`). Where
@@ -62,25 +62,24 @@ timeout 10 cargo run  # nested smoke test; never leave it running
 
 - CI (`.github/workflows/ci.yml`, every push to `main` and every PR) runs `cargo fmt --check`,
   then clippy, a release build and the tests (`cargo nextest`, in two halves on two runners;
-  `cargo test` locally runs the same) with `--locked` (a `Cargo.lock` or `fuzz/Cargo.lock`
-  out of date fails there, not locally), does a staged install, builds the AUR package, runs
+  `cargo test` locally runs the same), the same for `settings/`, with `--locked` (a stale
+  `Cargo.lock`, `fuzz/`'s or `settings/`'s, fails there, not locally), does a staged install, builds the AUR package, runs
   `scripts/apps` and `shellcheck --severity=warning --external-sources` on the scripts (and
   parses the Python ones): run that after editing one. The other workflows are in
-  `.github/workflows/` (fuzz, compat weekly; vkms weekly and on `src/udev/` changes; the package ones in the `release` skill);
+  `.github/workflows/` (fuzz weekly; compat weekly and on dependency or packaging changes; vkms weekly and on `src/udev/` changes; the package ones in the `release` skill);
   `aur.yml` publishes only once approved: a release's `pkgver` commit by Claude, any other
   change by the user.
 - Every feature gets integration tests (`tests/*.rs`; how they work is in `tests/CLAUDE.md`)
   and a new test goes into `tests/FEATURES.md`; only bare-metal paths (`udev/`), real frame
-  times (`scripts/check`) and looks stay with the user. `scripts/coverage [--html]` reports line
-  coverage per file, a guide to what the tests miss.
+  times (`scripts/check`) and looks stay with the user. `scripts/coverage [--html]
+  [--settings]`: line coverage per file.
 - A feature that hides or refuses something (captures, lock) gets from its first commit a test
   sweeping every path it must hold on, seen to fail with each part broken on purpose.
 - Fixing a bug: first write a test that reproduces it and see it fail, then fix it; the test
   stays in the suite to verify the fix and keep the bug from coming back. If a bug can't be
   tested automatically (bare metal, looks), say so and why.
-- Run nested: `cargo run` opens a window on the host desktop and blocks (see above).
-  `cargo run -- -c '<cmd>'` runs `<cmd>` at startup instead of `autostart` (default: the
-  `autostart` list in `config.example.toml`; no terminal starts by itself).
+- `cargo run -- -c '<cmd>'` runs `<cmd>` at startup after the config file's own `autostart`
+  (without `-c`, the `autostart` list in `config.example.toml` by default; no terminal starts by itself).
 - Config: `config.example.toml` (written to `~/.config/pila/config.toml` if missing, or
   `--config`); `pila --check-config [--config FILE]` validates a file as Pila reads it, plus the
   keymap (`config::check_keymap`), and exits 0/1 (`main::run_config_check`).
@@ -102,38 +101,31 @@ timeout 10 cargo run  # nested smoke test; never leave it running
   `pila-check.log`) is for you: run it before asking the user to check anything; the user
   runs plain `scripts/check` from a TTY (log in `pila-tty.log`) for bare metal. What it
   checks and when a feature adds a scenario: `scripts/CLAUDE.md`.
-- Real apps: `scripts/apps [gtk4|foot|kitty|weston-terminal|xterm|switcher|overview ...]` drags, clicks,
+- Real apps: `scripts/apps [APP ...]` drags, clicks,
   maximizes and snaps real apps' windows with real input on a sealed headless Pila and checks
-  they follow the pointer and leave no grab; `fcitx5-foot` and `fcitx5-gtk4` type Chinese
-  through fcitx5 into a terminal and a GTK text field (`scripts/CLAUDE.md`): after changing
-  grabs, decorations, fill states, input or input methods (CI runs it on every push too).
-- Demo video: `scripts/demo-video` records captioned scenes on a sealed headless Pila into
-  `pila-demo.mp4`, `pila-demo-short.mp4` (not committed) and the README's animated
-  `docs/demo.webp` (`--shots` to check the scenes quickly; `scripts/CLAUDE.md`); show them to
-  the user before they're committed or published.
+  they follow the pointer and leave no grab, and types Chinese through fcitx5
+  (`scripts/CLAUDE.md`): after changing grabs, decorations, fill states, input or input methods.
+- Demo video: `scripts/demo-video` records captioned scenes on a sealed headless Pila
+  (`scripts/CLAUDE.md`); show the videos to the user before they're committed or published.
 - Debugging: `WAYLAND_DEBUG=1` on a client for protocol traces, `RUST_LOG=debug` for the
-  compositor, `RUST_LOG=pila::frames=debug` for frame times and missed refreshes (see
-  "Performance pillar"). To watch an animation frame by frame: `[animations] speed = 4`
-  and `grim` in a loop from a script run with `cargo run -- -c`.
+  compositor, `RUST_LOG=pila::frames=debug` for frame times and missed refreshes; an
+  animation frame by frame: the `verify` skill.
 - The login session (the user, on the host) is installed by `scripts/install`
   (`scripts/CLAUDE.md`). Its log is in the journal (`journalctl -t pila -b`) and in
   `~/.local/state/pila/pila.log`, mounted here read-only as `/run/host-pila/pila.log`
   (previous run: `pila.log.old`).
   Taking a change into the session means logging out and back in, which ends this
   Claude session; the user does it.
-- Packages (Arch, Debian/Fedora, Nix, and each one's `pila-desktop` metapackage of the
-  default tools, whose lists change together): a file added to `scripts/install-paths`'
-  `install_files`, a newly linked library or a changed default tool also goes in them, so
-  read the `release` skill first (it covers packaging as well as releases).
+- Packages (Arch, Debian/Fedora, Nix, each with a `pila-desktop` metapackage of the default
+  tools): a file installed, a library linked or a default tool changed: the `release` skill.
 - TTY runs (the user, on the host): `scripts/tty [config]` runs the release build
   (`--debug` for the debug one) by hand on a spare VT, under `dbus-run-session`, while the
   login session keeps running; read `pila-tty.log` and the previous run's
   `pila-tty.log.old` in the repo root afterwards. The user's own config lives outside the
   repo (`~/.config/pila`); keep `config.example.toml` valid (a test parses it).
-  `scripts/layer-namespaces [config]` runs the same way and lists the namespaces of the layer
-  surfaces the user's tools open, for writing `[[layer-rule]]` sections.
 - Git: small commits straight to `main`, after the user has checked anything visual or
-  hardware-related; push to GitHub (`origin`, public, GPL-3.0-or-later) only when asked.
+  hardware-related; push to GitHub (`origin`, public, GPL-3.0-or-later) only when asked. Replies
+  to users there never say they were generated by Claude Code.
 
 ## Language
 
@@ -146,15 +138,14 @@ crate, packages, paths, environment variables and anything users type.
 
 ## Distro policy
 
-Pila must not assume a distro, init system or display manager. This machine is Arch with
-systemd and a greetd greeter, but the code and the host-side scripts (`scripts/`,
-`resources/session/`) must also work elsewhere (Debian, Fedora, Void, Alpine, ...),
+Pila must not assume a distro, init system or display manager. The code and the host-side
+scripts (`scripts/`, `resources/session/`) must also work elsewhere (Debian, Fedora, Void, Alpine, ...),
 including without systemd (elogind or seatd, no per-user D-Bus bus, no journal): check for
 optional tools (`systemd-cat`, `logger`, `dbus-run-session`) and degrade, use
 `/usr/bin/env bash`, and keep install paths configurable. Name packages generically in
-messages ("package dbus"), not with one distro's package manager. `rust-version` in
-`Cargo.toml` is the oldest Rust that builds Pila; raise it when a dependency or the code
-needs a newer one. The dev container itself is Arch, and its packages are named as Arch's.
+messages ("package dbus"). Supported: each distro's latest release, and Ubuntu 24.04 from source
+(`release` skill); no workarounds for older ones. `rust-version` (`Cargo.toml`) is the oldest Rust that builds
+Pila: raise it as needed. The dev container is Arch; its packages are named as Arch's.
 
 ## Performance pillar
 
@@ -168,9 +159,8 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
   Renoir), typical scenes, **at most 4 ms per output** (a quarter of 60 Hz, still room at
   144 Hz).
 - **Measure it:** any change that touches rendering, input or the event loop is checked
-  with `RUST_LOG=pila::frames=debug` (`frame_stats.rs`) and `scripts/check --nested` (release
-  build) before it's committed; bare-metal numbers come from the user with `scripts/check`
-  (see Commands). What each logged number means: the `frame-stats` skill.
+  with `RUST_LOG=pila::frames=debug` (`frame_stats.rs`) and `scripts/check --nested` before it's
+  committed. What each logged number means: the `frame-stats` skill.
 - **Rules:**
   - Nothing blocks the event loop: I/O, D-Bus and font loading go to threads or run in the
     background, like `text.rs` and `export_environment`; but for the render where KMS can't
@@ -197,10 +187,10 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
     - one redraw when a consent panel starts taking input (`Pila::redraw_when_armed`);
     - an app's 5 s to answer a ping, a hidden window's 3 s before it's suspended
       (`not_responding.rs`, `suspend.rs`);
-    - the cursor hidden after `[cursor] hide-after-inactive-ms` without pointer input
+    - the cursor hidden after `[cursor] hide-after-inactive` without pointer input
       (`cursor_hide.rs`);
     - delays that pace no frame: the bell's flash, the switcher's and the hot corner's, a
-      binding's key repeat, a failed frame's retry (`udev/recovery.rs`).
+      key's repeat, a failed frame's retry (`udev/recovery.rs`); grep `Timer::` for the rest.
   - Redraws are per output: a change redraws only the outputs it shows on (`redraw.rs`).
     Idle callbacks inserted outside an event source come with a `Pila::wake` ping (see
     "Architecture").
@@ -215,22 +205,23 @@ mean redrawing when nothing changed. How fast clients draw is up to them.
 ## Protocol policy
 
 Pila prefers **standard protocols**: Wayland core and the official `wayland-protocols`
-(stable, staging, and unstable where nothing newer exists). Where both exist, prefer the
-`ext-`/staging protocol over an older unstable or vendor one. A standard protocol that Smithay doesn't implement (e.g.
-`ext-workspace`) is implemented in Pila on the bindings from the
-`wayland-protocols` crate, not swapped for a vendor one. (One temporary exception:
+(stable, staging, and unstable where nothing newer exists). Where both exist, prefer
+`ext-`/staging over an older unstable or vendor one. One Smithay lacks (e.g.
+`ext-workspace`) is implemented in Pila on the `wayland-protocols` crate's bindings, not
+swapped for a vendor one. (A temporary exception:
 xdg-session-management's XML is in that crate's release but no module yet, so
 `session_protocol.rs` generates its bindings with `wayland-scanner`; delete it, its
 client copy in `tests/common/` and the XML when a release has them.)
 
 A **wlroots protocol** is accepted when there's no standard equivalent yet and a desktop
 tool the user runs needs it; each is replaced as soon as an `ext-` version lands in
-`wayland-protocols` and Smithay. The accepted ones (all needed by panels and
-shells such as waybar): `wlr-layer-shell`, `wlr-screencopy`, `wlr-foreign-toplevel-management`,
+`wayland-protocols` and Smithay. The accepted ones (for panels such
+as waybar): `wlr-layer-shell`, `wlr-screencopy`, `wlr-foreign-toplevel-management`,
 `wlr-gamma-control`, `wlr-output-management`, `wlr-output-power-management` and
 `virtual-keyboard-unstable-v1`; and `input-method-unstable-v2`, which input methods (fcitx5)
-need, until its successor (`xx-input-method`, experimental) lands. Other vendor protocols (KDE,
-GNOME, Hyprland, …) are not added, even if Smithay implements them. That's for Wayland: on D-Bus,
+need, until its successor (`xx-input-method`, experimental) lands. Other vendor protocols (GNOME,
+Hyprland, …) aren't added, but one of KDE's, `org_kde_kwin_server_decoration`: GTK has no
+other way to leave title bars to Pila. That's for Wayland: on D-Bus,
 Pila serves the desktop's de facto interfaces where no standard exists (`org.freedesktop.ScreenSaver`;
 StatusNotifierItem and dbusmenu for the capture tray icon, `tray.rs`). Features with no protocol
 at all go through Pila's own config/IPC.
@@ -242,6 +233,20 @@ gives none, keyboard-shortcuts-inhibit and ext-idle-notify, are made again hidde
 `clients::hide_from_sandboxes`), Pila's own as `clients::privileged_global` (grep it for
 the list; xwayland-keyboard-grab is shown to Xwayland alone, by Smithay). A new
 global that exposes or controls other clients, input or outputs must get it too.
+
+## Principles
+
+Every change keeps to:
+- KISS, DRY and YAGNI: the simplest code that does the job, no layer or option for one
+  caller; each piece of logic or knowledge written once and reused (code `settings/` shares
+  with Pila is Pila's, taken with `#[path]`; what tests share goes in `tests/common`);
+  nothing for a need that isn't here yet, and code nothing calls goes (tests and fuzz
+  targets count as callers). A repetition kept says why.
+- One concern per module, the one its doc names (SRP).
+- Illegal states unrepresentable: an enum, not flags that exclude each other.
+- Least astonishment: names, defaults and behavior are what one expects; alike things alike.
+- Error handling: an error that means something went wrong is logged or answered with its
+  cause, never dropped (panics: "Architecture").
 
 ## Architecture
 
@@ -260,8 +265,8 @@ section per subsystem. Read a subsystem's section before changing it** (each is 
 starting with its bold name and module: `grep -n '^- \*\*' docs/ARCHITECTURE.md` lists them). A change to a flow or invariant updates its section
 in the same commit, and a new feature adds one. A rename updates the docs and comments
 that name the old path too: `docs_names::the_docs_name_only_code_that_exists` fails on a
-file or `module::item` that's gone (only when the name is gone from the whole code: a field
-removed whose name lives on elsewhere passes, so grep).
+file gone, a `module::item` gone from its module, a `Type::item` from all the code (a field
+whose name lives on elsewhere passes: grep).
 
 What breaks silently anywhere in the code, whichever subsystem you're in:
 
@@ -316,6 +321,7 @@ What breaks silently anywhere in the code, whichever subsystem you're in:
   and the man page `docs/pila.1` (tests check that both list every default binding, and the
   man page every flag and variable of `USAGE`). A feature users see gets its place in the
   manual.
+  A new key or action also goes in `settings/` (its tests fail).
   Config keys, actions and `pila msg` fields may be renamed or removed, each with a `(breaking)`
   entry in `CHANGELOG.md` (CONTRIBUTING.md, "Compatibility").
 

@@ -119,7 +119,7 @@ fn windows_are_listed_wherever_they_are() {
     let (x, y, w, h) = rect(&real["geometry"]);
 
     let answer = query(&pila, &["windows"]);
-    assert_eq!(answer["protocol"], 2);
+    assert_eq!(answer["protocol"], 3);
     assert_eq!(answer["windows"].as_array().unwrap().len(), 3);
     let shown = named(&answer, "shown");
     assert_eq!(shown["title"], "A title");
@@ -194,7 +194,7 @@ fn focused_says_which_window_or_none() {
 fn version_says_pilas() {
     let pila = TestPila::start();
     let answer = query(&pila, &["version"]);
-    assert_eq!(answer["protocol"], 2);
+    assert_eq!(answer["protocol"], 3);
     assert!(answer["version"]
         .as_str()
         .unwrap()
@@ -807,7 +807,7 @@ fn a_subscriber_gets_the_state_then_each_change() {
     let pila = TestPila::start();
     let (mut events, answer) = Subscription::new(&pila, None);
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["protocol"], 2);
+    assert_eq!(answer["protocol"], 3);
     // First, each kind as it is.
     let first: Vec<Value> = (0..3).map(|_| events.line().unwrap()).collect();
     let kinds: Vec<&str> = first.iter().map(|e| e["event"].as_str().unwrap()).collect();
@@ -875,9 +875,7 @@ fn a_subscriber_gets_only_what_it_asked_for_and_a_drag_once_done() {
     for _ in 0..5 {
         pila.move_by(20.0, 10.0);
     }
-    pila.wait("moved", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]).0 == x + 100
-    });
+    pila.wait("moved", |s| geometry_in(s, "a").0 == x + 100);
     let moving = windows.during(Duration::from_millis(300));
     assert!(moving.is_empty(), "{moving:?}");
     pila.release("left");
@@ -1066,7 +1064,7 @@ fn colors_are_listed_and_followed() {
     assert_eq!(answer["colors"]["bar"], "#102030", "{answer}");
     // The rest are the example's.
     assert_eq!(answer["colors"]["bar_inactive"], "#26272b", "{answer}");
-    assert_eq!(answer["colors"]["snap_preview"], "#4477cc4d", "{answer}");
+    assert_eq!(answer["colors"]["snap_preview"], "#6b9be64d", "{answer}");
     // Every color of [colors], and only those.
     let example = include_str!("../config.example.toml");
     let section = example.split("\n[colors]\n").nth(1).unwrap();
@@ -1137,6 +1135,115 @@ fn a_subscriber_hears_the_config_fail_and_come_back() {
     assert!(text(&msg(&pila, &["config"])).contains("invalid type"));
     pila.write_config("workspaces = 3\n");
     events.wait("config", "fixed", |e| e["config"]["error"].is_null());
+}
+
+/// A subscriber that's done sending (`shutdown(SHUT_WR)`, as `socat -u` or a
+/// script's here-document does) keeps getting events.
+#[test]
+fn a_subscriber_done_sending_keeps_getting_events() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    let (mut events, _) = Subscription::new(&pila, Some(&["workspaces"]));
+    events.line().unwrap();
+    events
+        .reader
+        .get_ref()
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
+    pila.settle();
+    pila.combo("Super+2");
+    events.wait("workspaces", "the second shown", |e| {
+        e["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["index"] == 2 && w["active"] == true)
+    });
+}
+
+/// A half-closed subscriber (`shutdown(SHUT_WR)`) that closes its socket
+/// frees its client slot even if no subscribed event ever fires.
+#[test]
+fn a_half_closed_subscriber_that_exits_frees_its_slot() {
+    let mut pila = TestPila::start();
+    // More than IPC's MAX_CLIENTS (32): leaked slots would turn away new
+    // clients once all 32 are taken.
+    for _ in 0..35 {
+        let (mut events, _) = Subscription::new(&pila, Some(&["colors"]));
+        events.line().unwrap();
+        events
+            .reader
+            .get_ref()
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        pila.settle();
+        drop(events);
+        pila.settle();
+    }
+    let reply = query(&pila, &["version"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+/// A subscriber that pipelines more than `REQUESTS_PER_WAKE` (64) requests
+/// before `subscribe` and immediately calls `shutdown(SHUT_WR)` still keeps
+/// its subscription alive for subsequent events.
+#[test]
+fn a_pipelined_subscribe_done_sending_keeps_getting_events() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    let mut stream = std::os::unix::net::UnixStream::connect(pila.ipc_socket()).unwrap();
+    let mut batch = String::new();
+    for _ in 0..64 {
+        batch.push_str("{\"request\":\"version\"}\n");
+    }
+    batch.push_str("{\"request\":\"subscribe\",\"events\":[\"workspaces\"]}\n");
+    std::io::Write::write_all(&mut stream, batch.as_bytes()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    for _ in 0..64 {
+        line.clear();
+        assert!(std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0);
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+    }
+    // Subscribe reply and initial workspaces snapshot.
+    line.clear();
+    assert!(std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0);
+    let sub: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(sub["ok"], true, "{sub}");
+    line.clear();
+    assert!(std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0);
+    let first: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(first["event"], "workspaces", "{first}");
+    pila.settle();
+    pila.combo("Super+2");
+    line.clear();
+    let n = std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+    assert!(n > 0, "subscriber disconnected before the next event");
+    let next: Value = serde_json::from_str(&line).unwrap();
+    assert!(
+        next["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["index"] == 2 && w["active"] == true),
+        "{next}"
+    );
+}
+
+/// `config` names the file Pila reads (`--config` here), so a settings app
+/// edits the one in use.
+#[test]
+fn the_config_reply_names_the_file_in_use() {
+    let pila = TestPila::with_config("workspaces = 2\n");
+    let config = query(&pila, &["config"]);
+    assert_eq!(
+        config["config"]["path"],
+        pila.config_path.to_str().unwrap(),
+        "{config}"
+    );
 }
 
 /// A config that can't be read at startup is told the same way: Pila runs
@@ -1357,4 +1464,256 @@ fn worst_wait_during_a_flood(pila: &TestPila) -> Duration {
     writer.join().unwrap();
     answers.join().unwrap();
     worst
+}
+
+/// `pila msg layers`: the layer surfaces shown, monitor by monitor, front to
+/// back, by namespace (what `[[layer-rule]]` matches), with where they are
+/// and how they take the keyboard.
+#[test]
+fn layers_are_listed_front_to_back_by_namespace() {
+    use common::protocols::LayerSpec;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+        zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    assert_eq!(query(&pila, &["layers"])["layers"], serde_json::json!([]));
+    assert_eq!(
+        text(&msg(&pila, &["layers"])),
+        "no layer surface is shown\n"
+    );
+    let client = pila.client();
+    let on = |output: &str, spec: LayerSpec| LayerSpec {
+        output: Some(output.into()),
+        ..spec
+    };
+    let specs = [
+        (
+            "wallpaper",
+            on(
+                "A",
+                LayerSpec {
+                    layer: Layer::Background,
+                    anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                    size: (0, 0),
+                    // Under the bar too.
+                    exclusive_zone: -1,
+                    ..LayerSpec::default()
+                },
+            ),
+        ),
+        (
+            "bar",
+            on(
+                "A",
+                LayerSpec {
+                    layer: Layer::Top,
+                    anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                    size: (0, 30),
+                    exclusive_zone: 30,
+                    ..LayerSpec::default()
+                },
+            ),
+        ),
+        (
+            "launcher",
+            on(
+                "B",
+                LayerSpec {
+                    layer: Layer::Overlay,
+                    size: (400, 300),
+                    keyboard: KeyboardInteractivity::Exclusive,
+                    ..LayerSpec::default()
+                },
+            ),
+        ),
+        // Opened after the launcher on the same layer: drawn in front of it.
+        (
+            "osd",
+            on(
+                "B",
+                LayerSpec {
+                    layer: Layer::Overlay,
+                    size: (200, 100),
+                    ..LayerSpec::default()
+                },
+            ),
+        ),
+    ];
+    for (namespace, spec) in &specs {
+        let (surf, _) = client.layer_surface(namespace, spec, [255, 0, 0, 255]);
+        client.wait_surface_configured(surf);
+    }
+    pila.settle();
+    let answer = query(&pila, &["layers"]);
+    assert_eq!(answer["protocol"], 3);
+    let layers = answer["layers"].as_array().unwrap();
+    let names: Vec<&str> = layers
+        .iter()
+        .map(|l| l["namespace"].as_str().unwrap())
+        .collect();
+    // A's, front to back, then B's: the newest in front within a layer.
+    assert_eq!(names, ["bar", "wallpaper", "osd", "launcher"], "{answer:#}");
+    let bar = &layers[0];
+    assert_eq!(bar["layer"], "top");
+    assert_eq!(bar["output"], "A");
+    assert_eq!(
+        [&bar["x"], &bar["y"], &bar["width"], &bar["height"]],
+        [0, 0, 1280, 30]
+    );
+    assert_eq!(bar["exclusive_zone"], 30);
+    assert_eq!(bar["keyboard_interactivity"], "none");
+    assert_eq!(bar["focused"], false);
+    let wallpaper = &layers[1];
+    assert_eq!(wallpaper["layer"], "background");
+    assert_eq!(wallpaper["exclusive_zone"], -1);
+    assert_eq!(wallpaper["height"], 800);
+    // Globally placed: B is right of A, and the launcher in its middle.
+    let launcher = &layers[3];
+    assert_eq!(launcher["layer"], "overlay");
+    assert_eq!(launcher["output"], "B");
+    assert_eq!(
+        [
+            &launcher["x"],
+            &launcher["y"],
+            &launcher["width"],
+            &launcher["height"]
+        ],
+        [1280 + 440, 250, 400, 300]
+    );
+    assert_eq!(launcher["keyboard_interactivity"], "exclusive");
+    assert_eq!(launcher["focused"], true);
+    assert_eq!(
+        text(&msg(&pila, &["layers"])),
+        "bar  top on A  1280x30+0+0  [reserves 30]\n\
+         wallpaper  background on A  1280x800+0+0\n\
+         osd  overlay on B  200x100+1820+350\n\
+         launcher  overlay on B  400x300+1720+250  [focused, keyboard]\n"
+    );
+}
+
+/// A bar whose menu holds the keyboard is listed as focused: the focus is
+/// on the popup, which is the bar's.
+#[test]
+fn a_layer_surface_whose_menu_has_the_keyboard_is_focused() {
+    use common::protocols::{LayerSpec, Placement};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+        zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let spec = LayerSpec {
+        layer: Layer::Top,
+        anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+        size: (0, 30),
+        exclusive_zone: 30,
+        keyboard: KeyboardInteractivity::OnDemand,
+        ..LayerSpec::default()
+    };
+    let (bar, _layer) = client.layer_surface("bar", &spec, [0, 0, 255, 255]);
+    client.wait_surface_configured(bar);
+    pila.settle();
+    // A press on the bar opens its menu, which grabs.
+    pila.move_to(640.0, 15.0);
+    pila.press("left");
+    client.wait_pressed();
+    let placement = Placement {
+        size: (100, 200),
+        anchor_rect: (0, 30, 1, 1),
+        ..Placement::default()
+    };
+    let (menu, _) = client.popup("menu", Err(bar), &placement, true, [0, 0, 255, 255]);
+    client.wait_surface_configured(menu);
+    pila.release("left");
+    pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
+    let answer = query(&pila, &["layers"]);
+    assert_eq!(answer["layers"][0]["namespace"], "bar", "{answer:#}");
+    assert_eq!(answer["layers"][0]["focused"], true, "{answer:#}");
+}
+
+/// A layers subscriber hears a layer surface come and go.
+#[test]
+fn a_subscriber_hears_layer_surfaces_come_and_go() {
+    let pila = TestPila::start();
+    let (mut events, answer) = Subscription::new(&pila, Some(&["layers"]));
+    assert_eq!(answer["ok"], true);
+    let first = events.line().unwrap();
+    assert_eq!(first["event"], "layers");
+    assert_eq!(first["layers"], serde_json::json!([]));
+    let client = pila.client();
+    let (surf, layer) = client.layer_surface(
+        "notice",
+        &common::protocols::LayerSpec::default(),
+        [0, 0, 255, 255],
+    );
+    client.wait_surface_configured(surf);
+    let shown = events.wait("layers", "notice shown", |e| {
+        e["layers"].as_array().is_some_and(|l| l.len() == 1)
+    });
+    assert_eq!(shown["layers"][0]["namespace"], "notice");
+    layer.destroy();
+    client.wl_surface_of(surf).destroy();
+    client.flush();
+    events.wait("layers", "notice gone", |e| {
+        e["layers"] == serde_json::json!([])
+    });
+}
+
+/// Out of file descriptors, a subscriber done sending can't be watched for
+/// its end: it's let go, and Pila goes on.
+#[test]
+fn a_subscriber_done_sending_out_of_file_descriptors_is_let_go() {
+    let mut pila = TestPila::start();
+    let mut events = Raw::connect(&pila);
+    events.send(b"{\"request\":\"subscribe\",\"events\":[\"colors\"]}\n");
+    assert_eq!(events.answer()["ok"], true);
+    assert_eq!(events.answer()["event"], "colors");
+    pila.limit_open_files(0);
+    events.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    pila.wait_log("can't watch subscriber hangup");
+    assert!(events.closed());
+    assert!(pila.alive(), "{}", pila.log_tail());
+}
+
+/// Out of file descriptors, a client slow to read its answers can't be
+/// waited for: it's let go, and Pila goes on.
+#[test]
+fn a_client_slow_to_read_out_of_file_descriptors_is_let_go() {
+    let mut pila = TestPila::start();
+    let mut slow = Raw::connect(&pila);
+    slow.send(b"{\"request\":\"version\"}\n");
+    slow.answer();
+    pila.limit_open_files(0);
+    // More answers than the socket holds.
+    let writer = slow.writer.try_clone().unwrap();
+    let flood = std::thread::spawn(move || {
+        let _ = (&writer).write_all(&b"{\"request\": \"outputs\"}\n".repeat(10_000));
+    });
+    pila.wait_log("can't wait to write");
+    flood.join().unwrap();
+    assert!(slow.closed());
+    assert!(pila.alive(), "{}", pila.log_tail());
+}
+
+/// A subscriber gone by the time its own request sends it an event (a
+/// script that reloads new colors and exits) is let go, and Pila goes on.
+#[test]
+fn a_subscriber_gone_during_its_own_reload_is_let_go() {
+    let mut pila = TestPila::with_config("workspaces = 2\n");
+    pila.wait_log("watching the config for changes");
+    let mut script = Raw::connect(&pila);
+    pila.write_config("[colors]\nbackground = \"#123456\"\n");
+    script.send(
+        b"{\"request\":\"subscribe\",\"events\":[\"colors\"]}\n\
+          {\"request\":\"action\",\"action\":\"reload-config\"}\n",
+    );
+    drop(script);
+    pila.wait_log("config reloaded");
+    pila.settle();
+    assert!(pila.alive(), "{}", pila.log_tail());
+    assert_eq!(query(&pila, &["version"])["ok"], true);
 }

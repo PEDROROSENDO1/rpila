@@ -20,7 +20,7 @@ use std::time::Duration;
 use smithay::{
     input::Seat,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::SERIAL_COUNTER,
+    utils::{Serial, SERIAL_COUNTER},
     wayland::xdg_activation::{
         XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
     },
@@ -34,6 +34,13 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// starting slowly (an office suite, a game launcher) still opens where it
 /// was launched.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Tokens with no serial (asking for attention) cost an app nothing to ask
+/// for: at most this many alive per app, and in all, and none for an app id
+/// longer than any real one.
+const URGENCY_TOKENS_PER_APP: usize = 32;
+const URGENCY_TOKENS: usize = 256;
+const MAX_APP_ID: usize = 512;
 
 /// The workspace active when a token was made.
 struct LaunchWorkspace(usize);
@@ -51,14 +58,44 @@ impl XdgActivationHandler for Pila {
     /// Returning `false` makes Smithay drop the token, so `request_activation`
     /// only ever sees tokens that passed this check.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        // Unused tokens would otherwise pile up.
-        self.protocols
-            .xdg_activation
-            .retain_tokens(|_, d| d.timestamp.elapsed() < LAUNCH_TIMEOUT);
+        // Unused tokens would otherwise pile up. One asking for attention
+        // has no launch's workspace to keep: it's gone when it expires.
+        self.protocols.xdg_activation.retain_tokens(|_, d| {
+            let urgency = d
+                .user_data
+                .get::<crate::urgency::UrgentOnlyToken>()
+                .is_some();
+            d.timestamp.elapsed()
+                < if urgency {
+                    TOKEN_TIMEOUT
+                } else {
+                    LAUNCH_TIMEOUT
+                }
+        });
+        if data.app_id.as_ref().is_some_and(|id| id.len() > MAX_APP_ID) {
+            debug!("activation token with an app id too long: refused");
+            return false;
+        }
 
         // No serial: no user input asked for it, so it can only make its
         // window urgent (`urgency.rs`; not specified, but what clients mean).
         if data.serial.is_none() {
+            let (mine, all) = self
+                .protocols
+                .xdg_activation
+                .tokens()
+                .filter(|(_, d)| {
+                    d.user_data
+                        .get::<crate::urgency::UrgentOnlyToken>()
+                        .is_some()
+                })
+                .fold((0, 0), |(mine, all), (_, d)| {
+                    (mine + usize::from(d.client_id == data.client_id), all + 1)
+                });
+            if mine >= URGENCY_TOKENS_PER_APP || all >= URGENCY_TOKENS {
+                debug!(mine, all, "too many tokens asking for attention: refused");
+                return false;
+            }
             data.user_data
                 .insert_if_missing(|| crate::urgency::UrgentOnlyToken);
             debug!(app_id = ?data.app_id, "urgency token requested");
@@ -173,45 +210,76 @@ impl Pila {
         let Some((serial, seat)) = &data.serial else {
             return false;
         };
-        if Seat::from_resource(seat).as_ref() != Some(&self.seat) || data.client_id.is_none() {
+        if Seat::from_resource(seat).as_ref() != Some(&self.seat) {
             return false;
         }
+        data.client_id
+            .as_ref()
+            .is_some_and(|client| self.serial_from_users_input(client, *serial, true))
+    }
+
+    /// The keyboard entered `surface` with `serial`: its client has it since
+    /// then, or since before if it came from another surface of its own.
+    pub(crate) fn keyboard_entered(&mut self, surface: Option<&WlSurface>, serial: Serial) {
+        let client = surface
+            .and_then(|surface| self.display_handle.get_client(surface.id()).ok())
+            .map(|client| client.id());
+        let holder = self
+            .input
+            .keyboard_client
+            .as_ref()
+            .map(|(client, _)| client);
+        if holder != client.as_ref() {
+            self.input.keyboard_client = client.map(|client| (client, serial));
+        }
+    }
+
+    /// Whether `serial` answers the user's latest say to `client`: anything
+    /// since it got the keyboard from another client, if it holds it (its
+    /// menu's click or key still counts once the menu closed and the
+    /// keyboard went back to its window: Nautilus's Rename popover); or a
+    /// press on it newer than the keyboard focus's last change (with
+    /// `pointer_still_on`, the pointer still on it). For what only the
+    /// user's input may ask for: activating a window, a menu's grab.
+    pub(crate) fn serial_from_users_input(
+        &self,
+        client: &smithay::reexports::wayland_server::backend::ClientId,
+        serial: Serial,
+        pointer_still_on: bool,
+    ) -> bool {
         let client_of = |surface: &WlSurface| {
             self.display_handle
                 .get_client(surface.id())
                 .ok()
                 .map(|client| client.id())
         };
-        // A key (or anything after the keyboard focus was entered) of the
-        // client holding the keyboard focus.
-        let keyboard = self.seat.get_keyboard().is_some_and(|keyboard| {
-            keyboard
-                .last_enter()
-                .is_some_and(|enter| serial.is_no_older_than(&enter))
-                && keyboard
-                    .current_focus()
-                    .and_then(|focus| focus.surface().and_then(|s| client_of(&s)))
-                    == data.client_id
-        });
-        // A click on a surface of the client under the pointer: a
-        // notification or a panel, which take no keyboard. A press, not the
-        // pointer's enter: motion isn't the user asking for anything, and an
-        // app would take the keyboard whenever the pointer rests on it. The
-        // press must be the user's last say, newer than the keyboard focus's
-        // last change: a click on an app and then Alt+Tab away, the pointer
-        // left on it, doesn't let it take the focus back.
+        // A key (or anything since it got the keyboard) of the client
+        // holding the keyboard focus.
+        let keyboard = self
+            .input
+            .keyboard_client
+            .as_ref()
+            .is_some_and(|(holder, since)| holder == client && serial.is_no_older_than(since));
+        // A click on a surface of the client: a notification or a panel,
+        // which take no keyboard. A press, not the pointer's enter: motion
+        // isn't the user asking for anything, and an app would take the
+        // keyboard whenever the pointer rests on it. The press must be the
+        // user's last say, newer than the keyboard focus's last change: a
+        // click on an app and then Alt+Tab away, the pointer left on it,
+        // doesn't let it take the focus back.
         let keyboard_enter = self.seat.get_keyboard().and_then(|k| k.last_enter());
         let pointer = self.input.last_press.as_ref().is_some_and(|press| {
-            press.client.is_some()
-                && press.client == data.client_id
+            press.client.as_ref() == Some(client)
                 && serial.is_no_older_than(&press.serial)
                 && keyboard_enter.is_none_or(|enter| press.serial.is_no_older_than(&enter))
-                && self.seat.get_pointer().is_some_and(|pointer| {
-                    pointer
-                        .current_focus()
-                        .and_then(|focus| focus.surface().and_then(client_of))
-                        == data.client_id
-                })
+                && (!pointer_still_on
+                    || self.seat.get_pointer().is_some_and(|pointer| {
+                        pointer
+                            .current_focus()
+                            .and_then(|focus| focus.surface().and_then(client_of))
+                            .as_ref()
+                            == Some(client)
+                    }))
         });
         keyboard || pointer
     }

@@ -9,7 +9,7 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Features
 
 ### Windows and workspaces
-- **Decorations and resizing:** Server-side title bars (minimize, maximize, close) and resize
+- **Decorations and resizing:** Server-side title bars (minimize, maximize, close, placed at either end with `button-layout`) and resize
   borders, while respecting client-side decorations for apps that draw their own. Right-clicking a
   title bar (or `Alt+space`) opens a window menu; double-clicking it maximizes, middle-clicking it
   sends the window behind the others, and Escape during a move or resize puts the window back.
@@ -81,7 +81,9 @@ invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
   apps); pointer lock and confinement for games; shake-to-find cursor (`[cursor]`); bindable media
   keys (with optional key repeat) and `Mod` + scroll wheel; CJK input methods such as `fcitx5`
   (`input-method-v2`, `text-input-v3`).
-- **Configuration and IPC:** Single TOML config file with live reload on save, and `pila msg` for
+- **Configuration and IPC:** Single TOML config file with live reload on save, an optional settings
+  app (`pila-settings`, GTK 4 and libadwaita, a preview) that edits the same file in place and writes
+  only what `pila --check-config` accepts, and `pila msg` for
   querying state (text or JSON), subscribing to events, and running actions ([IPC.md](IPC.md)).
 
 ## Where it fits
@@ -138,22 +140,21 @@ Pila doesn't redraw.
 - **Late rendering:** On the DRM backend, when the scene is steady, Pila holds each frame and draws
   it as close to the vblank as recent frame timings safely allow (using the worst CPU + GPU time
   from the last 128 frames, plus other outputs and safety slack, never less than half a refresh
-  period).
-  This lets commits and pointer motion that arrive mid-frame hit the upcoming refresh instead of
-  waiting for the next one. Late rendering pauses during animations, for 300 ms after windows or
-  layers open or resize, and during tearing or adaptive sync. If the scene becomes busy, a held
-  frame is submitted immediately; if a frame still arrives late, late rendering backs off on that
-  output for two seconds. On the development laptop, when it came in 0.6.1, it cut redraw-to-vblank
-  latency from 25.8 ms to 21.3 ms on the internal panel and from 28.5 ms to 21.7 ms on the external
-  monitor with zero dropped refreshes (both plugged in with two monitors and on battery with one).
-  On 0.10.1 (2026-12-01, laptop screen, on AC power) it's 22.8 ms with it against 27.5 ms
-  without. Disable with `render-late = false`.
+  period). This lets commits and pointer motion that arrive mid-frame hit the upcoming refresh
+  instead of waiting for the next one. Late rendering pauses during animations, for 300 ms after a
+  window or layer opens or a window resizes, and during tearing or adaptive sync. If the scene
+  becomes busy, a held frame is submitted immediately; if a frame still arrives late, late rendering
+  backs off on that output for two seconds. On the development laptop, when it came in 0.6.1, it cut
+  redraw-to-vblank latency from 25.8 ms to 21.3 ms on the internal panel and from 28.5 ms to 21.7 ms
+  on the external monitor with zero dropped refreshes (both plugged in with two monitors and on
+  battery with one). On 0.10.1 (2026-12-01, laptop screen, on AC power) it's 22.8 ms with it against
+  27.5 ms without. Disable with `render-late = false`.
 - **Measured continuously:** `RUST_LOG=pila::frames=debug` logs per-output stats every 5 seconds:
   frame count, mean and worst CPU time, kernel-timestamped GPU time (via native fences without
   blocking), missed refreshes, idle redraws, and direct-scanout counts. On bare metal, missed
   refreshes are measured directly from DRM vblank sequences, with late frames categorized by cause
-  (idle wait, late draw, or late presentation) alongside latency and late-render margins. Captures
-  and event-loop housekeeping are logged separately. `scripts/check` runs real apps on a TTY and
+  (held back, drawn late, or presented late) alongside latency and late-render margins. Captures and
+  event-loop housekeeping are logged separately. `scripts/check` runs real apps on a TTY and
   validates these metrics before rendering, input, or event-loop changes are committed.
 
 ## Client pacing and buffers
@@ -196,9 +197,9 @@ Pila doesn't redraw.
   falling back to a lighter listed mode if the link can no longer carry the previous one.
 - **Safe hotplug:** Removing an output disables its `wl_output` global first and destroys it later,
   preventing protocol errors from clients binding it mid-removal.
-- **Scanout-confirmed screen lock:** `ext-session-lock` is confirmed only after every enabled
-  output has scanned out a locked frame at vblank, guaranteeing no unlocked frame can appear after
-  the locker is notified.
+- **Scanout-confirmed screen lock:** `ext-session-lock` is confirmed only after every output that's
+  powered on has scanned out a locked frame at vblank, guaranteeing no unlocked frame can appear
+  after the locker is notified.
 - **Multi-GPU (experimental):** With `other-gpus = true`, outputs on secondary GPUs are rendered on
   the primary GPU via Smithay's `MultiRenderer` and copied across via dmabuf import or system
   memory. Software renderers (`llvmpipe` on KMS) are detected and kept off the dmabuf path. See
@@ -217,7 +218,7 @@ protocols are included only when desktop shells or input methods require them an
 replacement exists (`layer-shell`, `screencopy`, `foreign-toplevel-management`, `gamma-control`,
 `output-management`, `output-power-management`, `virtual-keyboard`, and `input-method-v2`), and
 will be replaced as standard equivalents land. Vendor protocols (KDE, GNOME, Hyprland) are not
-added.
+added, with one exception: KDE's server-side decorations, the only ones GTK knows.
 
 Beyond the basics, supported protocols include `xdg-session-management`, `ext-background-effect`,
 `ext-workspace`, `ext-image-copy-capture`, `ext-data-control`, `xdg-dialog`, `xdg-toplevel-tag`,
@@ -241,6 +242,10 @@ crashes, and bridges clipboards in both directions.
   Smithay grabs (and panicking in debug builds if any code path tries). Hit testing and the render
   scene include only lock surfaces, and an integration test runs every action, gesture, activation,
   and taskbar request while locked.
+- **Kept to the session's owner:** Keys from programs (virtual keyboards, input methods) are
+  ignored on the lock screen, and X11 apps can't take the clipboard while it's up; included config
+  files are read only if they're the user's (or root's) and no one else can write them; the IPC
+  socket turns away other users; and no X11 display starts in an unsafe `/tmp/.X11-unix`.
 - **Strict activation tokens:** `xdg-activation` tokens require a serial newer than the client's
   keyboard focus, or a click on the client since focus last changed (hovering alone does not
   qualify). Tokens are single-use, short-lived, and invalidated by locking the screen.
@@ -254,8 +259,8 @@ crashes, and bridges clipboards in both directions.
   keymap, exiting `0` or `1` (useful in dotfiles CI or pre-commit hooks).
 - **Dynamic rules:** Window rules match on app ID, title, or `xdg-toplevel-tag`, and layer rules
   match on namespace. Rules re-evaluate on title or app ID changes and config reloads.
-- **Unix socket IPC:** Served on the event loop. `pila msg` queries windows, outputs, workspaces,
-  colors, keyboard layouts, and remembered screen shares in plain text or JSON, runs any bindable
+- **Unix socket IPC:** Served on the event loop. `pila msg` queries windows, layer surfaces, outputs,
+  workspaces, colors, keyboard layouts, and remembered screen shares in plain text or JSON, runs any bindable
   action, and streams live changes via `subscribe`. See [IPC.md](IPC.md).
 
 ## Testing and reliability
@@ -268,14 +273,11 @@ crashes, and bridges clipboards in both directions.
   is listed. Additional tests check that docs only reference existing code symbols and that the
   manual and man page cover every default binding and CLI flag.
 - **Regression tests first:** Bug fixes begin with a failing test that reproduces the issue.
-- **Fuzzing (`cargo-fuzz`):** Targets for the config, IPC request, EDID, gamma-ramp, saved
-  app-shortcut, and saved-session parsers, plus arbitrary protocol request sequences against a live
-  Pila instance.
-- **AddressSanitizer:** Every week, the screen sharing and capture tests run on a build
-  instrumented for memory errors, covering the `unsafe` code that handles PipeWire's buffers.
-- **DRM backend in CI:** A workflow tests the udev backend on the Linux kernel's `vkms` virtual
-  display driver, with atomic KMS and with the legacy API, covering frames, gamma, output
-  configuration, power, output hotplug, and hotplugging a second `vkms` GPU.
+- **Beyond the suite:** CI also fuzzes the parsers and live protocol streams (`cargo-fuzz`), runs
+  mutation testing, runs the `unsafe` code that handles PipeWire's buffers under AddressSanitizer,
+  and tests the udev backend on the kernel's `vkms` virtual display driver (atomic KMS and the
+  legacy API). What runs on every push and what weekly is in
+  [CONTRIBUTING.md](../CONTRIBUTING.md) (*Checks before submitting*).
 - **No unexpected panics:** After startup, the code avoids unchecked `unwrap`/`expect` calls;
   poisoned mutexes and missing user data are handled gracefully, and any crash logs a backtrace.
 
@@ -284,8 +286,8 @@ crashes, and bridges clipboards in both directions.
 Pila makes no assumptions about distro, init system, or display manager. It supports logind,
 elogind, and seatd, detects optional tools (`systemd-cat`, `logger`, `dbus-run-session`, per-user
 D-Bus) at runtime, and uses configurable install paths. Packages exist for Arch (AUR), Debian,
-Ubuntu, Fedora, and Nix, and CI builds across all of them as well as with the minimum supported
-Rust version (`rust-version`).
+Ubuntu, Fedora, and Nix, and CI builds across all of them, on openSUSE Tumbleweed, Void, Alpine
+(musl) and 64-bit ARM, and with the minimum supported Rust version (`rust-version`).
 
 ## Not there yet
 

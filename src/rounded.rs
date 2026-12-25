@@ -50,6 +50,7 @@ use smithay::{
 use tracing::warn;
 
 use crate::decoration::TITLE_BAR_HEIGHT;
+use crate::render::Canvas;
 
 /// A window's rounded shape, in space coordinates (logical).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -343,9 +344,9 @@ pub fn clip_surfaces(
     elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
     shaders: &Shaders,
     rounding: &Rounding,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> impl Iterator<Item = crate::render::PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let shape = rounding.physical(origin, scale);
     let program = shaders.texture.clone();
     elements.into_iter().map(move |element| {
@@ -358,7 +359,7 @@ pub fn clip_surfaces(
                 shape,
             })
         } else {
-            crate::render::PilaRenderElement::Surface(element)
+            crate::render::PilaRenderElement::from(element)
         }
     })
 }
@@ -492,7 +493,7 @@ impl Element for RoundedSurface {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.inner.damage_since(scale, commit)
+        crate::resampled::damage_since(&self.inner, scale, commit)
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -781,7 +782,8 @@ impl RenderElement<GlesRenderer> for RoundedSolid {
             dst,
             size,
             Some(damage),
-            self.inner.alpha(),
+            // In the color already, as its element's `alpha` is.
+            1.0,
             &[
                 Uniform::new("color", color.components()),
                 Uniform::new("radii", self.radii),
@@ -851,9 +853,9 @@ impl ShadowElement {
         shadow: &Shadow,
         shaders: &Shaders,
         alpha: f32,
-        origin: Point<i32, Logical>,
-        scale: Scale<f64>,
+        canvas: Canvas,
     ) -> Self {
+        let Canvas { origin, scale } = canvas;
         let mut state = window
             .user_data()
             .get_or_insert(|| {
@@ -988,12 +990,8 @@ pub struct ShapeDamage {
 }
 
 impl ShapeDamage {
-    pub fn new(
-        window: &Window,
-        rounding: &Rounding,
-        origin: Point<i32, Logical>,
-        scale: Scale<f64>,
-    ) -> Self {
+    pub fn new(window: &Window, rounding: &Rounding, canvas: Canvas) -> Self {
+        let Canvas { origin, scale } = canvas;
         let mut state = window
             .user_data()
             .get_or_insert(|| {

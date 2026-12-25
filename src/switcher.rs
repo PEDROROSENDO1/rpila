@@ -12,10 +12,12 @@
 //! and shown by Pila's own switcher (`switcher_view.rs`).
 //!
 //! The windows only passed over leave no trace: their urgency stays
-//! (`focus_changed` keeps it while switching), and the stacking order goes
-//! back to the one the switch started from, with the pick on top. Escape
-//! cancels a switch (`Pila::cancel_switch`): focus and stacking as before;
-//! the arrows step through it as Tab and Shift+Tab do.
+//! (`focus_changed` keeps it while switching), a minimized one is minimized
+//! again in its place (`restore` still brings back the window minimized
+//! last), and the stacking order goes back to the one the switch started
+//! from, with the pick on top. Escape cancels a switch
+//! (`Pila::cancel_switch`): focus and stacking as before; the arrows step
+//! through it as Tab and Shift+Tab do.
 
 use smithay::{
     desktop::Window,
@@ -24,13 +26,26 @@ use smithay::{
 
 use crate::Pila;
 
+/// A minimized window shown while Mod+Tab is on it, and what showing it
+/// changed, to put back if it isn't the one chosen (`Pila::minimize_again`).
+struct ShownPick {
+    window: Window,
+    /// The windows minimized before, in their order.
+    minimized: Vec<Window>,
+    /// Those of its family on screen without it (a dialog opened since).
+    on_screen: Vec<Window>,
+    /// What `show-desktop` had taken off screen: a window brought back for
+    /// good forgets it.
+    desktop: Option<crate::minimize::DesktopShown>,
+}
+
 /// A Mod+Tab in progress.
 pub struct Switch {
     /// Snapshot of the candidates, most recent first.
     order: Vec<Window>,
     index: usize,
     /// The current pick was minimized and is only shown while selected.
-    shown_minimized: Option<Window>,
+    shown_minimized: Option<ShownPick>,
     /// The output the pointer was on when it started, where a switcher
     /// shows it (`docs/IPC.md`).
     output: Option<String>,
@@ -157,18 +172,9 @@ impl Pila {
         if switch.order.is_empty() {
             return;
         }
-        // A minimized window passed over goes back to being minimized.
-        if let Some(previous) = switch.shown_minimized.take() {
-            self.hide_window(&previous);
-        }
         switch.index = step(switch.index, switch.order.len(), forward);
         let window = switch.order[switch.index].clone();
-        if self.is_minimized(&window) {
-            // A dialog that went with its window, with that window.
-            let shown = self.minimized_root(&window);
-            self.show_window(&shown);
-            switch.shown_minimized = Some(shown);
-        }
+        switch.shown_minimized = self.show_pick(switch.shown_minimized.take(), &window);
         // `focus_window` must not reorder the history mid-switch.
         self.windows.switch = Some(switch);
         // Shown after its delay, or redrawn on the step (`switcher_view.rs`).
@@ -222,7 +228,7 @@ impl Pila {
             return;
         };
         if let Some(shown) = switch.shown_minimized.take() {
-            self.hide_window(&shown);
+            self.minimize_again(shown);
         }
         self.switch_changed();
         self.restore_stacking(&switch.stacking, None);
@@ -232,6 +238,58 @@ impl Pila {
         {
             Some(window) => self.focus_window(Some(window), serial),
             None => self.focus_recent_window(),
+        }
+    }
+
+    /// The switch is on `pick` now: the window shown for the pick before
+    /// (`Switch::shown_minimized`) goes back to being minimized, and `pick`
+    /// is shown if it's minimized. What's shown for it.
+    fn show_pick(&mut self, previous: Option<ShownPick>, pick: &Window) -> Option<ShownPick> {
+        if let Some(previous) = previous {
+            self.minimize_again(previous);
+        }
+        if !self.is_minimized(pick) {
+            return None;
+        }
+        // A dialog that went with its window, with that window.
+        let shown = self.minimized_root(pick);
+        let minimized = self.windows.minimized.clone();
+        let mut on_screen = self.transient_family(&shown);
+        on_screen.retain(|w| self.space.element_location(w).is_some());
+        let desktop = self.windows.desktop_shown.take();
+        self.show_window(&shown);
+        Some(ShownPick {
+            window: shown,
+            minimized,
+            on_screen,
+            desktop,
+        })
+    }
+
+    /// A minimized pick passed over (or the one Escape left) minimized
+    /// again, in its place among the windows minimized, with the dialogs
+    /// that came with it:
+    /// not as the window minimized last, which `restore` brings back. Those
+    /// minimized since go after them, as they were. The desktop is shown
+    /// again if it was.
+    fn minimize_again(&mut self, shown: ShownPick) {
+        self.hide_window_but(&shown.window, &shown.on_screen);
+        self.windows.minimized.sort_by_key(|w| {
+            let before = shown.minimized.iter().position(|m| m == w);
+            before.unwrap_or(usize::MAX)
+        });
+        if shown.desktop.is_some() {
+            self.windows.desktop_shown = shown.desktop;
+        }
+    }
+
+    /// A window opened or was brought back for good: `show-desktop` starts
+    /// over (the windows a switch in progress would put it back to, too).
+    pub(crate) fn forget_shown_desktop(&mut self) {
+        self.windows.desktop_shown = None;
+        let shown = self.windows.switch.as_mut();
+        if let Some(shown) = shown.and_then(|s| s.shown_minimized.as_mut()) {
+            shown.desktop = None;
         }
     }
 
@@ -246,32 +304,53 @@ impl Pila {
             .collect();
         self.raise_in_order(&back);
         if let Some(pick) = pick.filter(|w| self.space.element_location(w).is_some()) {
-            self.raise_family(pick);
+            // Raise `pick`'s family without altering activation: if `pick`
+            // has a modal dialog, the dialog stays activated (`end_switch`
+            // focuses if needed).
+            let family = self.transient_family(pick);
+            self.raise_in_order(&family);
         }
         self.keep_on_top();
     }
 
     /// Take a window that went away out of a Mod+Tab in progress.
     fn forget_in_switch(&mut self, window: &Window) {
-        if let Some(switch) = &mut self.windows.switch {
-            let Some(index) = switch.order.iter().position(|w| w == window) else {
-                return;
-            };
-            switch.order.remove(index);
-            if switch.index > index || switch.index >= switch.order.len() {
-                switch.index = switch.index.saturating_sub(1);
-            }
-            if switch.shown_minimized.as_ref() == Some(window) {
-                switch.shown_minimized = None;
-            }
-            // None left to switch to: it ends there, not an empty switcher
-            // until Mod is released.
-            if switch.order.is_empty() {
-                self.end_switch();
-                return;
-            }
-            self.switch_changed();
+        let Some(switch) = &mut self.windows.switch else {
+            return;
+        };
+        let Some(index) = switch.order.iter().position(|w| w == window) else {
+            return;
+        };
+        let was_selected = index == switch.index;
+        switch.order.remove(index);
+        if switch.index > index || switch.index >= switch.order.len() {
+            switch.index = switch.index.saturating_sub(1);
         }
+        if switch
+            .shown_minimized
+            .as_ref()
+            .is_some_and(|shown| shown.window == *window)
+        {
+            let shown = switch.shown_minimized.take();
+            if let Some(desktop) = shown.and_then(|shown| shown.desktop) {
+                self.windows.desktop_shown = Some(desktop);
+            }
+        }
+        // None left to switch to: it ends there, not an empty switcher
+        // until Mod is released.
+        if switch.order.is_empty() {
+            self.end_switch();
+            return;
+        }
+        if was_selected {
+            let next = switch.order[switch.index].clone();
+            let previous = switch.shown_minimized.take();
+            let shown = self.show_pick(previous, &next);
+            if let Some(switch) = &mut self.windows.switch {
+                switch.shown_minimized = shown;
+            }
+        }
+        self.switch_changed();
     }
 
     /// A managed window went away, for whatever reason: nothing of pila's

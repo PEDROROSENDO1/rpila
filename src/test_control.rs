@@ -26,6 +26,7 @@
 //! - `output_add` `spec` (`NAME:WxH[@HZ][=MAKE/MODEL[/SERIAL]]`),
 //!   `output_remove` `name`.
 //! - `output_fail_next`: the next time outputs are applied, the backend fails.
+//! - `power_fail_next`: the next output powered on fails.
 //! - `lid` `closed`: a laptop's lid switch, as libinput reports it.
 //! - `fonts_release`: put fonts held by `PILA_HEADLESS_HOLD_FONTS=1` in place
 //!   (`text::release_held`).
@@ -312,6 +313,31 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
             }
             json!({})
         }
+        "output_modes" => {
+            let name = str_field(request, "name")?;
+            let list = request
+                .get("modes")
+                .and_then(Value::as_array)
+                .ok_or("output_modes needs modes: [[w, h, refresh_mhz], ...]")?;
+            let mut modes = Vec::with_capacity(list.len());
+            for entry in list {
+                let arr = entry
+                    .as_array()
+                    .filter(|a| a.len() == 3)
+                    .ok_or("each mode is [w, h, refresh_mhz]")?;
+                let w = arr[0].as_i64().ok_or("bad width")? as i32;
+                let h = arr[1].as_i64().ok_or("bad height")? as i32;
+                let refresh = arr[2].as_i64().ok_or("bad refresh")? as i32;
+                modes.push(smithay::output::Mode {
+                    size: (w, h).into(),
+                    refresh,
+                });
+            }
+            if !headless::set_output_modes(state, name, modes) {
+                return Err("no such output or empty modes".into());
+            }
+            json!({})
+        }
         "fonts_release" => {
             crate::text::release_held();
             json!({})
@@ -321,6 +347,13 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
                 return Err("not headless".into());
             };
             data.fail_next_apply = true;
+            json!({})
+        }
+        "power_fail_next" => {
+            let Some(Backend::Headless(data)) = &mut state.backend else {
+                return Err("not headless".into());
+            };
+            data.fail_next_power_on = true;
             json!({})
         }
         "spawn" => {
@@ -395,6 +428,33 @@ fn handle(state: &mut Pila, request: &Value) -> Result<Value, String> {
         }
         "quit" => {
             state.loop_signal.stop();
+            json!({})
+        }
+        // A copy thread that panics on its job, with another job waiting
+        // after it: both fail, and the next copy starts a new thread.
+        "panic_copy_thread" => {
+            for _ in 0..2 {
+                state.write_off_loop(
+                    Box::new(|| panic!("a test asked the copy thread for it")),
+                    |_, result| {
+                        if let Err(err) = result {
+                            info!(%err, "test control: a copy failed");
+                        }
+                    },
+                );
+            }
+            json!({})
+        }
+        // The copy thread busy for `ms`: the copies asked meanwhile wait.
+        "delay_copies" => {
+            let ms = request["ms"].as_u64().unwrap_or(500);
+            state.write_off_loop(
+                Box::new(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    Ok(())
+                }),
+                |_, _| {},
+            );
             json!({})
         }
         // After the answer, so the test reads it before Pila is gone.

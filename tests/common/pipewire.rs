@@ -36,10 +36,21 @@ impl Daemon {
             std::process::id(),
             super::COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        // Without its X11 bell: with no X server to open, that module now and
+        // then deadlocks as it gives up (1.6.9: its thread stopped as it
+        // starts), and the daemon never answers. A drop-in, as 1.0's
+        // `pipewire` takes no `-P`.
+        let drop_ins = dir.join("pipewire/pipewire.conf.d");
+        std::fs::create_dir_all(&drop_ins).unwrap();
+        std::fs::write(
+            drop_ins.join("tests.conf"),
+            "context.properties = { module.x11.bell = false }\n",
+        )
+        .unwrap();
         let daemon = Command::new("pipewire")
             .env("PIPEWIRE_RUNTIME_DIR", &dir)
             .env("XDG_RUNTIME_DIR", &dir)
+            .env("XDG_CONFIG_HOME", &dir)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -102,6 +113,24 @@ impl Drop for Daemon {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Whether a consumer can hold buffers (`Consumer::hold`) with the
+/// libpipewire linked. With 1.0.5 (Ubuntu 24.04) the producer now and then
+/// gets back a buffer the consumer holds, and what it sends there is lost
+/// with nothing to tell it; from 1.4 (Debian 13), the next supported, it
+/// doesn't. `Err` is the version that can't.
+pub fn consumers_can_hold() -> Result<(), String> {
+    // SAFETY: a static string libpipewire keeps.
+    let version = unsafe { std::ffi::CStr::from_ptr(pw::sys::pw_get_library_version()) }
+        .to_string_lossy()
+        .into_owned();
+    let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+    if (parts.next(), parts.next()) >= (Some(1), Some(4)) {
+        Ok(())
+    } else {
+        Err(version)
     }
 }
 
@@ -178,18 +207,37 @@ impl Consumer {
     }
 
     /// Keep the buffers Pila sends from now on, giving none back (an app
-    /// that fell behind), until `release`.
+    /// that fell behind): dequeued and kept, as an app does, not left in
+    /// the stream's queue, which libpipewire may recycle to the producer.
+    /// Until `release`.
     pub fn hold(&self) {
         if let Some(stop) = &self.stop {
             let _ = stop.send(Control::Hold);
         }
     }
 
-    /// Take the buffers held (`hold`) and give them back.
+    /// Read the buffers held (`hold`), in the order they came, give them
+    /// back, and take the next ones as they come.
     pub fn release(&self) {
         if let Some(stop) = &self.stop {
             let _ = stop.send(Control::Release);
         }
+    }
+
+    /// Wait until the frames a share starts with are all here, the first
+    /// sent again once per buffer, and drop them: a still screen sends no
+    /// other.
+    #[track_caller]
+    pub fn wait_still(&self, pila: &mut super::TestPila) {
+        pila.wait("no frame to send again", |s| {
+            s["screencast"]["resending"] == false
+        });
+        // The last may still be on its way.
+        while self
+            .frames
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_ok()
+        {}
     }
 
     /// Frames that came and weren't taken yet.
@@ -276,6 +324,9 @@ fn consume(
     let parsed = format.clone();
     let held = Rc::new(Cell::new(false));
     let process_held = held.clone();
+    // The buffers dequeued while held, not read or given back yet.
+    let kept: Rc<RefCell<Vec<*mut pw::sys::pw_buffer>>> = Rc::default();
+    let process_kept = kept.clone();
     let process_format = format.clone();
     let process_frames = frames.clone();
     let _listener = stream
@@ -312,9 +363,13 @@ fn consume(
             let _ = stream.update_params(&mut pods);
         })
         .process(move |stream, _| {
-            if !process_held.get() {
-                take_buffers(stream, &process_format, &process_frames);
-            }
+            take_buffers(
+                stream,
+                process_held.get(),
+                &mut process_kept.borrow_mut(),
+                &process_format,
+                &process_frames,
+            );
         })
         .register()
         .unwrap();
@@ -324,7 +379,13 @@ fn consume(
         Control::Hold => held.set(true),
         Control::Release => {
             held.set(false);
-            take_buffers(&control_stream, &format, &frames);
+            take_buffers(
+                &control_stream,
+                false,
+                &mut kept.borrow_mut(),
+                &format,
+                &frames,
+            );
         }
         Control::Stop => quit.quit(),
     });
@@ -399,10 +460,13 @@ fn consume(
     main_loop.run();
 }
 
-/// Read every buffer `stream` has for the consumer, sent on as `frames`,
-/// and give it back.
+/// Dequeue every buffer `stream` has for the consumer onto `kept`; unless
+/// `held` (`Consumer::hold`), read them all, in the order they came, sent
+/// on as `frames`, and give them back.
 fn take_buffers(
     stream: &pw::stream::Stream,
+    held: bool,
+    kept: &mut Vec<*mut pw::sys::pw_buffer>,
     format: &RefCell<spa::param::video::VideoInfoRaw>,
     frames: &mpsc::Sender<Frame>,
 ) {
@@ -410,10 +474,17 @@ fn take_buffers(
         // SAFETY: the stream is alive; the buffer is ours until queued.
         let buffer = unsafe { stream.dequeue_raw_buffer() };
         if buffer.is_null() {
-            return;
+            break;
         }
-        let info = *format.borrow();
-        // SAFETY: a dequeued buffer of a stream mapped with MAP_BUFFERS.
+        kept.push(buffer);
+    }
+    if held {
+        return;
+    }
+    let info = *format.borrow();
+    for buffer in kept.drain(..) {
+        // SAFETY: dequeued from this stream (mapped with MAP_BUFFERS), not
+        // queued since.
         let frame = unsafe { read_buffer(buffer, info.size().width, info.size().height) };
         // SAFETY: dequeued from this stream.
         unsafe { stream.queue_raw_buffer(buffer) };
@@ -757,14 +828,19 @@ fn bound_shortcuts(results: &Vardict) -> Vec<(String, String)> {
         return Vec::new();
     };
     let shortcuts: Vec<(String, Vardict)> = shortcuts.try_clone().unwrap().try_into().unwrap();
+    bound_shortcuts_of(&shortcuts)
+}
+
+/// Each shortcut's id and trigger description.
+fn bound_shortcuts_of(shortcuts: &[(String, Vardict)]) -> Vec<(String, String)> {
     shortcuts
-        .into_iter()
+        .iter()
         .map(|(id, properties)| {
             let trigger = properties
                 .get("trigger_description")
                 .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
                 .unwrap_or_default();
-            (id, trigger)
+            (id.clone(), trigger)
         })
         .collect()
 }
@@ -798,6 +874,12 @@ impl Portal {
         }
     }
 
+    /// Leave the bus with all it has open, as a frontend that crashes or is
+    /// restarted: a request waiting (on a thread of its own) fails.
+    pub fn leave(self) {
+        zbus::block_on(self.bus.close()).unwrap();
+    }
+
     fn call(
         &self,
         method: &str,
@@ -815,6 +897,24 @@ impl Portal {
     fn handle(&mut self) -> OwnedObjectPath {
         self.serial += 1;
         OwnedObjectPath::try_from(format!("{PATH}/request/1_1/t{}", self.serial)).unwrap()
+    }
+
+    /// The object path of the last request made.
+    pub fn last_request(&self) -> String {
+        format!("{PATH}/request/1_1/t{}", self.serial)
+    }
+
+    /// Close the request at `path` (`last_request`), as xdg-desktop-portal
+    /// does when the app gives up on it or goes.
+    pub fn close_request(&self, path: &str) -> zbus::Result<()> {
+        zbus::block_on(self.bus.call_method(
+            Some(NAME),
+            path,
+            Some("org.freedesktop.impl.portal.Request"),
+            "Close",
+            &(),
+        ))
+        .map(drop)
     }
 
     /// Create a session and select a monitor (`cursor_mode` 1: hidden, 2:
@@ -1098,14 +1198,25 @@ impl Portal {
                 {
                     let header = message.header();
                     let member = header.member().map(|m| m.to_string()).unwrap_or_default();
-                    if member != "Activated" && member != "Deactivated" {
-                        continue;
-                    }
-                    let Ok((session, id, _, _)) =
-                        message
+                    let signal = match member.as_str() {
+                        "Activated" | "Deactivated" => message
                             .body()
                             .deserialize::<(OwnedObjectPath, String, u64, Vardict)>()
-                    else {
+                            .map(|(session, id, _, _)| (session, id)),
+                        // Its shortcuts' ids and triggers, "id=trigger,…".
+                        "ShortcutsChanged" => message
+                            .body()
+                            .deserialize::<(OwnedObjectPath, Vec<(String, Vardict)>)>()
+                            .map(|(session, shortcuts)| {
+                                let shortcuts: Vec<String> = bound_shortcuts_of(&shortcuts)
+                                    .into_iter()
+                                    .map(|(id, trigger)| format!("{id}={trigger}"))
+                                    .collect();
+                                (session, shortcuts.join(","))
+                            }),
+                        _ => continue,
+                    };
+                    let Ok((session, id)) = signal else {
                         continue;
                     };
                     if send.send((member, session.to_string(), id)).is_err() {
@@ -1115,6 +1226,20 @@ impl Portal {
             });
         });
         receive
+    }
+
+    /// `ConfigureShortcuts` of session `name`: the panel again for its
+    /// shortcuts (answered by `ShortcutsChanged`, if saved).
+    pub fn configure_shortcuts(&self, name: &str) {
+        let session = OwnedObjectPath::try_from(format!("{PATH}/session/1_1/{name}")).unwrap();
+        zbus::block_on(self.bus.call_method(
+            Some(NAME),
+            PATH,
+            Some(SHORTCUTS),
+            "ConfigureShortcuts",
+            &(&session, self.parent_window.as_str(), Vardict::new()),
+        ))
+        .unwrap_or_else(|err| panic!("ConfigureShortcuts: {err}"));
     }
 
     /// Close the session `name`, as xdg-desktop-portal does when the app

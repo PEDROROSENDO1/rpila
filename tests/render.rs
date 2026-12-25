@@ -18,10 +18,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{Anchor, ZwlrLayerSurfaceV1},
 };
 
-const BAR: i64 = 28;
-/// Width of each title bar button (`decoration::BUTTON_WIDTH`).
-const BUTTON: i64 = 26;
-const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
 const BAR_FOCUSED: [u8; 4] = [47, 49, 54, 255];
 const BAR_UNFOCUSED: [u8; 4] = [38, 39, 43, 255];
 const RED: [u8; 4] = [255, 255, 0, 0];
@@ -202,7 +198,7 @@ fn rounded_corners_include_the_bar_and_go_square_when_maximized() {
 
 #[test]
 fn the_bell_flash_lightens_the_window() {
-    let mut pila = TestPila::with_config("[animations]\nenabled = true\nspeed = 4\n");
+    let mut pila = TestPila::with_config("[animations]\nenabled = true\nslowness = 4\n");
     let client = pila.client();
     let a = client
         .window("a")
@@ -231,9 +227,100 @@ fn the_bell_flash_lightens_the_window() {
     assert_eq!(pila.pixel((x + 200) as f64, (y + 150) as f64), base);
 }
 
+/// A flash whose time is up shows until Pila draws without it, and is said
+/// to be on until then.
+#[test]
+fn a_bell_flash_is_said_to_be_over_once_its_off_the_screen() {
+    use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .color([255, 40, 40, 40])
+        .create();
+    pila.wait_focus("a");
+    let (x, y, ..) = pila.geometry("a");
+    let (x, y) = ((x + 200) as f64, (y + 150) as f64);
+    pila.settle();
+    let base = pila.pixel(x, y);
+    let bell: XdgSystemBellV1 = client.bind("xdg_system_bell_v1", 1);
+    bell.ring(Some(&client.surface(a)));
+    client.flush();
+    pila.wait("the flash drawn", |s| {
+        window_in(s, "a").unwrap()["flashing"] == true && s["redraw_pending"] == false
+    });
+    let [state, pixel] = pila.requests_after_a_stop(
+        Duration::from_millis(300),
+        [
+            json!({ "cmd": "state" }),
+            json!({ "cmd": "pixels", "x": x, "y": y, "w": 1, "h": 1 }),
+        ],
+    );
+    let drawn = pixel["rgba"][0] != base[0];
+    let said = window_in(&state, "a").unwrap()["flashing"] == true;
+    assert_eq!(said, drawn, "said to be flashing, drawn flashing");
+    pila.wait("the flash over", |s| {
+        window_in(s, "a").unwrap()["flashing"] == false
+    });
+    pila.settle();
+    assert_eq!(pila.pixel(x, y), base);
+}
+
+/// `color` at `alpha` over `under`.
+fn blend(color: [u8; 3], alpha: f32, under: [u8; 4]) -> [u8; 4] {
+    let mix = |i: usize| {
+        (f32::from(color[i]) * alpha + f32::from(under[i]) * (1.0 - alpha)).round() as u8
+    };
+    [mix(0), mix(1), mix(2), 255]
+}
+
+/// See-through solids with rounded corners are as strong as their opacity
+/// says: a title bar whose window has one, and the bell's flash over a
+/// window with a title bar.
+#[test]
+fn rounded_solids_keep_their_opacity() {
+    use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
+    let mut pila = TestPila::with_config(
+        "corner-radius = 8\n[colors]\nbar = \"#ffffff\"\n[[window-rule]]\napp-id = \"half\"\nopacity = 0.5\n",
+    );
+    let client = pila.client();
+    client
+        .window("half")
+        .size(400, 300)
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("half");
+    let (x, y, ..) = pila.geometry("half");
+    pila.settle();
+    let px = pila.pixel((x + 8) as f64, (y - BAR / 2) as f64);
+    let expected = blend([255; 3], 0.5, BACKGROUND);
+    assert!(near(px, expected, 2), "the bar: {px:?}, not {expected:?}");
+
+    let rings = client
+        .window("rings")
+        .size(400, 300)
+        .color([255, 40, 40, 40])
+        .decorations(Decorations::Server)
+        .create();
+    pila.wait_focus("rings");
+    let (x, y, ..) = pila.geometry("rings");
+    pila.settle();
+    let bell: XdgSystemBellV1 = client.bind("xdg_system_bell_v1", 1);
+    bell.ring(Some(&client.surface(rings)));
+    client.flush();
+    let expected = blend([255; 3], 0.18, [40, 40, 40, 255]);
+    pila.wait_pixel_is(
+        (x + 200) as f64,
+        (y + 150) as f64,
+        &format!("the flash, {expected:?}"),
+        |px| near(px, expected, 2),
+    );
+}
+
 #[test]
 fn the_snap_preview_is_drawn_while_dragging_to_an_edge() {
-    let mut pila = TestPila::start();
+    let mut pila = TestPila::with_config("corner-radius = 8\n");
     let client = pila.client();
     client.window("a").size(400, 300).create();
     pila.wait_focus("a");
@@ -245,8 +332,10 @@ fn the_snap_preview_is_drawn_while_dragging_to_an_edge() {
     pila.move_to(0.0, 400.0);
     pila.wait("a preview", |s| !s["snap_preview"].is_null());
     pila.settle();
-    let px = pila.pixel(300.0, 700.0);
-    assert_ne!(px, BACKGROUND, "no preview drawn");
+    // `snap-preview`'s color as strong as it says (#6b9be64d).
+    let px = pila.pixel(300.0, 100.0);
+    let expected = blend([107, 155, 230], 77.0 / 255.0, BACKGROUND);
+    assert!(near(px, expected, 2), "{px:?}, not {expected:?}");
     pila.release("left");
     pila.key_release("Super");
 }
@@ -958,8 +1047,8 @@ fn a_blur_shows_whats_behind_it_on_a_rotated_output() {
 /// lines of it.
 fn glass_window_rule(x: i32, y: i32, rest: &str) -> String {
     format!(
-        "[[window-rule]]\napp-id = \"glass\"\ntitle-bar = false\nsize = [200, 200]\n\
-         position = [{x}, {y}]\n{rest}\n"
+        "[[window-rule]]\napp-id = \"glass\"\ntitle-bar = false\nopen-size = [200, 200]\n\
+         open-position = [{x}, {y}]\n{rest}\n"
     )
 }
 
@@ -1269,8 +1358,8 @@ fn nothing_is_blurred_under_an_opaque_window() {
 #[test]
 fn stacked_blurs_keep_what_each_has_behind() {
     let rules = format!(
-        "{}[[window-rule]]\napp-id = \"front\"\ntitle-bar = false\nsize = [200, 200]\n\
-         position = [540, 300]\nblur = true\n{GLASS_RULE}",
+        "{}[[window-rule]]\napp-id = \"front\"\ntitle-bar = false\nopen-size = [200, 200]\n\
+         open-position = [540, 300]\nblur = true\n{GLASS_RULE}",
         glass_window_rule(540, 300, "blur = true"),
     );
     let mut pila = TestPila::with_config(&rules);
@@ -1327,7 +1416,7 @@ fn was_mixed(pila: &mut TestPila, y: f64, done: impl Fn(&mut TestPila) -> bool) 
     seen
 }
 
-const SLOW: &str = "[animations]\nenabled = true\nspeed = 4\n";
+const SLOW: &str = "[animations]\nenabled = true\nslowness = 4\n";
 
 #[test]
 fn a_blurred_window_opens_with_its_backdrop() {
@@ -1753,4 +1842,105 @@ fn debug_damage_tints_what_a_frame_redraws() {
         [0, 0, 255, 255],
         "the rest isn't any more"
     );
+}
+
+/// A blurred surface over the bare desktop background re-blurs when
+/// `[colors] background` changes on config reload (even with no elements
+/// behind it).
+#[test]
+fn blur_over_bare_background_updates_when_background_color_changes() {
+    let mut pila = TestPila::with_config(
+        "[colors]\nbackground = \"#ff0000\"\n\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n",
+    );
+    let client = pila.client();
+    let (glass, _) = client.layer_surface(
+        "glass",
+        &LayerSpec {
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left,
+            size: (200, 200),
+            margin: (100, 0, 0, 100),
+            ..LayerSpec::default()
+        },
+        [0, 0, 0, 0],
+    );
+    client.wait_surface_configured(glass);
+    wait_near(&mut pila, 200.0, 200.0, [255, 0, 0, 255]);
+
+    pila.write_config(
+        "[colors]\nbackground = \"#0000ff\"\n\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n",
+    );
+    wait_near(&mut pila, 200.0, 200.0, [0, 0, 255, 255]);
+}
+
+/// The pixels of the global rectangle given, as last drawn.
+fn pixels_in(pila: &mut TestPila, (x, y, w, h): (i32, i32, i32, i32)) -> Vec<u8> {
+    let answer = pila.request(json!({ "cmd": "pixels", "x": x, "y": y, "w": w, "h": h }));
+    let rgba = answer["rgba"].as_array().unwrap();
+    rgba.iter().map(|v| v.as_u64().unwrap() as u8).collect()
+}
+
+/// What an app that draws at a whole scale changes is drawn smoothed on an
+/// output of another, a little past what it changed: that's redrawn too, or
+/// a trace of what was there stays around it (a terminal's cursor that
+/// moved). Also with corners rounded, and as a thumbnail in the overview.
+#[test]
+fn a_change_in_a_scaled_window_leaves_no_trace_around_it() {
+    for (scale, corners, overview) in [
+        (1.5, 0, false),
+        (1.25, 0, false),
+        (0.75, 0, false),
+        (3.0, 0, false),
+        (1.5, 40, false),
+        (1.0, 0, true),
+    ] {
+        let what = format!("scale {scale}, corners {corners}, overview {overview}");
+        let mut pila = TestPila::with_config(&format!(
+            "corner-radius = {corners}\nrounded-corners = \"all\"\n\
+             [animations]\nenabled = false\n[shadow]\nenabled = false\n\
+             [[output]]\nname = \"HEADLESS-1\"\nscale = {scale}\n"
+        ));
+        let client = pila.client();
+        let size = if overview { (1200, 700) } else { (301, 201) };
+        let window = client
+            .window("a")
+            .size(size.0, size.1)
+            .color([0xff; 4])
+            .create();
+        pila.wait_window("a");
+        let mut place = pila.geometry("a");
+        if overview {
+            pila.combo("Super+w");
+            let state = pila.wait("the overview", |s| s["overview"]["open"] == true);
+            place = rect(&state["overview"]["slots"][0]["rect"]);
+            assert!(place.2 < 1200, "{what}: a thumbnail, {place:?}");
+        }
+        pila.settle();
+        let (x, y, ..) = place;
+        let around = (x as i32, y as i32, 140, 90);
+        let white = pixels_in(&mut pila, around);
+
+        // Spots, the whole window drawn with them, then only them white
+        // again: what's left is a trace.
+        let spots = [(3, 4, 7, 9), (51, 43, 11, 17), (120, 77, 8, 5)];
+        client.commit_damaged(window, &[(0, 0, size.0, size.1)], |x, y| {
+            let hit = spots
+                .iter()
+                .any(|&(sx, sy, w, h)| (sx..sx + w).contains(&x) && (sy..sy + h).contains(&y));
+            if hit {
+                [0; 3]
+            } else {
+                [0xff; 3]
+            }
+        });
+        client.roundtrip();
+        pila.settle();
+        assert_ne!(pixels_in(&mut pila, around), white, "{what}: spots");
+        client.commit_damaged(window, &spots, |_, _| [0xff; 3]);
+        client.roundtrip();
+        pila.settle();
+        let left = pixels_in(&mut pila, around);
+        let traces = left.iter().zip(&white).filter(|(a, b)| a != b).count();
+        assert_eq!(traces, 0, "{what}: of a trace left");
+    }
 }

@@ -28,6 +28,7 @@
 //! it goes along wherever the window is drawn into a texture: while it
 //! animates, in a workspace slide, and in the picture of one that's closing.
 
+use crate::render::Canvas;
 use crate::sync::Locked;
 use std::{
     collections::HashMap,
@@ -76,6 +77,7 @@ use tracing::{debug, warn};
 
 use crate::{
     render::{self, Behind, PilaRenderElement, PopupBlur, Scene},
+    resampled::Resampled,
     rounded::{Corners, Rounding},
     Pila,
 };
@@ -586,6 +588,8 @@ struct Entry {
     result: TextureRenderBuffer<GlesTexture>,
     /// What was behind the region when it was last blurred.
     tracker: OutputDamageTracker,
+    /// Clear color used the last time this entry was blurred.
+    last_clear: Option<[f32; 4]>,
     /// Blurred at least once.
     drawn: bool,
     used: bool,
@@ -642,26 +646,28 @@ fn blur_texture(
     let texture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size)
         .map_err(|e| render_error(&e))?;
     let id = texture.tex_id();
-    // SAFETY: the renderer's context is current inside `with_context`, and
-    // `id` is a live texture of that context (`texture` holds it).
     renderer
-        .with_context(|gl| unsafe {
-            gl.BindTexture(ffi::TEXTURE_2D, id);
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_WRAP_S,
-                ffi::CLAMP_TO_EDGE as i32,
-            );
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_WRAP_T,
-                ffi::CLAMP_TO_EDGE as i32,
-            );
-            // Interpolate between texels: the passes blur by sampling
-            // between them.
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        .with_context(|gl| {
+            // SAFETY: the renderer's context is current inside `with_context`,
+            // and `id` is a live texture of that context (`texture` holds it).
+            unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, id);
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_WRAP_S,
+                    ffi::CLAMP_TO_EDGE as i32,
+                );
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_WRAP_T,
+                    ffi::CLAMP_TO_EDGE as i32,
+                );
+                // Interpolate between texels: the passes blur by sampling
+                // between them.
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
         })
         .map_err(|e| render_error(&e))?;
     Ok(texture)
@@ -954,7 +960,10 @@ impl BlurCache {
         self.entries.retain(|k, _| !k.1.ends_with(CAPTURE_SUFFIX));
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the blur's source, its target and the passes' parameters"
+    )]
     fn prepare_entry(
         &mut self,
         target: &mut Target<'_>,
@@ -987,8 +996,8 @@ impl BlurCache {
                 surface,
                 Rectangle::new(origin, rect.size),
                 scale,
-                &mut |surface, origin, scale, alpha| {
-                    cache.element(surface, &key.1, origin, scale, alpha)
+                &mut |surface, canvas, alpha, elements| {
+                    elements.extend(cache.element(surface, &key.1, canvas, alpha));
                 },
             )
         };
@@ -1041,6 +1050,7 @@ impl BlurCache {
                     levels,
                     result,
                     tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+                    last_clear: None,
                     drawn: false,
                     used: true,
                 },
@@ -1054,6 +1064,7 @@ impl BlurCache {
             // size tells nothing about the new one.
             entry.size = size;
             entry.tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+            entry.last_clear = None;
             entry.drawn = false;
         }
         let reshaped = entry.rects != rects || entry.rect != rect || entry.shape != shape;
@@ -1081,7 +1092,8 @@ impl BlurCache {
             Ok((None, _)) => false,
             Err(err) => return Err(render_error(&err)),
         };
-        if entry.drawn && !changed && !reshaped {
+        let clear_changed = entry.last_clear != Some(clear);
+        if entry.drawn && !changed && !reshaped && !clear_changed {
             return Ok(());
         }
 
@@ -1096,6 +1108,7 @@ impl BlurCache {
                 .render_output(renderer, &mut target, 0, &behind, clear)
                 .map_err(|e| render_error(&e))?;
         }
+        entry.last_clear = Some(clear);
         let used = |k: usize| level_size(size, k);
         for k in 1..=BLUR_PASSES {
             let (before, after) = entry.levels.split_at_mut(k);
@@ -1163,10 +1176,10 @@ impl BlurCache {
         &self,
         surface: &WlSurface,
         output_name: &str,
-        origin: Point<i32, Logical>,
-        scale: Scale<f64>,
+        canvas: Canvas,
         alpha: f32,
     ) -> Option<PilaRenderElement> {
+        let Canvas { origin, scale } = canvas;
         let entry = self.entries.get(&(surface.id(), output_name.to_string()))?;
         if !entry.drawn {
             return None;
@@ -1174,7 +1187,7 @@ impl BlurCache {
         let location: Point<f64, Physical> = (entry.global - origin).to_f64().to_physical(scale);
         let in_use: Size<i32, Buffer> = (entry.size.w, entry.size.h).into();
         let src = Rectangle::from_size(in_use.to_logical(1, Transform::Normal).to_f64());
-        Some(PilaRenderElement::Texture(
+        Some(PilaRenderElement::Texture(Resampled(
             TextureRenderElement::from_texture_render_buffer(
                 location,
                 &entry.result,
@@ -1183,7 +1196,7 @@ impl BlurCache {
                 Some(entry.rect.size),
                 Kind::Unspecified,
             ),
-        ))
+        )))
     }
 }
 
@@ -1300,9 +1313,18 @@ mod tests {
             }
         }
         let region = RegionAttributes { rects };
-        let started = std::time::Instant::now();
+        // The fastest of a few tries: a busy machine can stall any one of
+        // them (tests run in parallel), but not a quadratic decomposition.
+        let fastest = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                region_rects(&region, bounds);
+                started.elapsed()
+            })
+            .min()
+            .expect("tries");
+        assert!(fastest < std::time::Duration::from_millis(5), "{fastest:?}");
         let out = region_rects(&region, bounds);
-        assert!(started.elapsed() < std::time::Duration::from_millis(5));
         assert!(out.len() <= MAX_REGION_RECTS, "{} rects", out.len());
         assert!(out.iter().any(|r| r.contains((1, 1))));
         assert!(out.iter().any(|r| r.contains((998, 998))));

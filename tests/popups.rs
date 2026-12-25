@@ -155,7 +155,7 @@ fn window_moved_on_two_outputs(
     pila.release("left");
     pila.key_release("Super");
     let state = pila.wait("moved", |s| s["pointer"]["grabbed"] == false);
-    let x = rect(&window_in(&state, "a").unwrap()["geometry"]).0;
+    let x = geometry_in(&state, "a").0;
     (pila, client, window, x)
 }
 
@@ -176,6 +176,32 @@ fn a_popup_stays_on_the_output_it_opens_on() {
     let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
     let (px, ..) = client.wait_surface_configured(menu);
     assert_eq!(px, anchor, "on B, where it fits, and not slid onto A");
+}
+
+/// So is one anchored at the edge the two outputs share (a maximized
+/// window's menu button at its end): the anchor rectangle is on A, though
+/// its right edge is where B starts.
+#[test]
+fn a_popup_anchored_at_the_outputs_edge_stays_on_it() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let window = client.window("a").maximized().create();
+    pila.wait_focus("a");
+    let (x, _, w, _) = pila.geometry("a");
+    assert_eq!((x, w), (0, 1280), "all of A's width");
+    let placement = Placement {
+        size: (300, 80),
+        anchor_rect: (1240, 0, 40, 30),
+        anchor: Anchor::BottomRight,
+        gravity: Gravity::BottomRight,
+        constraints: ConstraintAdjustment::SlideX,
+    };
+    let (menu, _) = client.popup("menu", Ok(window), &placement, false, BLUE);
+    let (px, ..) = client.wait_surface_configured(menu);
+    assert_eq!(px, 1280 - 300, "slid back onto A, not on B");
 }
 
 /// A popup of a window whose corner is off every output is still kept on
@@ -319,6 +345,61 @@ fn a_grabbing_popup_takes_the_keyboard_and_a_click_outside_dismisses_it() {
     });
     pila.click_at(5.0, 795.0);
     client.wait_surface_closed(menu);
+    pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
+}
+
+/// A popover an item of a menu opens, asked for once the menu is gone and Pila
+/// has given the keyboard back to the window: its serial is the click's on
+/// the item, older than the keyboard's return, but of the user's in the same
+/// app all along (Nautilus's Rename, issue 98).
+#[test]
+fn a_popover_opened_from_a_menus_item_after_the_menu_closed_takes_the_grab() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    let (from_x, from_y) = ((x + 200) as f64, (y + 200) as f64);
+    pila.move_to(from_x, from_y);
+    pila.click("right");
+    client.wait_pressed();
+    let (menu, popup) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_configured(menu);
+    let state = pila.wait("the menu's grab", |s| {
+        s["pointer"]["grab"] == "popup" && mapped_popup(s, "a")
+    });
+    let (mx, my, mw, mh) = rect(&popup_of(&state, "a").unwrap()["geometry"]);
+    client.clear_events();
+    pila.click_at((mx + mw / 2) as f64, (my + mh / 2) as f64);
+    client.wait_pressed();
+    let press = client
+        .events()
+        .iter()
+        .find_map(|e| match e {
+            Ev::Button {
+                pressed: true,
+                serial,
+                ..
+            } => Some(*serial),
+            _ => None,
+        })
+        .unwrap();
+    client.hide_popup_keeping_surface(menu, &popup);
+    pila.wait("the menu's grab is gone", |s| {
+        s["pointer"]["grab"] != "popup" && s["keyboard_focus"] == "a"
+    });
+    client.wait("the window has the keyboard again", |s| {
+        s.keyboard_name.as_deref() == Some("a")
+    });
+    // GTK sends its last press's serial, not its last event's.
+    client.lock().last_serial = press;
+    let (popover, _) = client.popup("popover", Ok(window), &Placement::default(), true, BLUE);
+    client.wait("the popover has the keyboard", |s| {
+        s.keyboard_name.as_deref() == Some("popover")
+    });
+    let state = pila.wait("the popover's grab", |s| {
+        s["pointer"]["grab"] == "popup" && mapped_popup(s, "a")
+    });
+    assert_eq!(state["keyboard_focus"], "popup:a");
+    // It's a grab like any other's: a click outside dismisses it.
+    pila.click_at(5.0, 795.0);
+    client.wait_surface_closed(popover);
     pila.wait("the grab is gone", |s| s["keyboard_grabbed"] == false);
 }
 
@@ -664,15 +745,18 @@ fn a_popup_on_the_surface_of_a_hidden_one_is_configured_and_shows() {
     assert_eq!(client.error(), None);
 }
 
-/// While a menu is open (its grab holds the pointer), a scroll over it and a
-/// touchpad pinch reach it: a long menu scrolls, and the grab passes them on.
+/// While a menu is open (its grab holds the pointer), a scroll over it and
+/// touchpad gestures (pinch, and swipes and holds no binding takes) reach
+/// it: a long menu scrolls, and the grab passes them on.
 #[test]
 fn a_menu_open_gets_the_scroll_and_gestures_over_it() {
     use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
     let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
     let gestures: ZwpPointerGesturesV1 = client.bind("zwp_pointer_gestures_v1", 3);
     let pointer = client.lock().pointer.clone().expect("a pointer");
+    gestures.get_swipe_gesture(&pointer, &client.qh, "swipe".into());
     gestures.get_pinch_gesture(&pointer, &client.qh, "pinch".into());
+    gestures.get_hold_gesture(&pointer, &client.qh, "hold".into());
     client.flush();
     client.roundtrip();
 
@@ -701,6 +785,15 @@ fn a_menu_open_gets_the_scroll_and_gestures_over_it() {
     pila.gesture(json!({ "kind": "pinch", "phase": "end" }));
     client.wait_logged("pinch", "End");
     assert!(client.has_logged("pinch", "scale: 1.5"));
+    // Two fingers: `[gestures]` binds swipes of three and four alone.
+    pila.gesture(json!({ "kind": "swipe", "phase": "begin", "fingers": 2 }));
+    pila.gesture(json!({ "kind": "swipe", "phase": "update", "dx": 0.0, "dy": 12.0 }));
+    pila.gesture(json!({ "kind": "swipe", "phase": "end" }));
+    client.wait_logged("swipe", "End");
+    assert!(client.has_logged("swipe", "dy: 12.0"));
+    pila.gesture(json!({ "kind": "hold", "phase": "begin", "fingers": 2 }));
+    pila.gesture(json!({ "kind": "hold", "phase": "end", "cancelled": true }));
+    client.wait_logged("hold", "End");
     assert_eq!(
         pila.state()["pointer"]["grab"],
         "popup",
@@ -871,4 +964,106 @@ fn a_click_outside_a_panel_menu_on_a_window_focuses_it() {
     pila.wait("the grab", |s| s["keyboard_grabbed"] == true);
     click_in_b_takes_the_focus(&mut pila, &other);
     panels.wait_surface_closed(menu);
+}
+
+/// An app whose window isn't focused asks for a menu grab with the last
+/// serial it got (its old keyboard focus's), with no input behind it: the
+/// menu is dismissed, and the keyboard (and with it the clipboard) stays on
+/// the focused window.
+#[test]
+fn an_unfocused_apps_menu_grab_with_no_input_is_dismissed() {
+    let (mut pila, client, other, _) = two_windows_side_by_side();
+    let (b_menu, _) = other.popup(
+        "b-menu",
+        Ok(common::client::Window(0)),
+        &Placement::default(),
+        true,
+        BLUE,
+    );
+    other.wait_surface_closed(b_menu);
+    pila.settle();
+    let state = pila.state();
+    assert_eq!(state["keyboard_focus"], "a");
+    assert_eq!(state["keyboard_grabbed"], false);
+    client.roundtrip();
+    assert_eq!(client.lock().keyboard_name.as_deref(), Some("a"));
+}
+
+/// The same app, clicked and then left with Mod+Tab: the press is older
+/// than the keyboard's move away, so its serial grabs nothing either.
+#[test]
+fn a_menu_grab_with_a_press_older_than_the_focus_is_dismissed() {
+    let (mut pila, client, other, _) = two_windows_side_by_side();
+    let (x, y, w, h) = pila.geometry("b");
+    pila.click_at((x + w / 2) as f64, (y + h / 2) as f64);
+    pila.wait_focus("b");
+    pila.combo("Alt+Tab");
+    pila.wait_focus("a");
+    other.roundtrip();
+    let (b_menu, _) = other.popup(
+        "b-menu",
+        Ok(common::client::Window(0)),
+        &Placement::default(),
+        true,
+        BLUE,
+    );
+    other.wait_surface_closed(b_menu);
+    pila.settle();
+    assert_eq!(pila.state()["keyboard_focus"], "a");
+    client.roundtrip();
+    assert_eq!(client.lock().keyboard_name.as_deref(), Some("a"));
+}
+
+/// A launcher's layer surface holding the keyboard: a press on a window
+/// behind it (which doesn't take the keyboard from the launcher) can't open a
+/// grabbing menu that would.
+#[test]
+fn a_menu_grab_doesnt_take_the_keyboard_from_an_exclusive_layer() {
+    let (mut pila, client, window, (x, y, ..)) = window_at_its_place();
+    let launcher = pila.client();
+    let (layer, _) = launcher.layer_surface(
+        "launcher",
+        &LayerSpec {
+            layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Overlay,
+            keyboard: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+            size: (100, 50),
+            anchor: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor::Bottom,
+            ..LayerSpec::default()
+        },
+        BLUE,
+    );
+    launcher.wait_surface_configured(layer);
+    pila.wait("the launcher has the keyboard", |s| {
+        s["keyboard_focus"] == "layer:launcher"
+    });
+    press_in(&mut pila, &client, x + 20, y + 20);
+    let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+    client.wait_surface_closed(menu);
+    pila.release("left");
+    pila.settle();
+    let state = pila.state();
+    assert_eq!(state["keyboard_focus"], "layer:launcher");
+    assert_eq!(state["keyboard_grabbed"], false);
+}
+
+/// Behind Pila's quit dialog or the overview, which take the input, the
+/// focused app's menu takes no grab.
+#[test]
+fn no_menu_grab_behind_a_modal_panel_or_the_overview() {
+    for action in [&["confirm-quit"][..], &["overview", "open"][..]] {
+        let (mut pila, client, window, _) = window_at_its_place();
+        let mut args = vec!["action"];
+        args.extend_from_slice(action);
+        assert!(pila.msg(&args).status.success());
+        pila.wait("the panel", |s| {
+            !s["quit_dialog"]["shown"].is_null() || s["overview"]["open"] == true
+        });
+        client.roundtrip();
+        let (menu, _) = client.popup("menu", Ok(window), &Placement::default(), true, BLUE);
+        client.wait_surface_closed(menu);
+        pila.settle();
+        let state = pila.state();
+        assert_eq!(state["keyboard_grabbed"], false, "{action:?}");
+        assert_ne!(state["pointer"]["grab"], "popup", "{action:?}");
+    }
 }

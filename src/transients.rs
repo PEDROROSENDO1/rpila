@@ -26,7 +26,7 @@ use smithay::{
     },
 };
 
-use crate::{workspaces::is_override_redirect, Pila};
+use crate::{sync::Locked, workspaces::is_override_redirect, Pila};
 
 /// The window a dialog was set on when it last got the focus
 /// (`Pila::remember_parent`): a portal's dialog, set on an app's window
@@ -45,12 +45,7 @@ fn is_modal(window: &Window) -> bool {
             states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
-                .and_then(|data| {
-                    data.lock()
-                        .ok()
-                        .map(|data| data.dialog_hint == ToplevelDialogHint::Modal)
-                })
-                .unwrap_or(false)
+                .is_some_and(|data| data.locked().dialog_hint == ToplevelDialogHint::Modal)
         })
     })
 }
@@ -191,13 +186,22 @@ impl Pila {
     /// The window a modal dialog blocks, up through modal dialogs of modal
     /// dialogs; `window` itself if it isn't a modal one.
     pub(crate) fn modal_root(&self, window: &Window) -> Window {
+        self.modal_root_where(window, |_| true)
+    }
+
+    /// `modal_root`, going up only onto the windows `onto` accepts.
+    pub(crate) fn modal_root_where(
+        &self,
+        window: &Window,
+        onto: impl Fn(&Window) -> bool,
+    ) -> Window {
         let mut current = window.clone();
         let mut seen = vec![current.clone()];
         while is_modal(&current) {
             let Some(parent) = self.transient_parent(&current) else {
                 break;
             };
-            if seen.contains(&parent) {
+            if seen.contains(&parent) || !onto(&parent) {
                 break;
             }
             seen.push(parent.clone());
@@ -290,19 +294,31 @@ impl Pila {
             crate::stacking::is_always_on_top(window),
             crate::stacking::is_on_all_workspaces(window),
         );
+        if crate::stacking::is_on_all_workspaces(window) {
+            self.unpark_all_workspaces_windows();
+        }
+        if crate::stacking::is_always_on_top(window) {
+            self.keep_on_top();
+        }
         let position = |w: &Window, space: &smithay::desktop::Space<Window>| {
             space.elements().position(|e| e == w)
         };
-        let (Some(child_at), Some(parent_at)) = (
+        if let (Some(child_at), Some(parent_at)) = (
             position(window, &self.space),
             position(&parent, &self.space),
-        ) else {
-            return;
-        };
-        if child_at < parent_at {
-            self.raise_in_order(std::slice::from_ref(window));
-            self.keep_transients_above(window);
-            self.refresh_pointer_focus();
+        ) {
+            if child_at < parent_at {
+                self.raise_in_order(std::slice::from_ref(window));
+                self.keep_transients_above(window);
+                self.refresh_pointer_focus();
+            }
+        }
+        if is_modal(window) && self.space.element_location(window).is_some() {
+            if let Some(focused) = self.focused_window() {
+                if self.focus_redirect(focused.clone()) != focused {
+                    self.focus_window(Some(focused), smithay::utils::SERIAL_COUNTER.next_serial());
+                }
+            }
         }
     }
 }

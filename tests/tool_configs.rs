@@ -191,6 +191,27 @@ fn a_tools_own_configuration_wins() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A style of the user's own for waybar, alone, restyles Pila's bar; a
+/// configuration alone starts it as written, Pila's style being for Pila's
+/// modules (`a_tools_own_configuration_wins`).
+#[test]
+fn a_waybar_style_of_ones_own_restyles_pilas_bar() {
+    for style in ["style.css", "style-dark.css"] {
+        let dir = sandbox(&format!("own-{style}"));
+        let waybar = dir.join("config/waybar");
+        std::fs::create_dir_all(&waybar).unwrap();
+        std::fs::write(waybar.join(style), "").unwrap();
+        let (pila, lines) = run_the_defaults(&dir, "");
+        let t = pila.dir.join("pila-tools");
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!("waybar -c {}/waybar/config.jsonc", t.display()),
+            "{style}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The lock key's swaylock (`Mod+L`) gets the same look as swayidle's.
 #[test]
 fn the_lock_key_gets_pilas_configuration_too() {
@@ -218,6 +239,41 @@ fn tool_configs_false_starts_them_as_written() {
     assert_eq!(lines[2], "swaybg");
     assert_eq!(lines[4], "waybar");
     assert!(!pila.dir.join("pila-tools").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `tool-configs` turned on by a reload: the configurations are written
+/// then, off the event loop (fonts read, a wallpaper drawn), not at the next
+/// launch, which then gets them.
+#[test]
+fn tool_configs_turned_on_by_a_reload_are_written_at_once() {
+    let dir = sandbox("reload-on");
+    let mut pila = start(
+        &dir,
+        "tool-configs = false
+",
+    );
+    assert!(!pila.dir.join("pila-tools").exists());
+    pila.write_config("tool-configs = true\n");
+    pila.wait_log("config reloaded");
+    let fuzzel = pila.dir.join("pila-tools/fuzzel/fuzzel.ini");
+    let started = Instant::now();
+    while !fuzzel.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "not written before a launch"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Once the event loop has them (the thread's answer), a launch gets them.
+    for count in 1.. {
+        pila.combo("Super+d");
+        let lines = ran(&pila, count);
+        if lines.iter().any(|l| l.starts_with("fuzzel --config=")) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{lines:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -299,5 +355,62 @@ fn the_tools_follow_the_users_colors() {
     }
     assert!(read(&fuzzel).contains("\nbackground=654321ff\n"));
     assert!(read(&mako).contains("\nbackground-color=#654321\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Turning `tool-configs` off, changing `[colors]`, and turning `tool-configs`
+/// back on rewrites the tool config files in the new colors.
+#[test]
+fn tool_configs_reenabled_after_a_color_change_rewrite_in_the_new_colors() {
+    let dir = sandbox("reenable-colors");
+    let first = "tool-configs = true\n[colors]\nbar-inactive = \"#123456\"\n";
+    let mut pila = start(&dir, &format!("{}{first}", example_autostart()));
+    ran(&pila, 4);
+    let fuzzel = pila.dir.join("pila-tools/fuzzel/fuzzel.ini");
+    assert!(std::fs::read_to_string(&fuzzel)
+        .unwrap()
+        .contains("\nbackground=123456ff\n"));
+
+    let reloads = |p: &TestPila| p.log().matches("config reloaded").count();
+    let wait_reload = |p: &TestPila, before: usize| {
+        let started = Instant::now();
+        while reloads(p) <= before {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{}",
+                p.log_tail()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let n = reloads(&pila);
+    pila.write_config(&format!(
+        "{}tool-configs = false\n[colors]\nbar-inactive = \"#654321\"\n",
+        example_autostart()
+    ));
+    wait_reload(&pila, n);
+    let n = reloads(&pila);
+    pila.write_config(&format!(
+        "{}tool-configs = true\n[colors]\nbar-inactive = \"#654321\"\n",
+        example_autostart()
+    ));
+    wait_reload(&pila, n);
+
+    let started = Instant::now();
+    loop {
+        if std::fs::read_to_string(&fuzzel)
+            .unwrap()
+            .contains("\nbackground=654321ff\n")
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "fuzzel.ini stayed on old colors:\n{}",
+            std::fs::read_to_string(&fuzzel).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

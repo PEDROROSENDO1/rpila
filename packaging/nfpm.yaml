@@ -31,6 +31,8 @@ contents:
     dst: /usr/share/man/man1/
   - src: stage/usr/share/doc/pila/*
     dst: /usr/share/doc/pila/
+  - src: stage/usr/share/licenses/pila/*
+    dst: /usr/share/licenses/pila/
   - src: stage/usr/share/xdg-desktop-portal/portals/*
     dst: /usr/share/xdg-desktop-portal/portals/
   - src: stage/etc/xdg/xdg-desktop-portal/*
@@ -38,11 +40,12 @@ contents:
     type: config
 
 overrides:
-  # Built on the oldest release supported, Ubuntu 24.04: its glibc is the minimum.
+  # Built on Debian 13, the supported release with the oldest glibc (Ubuntu
+  # 26.04's is newer): its glibc is the minimum.
   deb:
     depends:
       - bash
-      - libc6 (>= 2.39)
+      - libc6 (>= 2.41)
       - libgcc-s1
       - libegl1
       - libgbm1
@@ -67,11 +70,11 @@ overrides:
       - pila-desktop
       # pila-check's window, workspace and capture scenarios.
       - python3
-  # Built on the oldest Fedora maintained, 44: its glibc is the minimum.
+  # Built on Fedora 45, the only one supported: its glibc is the minimum.
   rpm:
     depends:
       - bash
-      - glibc >= 2.43
+      - glibc >= 2.44
       - mesa-libEGL
       - mesa-libgbm
       - libinput

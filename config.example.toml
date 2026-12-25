@@ -32,7 +32,7 @@ include = []
 
 # Terminal launched by Mod+Return. When unset, Pila uses kitty, or falls back
 # to the first installed of foot, alacritty, ghostty, wezterm, konsole,
-# gnome-terminal, and xterm.
+# gnome-terminal, and xterm ("" for none).
 # terminal = "foot"                # e.g.
 
 # App launcher for Mod+D and tapping Mod alone (set "" to disable). Any Wayland
@@ -40,7 +40,8 @@ include = []
 # launcher = "wofi --show drun"    # e.g.
 launcher = "fuzzel"
 
-# Commands run once at startup (`pila -c` replaces this list; [] runs nothing).
+# Commands run once at startup, before `pila -c`'s ([] runs nothing; with `-c`,
+# a file that leaves this out, or keeps this list as it is, runs none of these).
 # X11 apps here trigger Xwayland automatically. No terminal opens at startup
 # unless listed (press Mod+Return to open one).
 #
@@ -121,8 +122,9 @@ other-gpus = false
 # The GPU that renders (bare metal). "auto" takes the one the firmware booted
 # with, passing over a boot display that can't render (such as simpledrm while
 # a GPU's driver hasn't taken it over), else the first that can. With no boot
-# GPU (a system on a chip), the first card with connectors, which its GPU
-# renders for. Name another by its device: a by-path name stays the same across reboots
+# GPU (a system on a chip), the first card with connectors that can render,
+# else the first with connectors, which its GPU renders for. Name another by
+# its device: a by-path name stays the same across reboots
 # (`ls -l /dev/dri/by-path`). Takes effect at the next start.
 # render-gpu = "/dev/dri/by-path/pci-0000:01:00.0-card"
 render-gpu = "auto"
@@ -168,7 +170,7 @@ default-bindings = true
 # XMODIFIERS = "@im=fcitx"         # e.g.: fcitx5 in X11 apps (XIM)
 # QT_QPA_PLATFORMTHEME = false     # e.g.: remove variable
 QT_QPA_PLATFORM = "wayland;xcb"    # Qt: Wayland, falling back to X11
-ELECTRON_OZONE_PLATFORM_HINT = "auto"  # Electron (VS Code, Discord, ...)
+ELECTRON_OZONE_PLATFORM_HINT = "auto"  # Electron before 38 (VS Code, Discord, ...)
 MOZ_ENABLE_WAYLAND = "1"           # older Firefox and Thunderbird
 _JAVA_AWT_WM_NONREPARENTING = "1"  # fixes blank Java X11 windows
 
@@ -187,21 +189,21 @@ inactive-color = "#00000033"       # unfocused windows
 bar = "#2f3136"                  # focused title bar
 bar-inactive = "#26272b"         # unfocused title bar
 bar-urgent = "#8a5712"           # urgent window title bar
-icon = "#dfe1e5"                 # focused title text and buttons
-icon-inactive = "#80838a"        # unfocused title text and buttons
+icon = "#dfe1e5"                 # focused and urgent title text and buttons
+icon-inactive = "#90939a"        # other unfocused title text and buttons, panels' dimmed text
 hover = "#3f4249"                # hovered button background
 hover-icon = "#f2f3f5"           # hovered button icon
 close-hover = "#c42b1c"          # hovered close button background
 close-hover-icon = "#ffffff"     # hovered close button icon
 background = "#1f2126"           # solid fallback background (without swaybg)
-snap-preview = "#4477cc4d"       # drag-snap overlay (supports #rrggbbaa)
+snap-preview = "#6b9be64d"       # drag-snap overlay; opaque, the panels' accent (#rrggbbaa)
 
 # Short, subtle animations. Set `enabled = false` to disable all animations,
-# or adjust `speed` (0.25 to 4.0; 2.0 = twice as slow). Individual animations
+# or adjust `slowness` (0.25 to 4.0; 2.0 = twice as slow). Individual animations
 # accept a duration in ms (1 to 1000), false (off), or true (default duration).
 [animations]
 enabled = true
-speed = 1.0
+slowness = 1.0
 window-open = 200                # rise and fade in
 window-close = 180               # shrink, drop, and fade out
 minimize = 200                   # minimize and restore
@@ -222,8 +224,8 @@ shake-to-find = true             # temporarily enlarge cursor when shaken
 shake-magnification = 3.0        # maximum scale factor (1.5 to 5.0)
 # hide-when-typing = true          # e.g.: hide it when a window gets a key, until the pointer moves
 hide-when-typing = false
-# hide-after-inactive-ms = 3000    # e.g.: hide it after 3 s without pointer input (up to 3600000)
-hide-after-inactive-ms = 0       # 0 = never
+# hide-after-inactive = 3000       # e.g.: hide it after 3000 ms without pointer input (up to 3600000)
+hide-after-inactive = 0          # 0 = never
 
 # Overview settings (opened with `overview` / Mod+W).
 [overview]
@@ -322,7 +324,7 @@ tap = true                       # tap to click
 #   cycle-focus, cycle-focus-back, minimize, maximize, fullscreen, restore,
 #   snap-left, snap-right, snap-top, snap-bottom,
 #   snap-top-left, snap-top-right, snap-bottom-left, snap-bottom-right,
-#   snap <left|right|up|down> (step through halves, quarters, maximize, restore),
+#   snap-toward <left|right|up|down> (step through halves, quarters, maximize, restore),
 #   move-left, move-right, move-up, move-down,
 #   grow-width, shrink-width, grow-height, shrink-height, center,
 #   toggle-always-on-top, toggle-all-workspaces, show-desktop, show-shortcuts,
@@ -341,8 +343,9 @@ tap = true                       # tap to click
 #   power-off-monitors, power-on-monitors,
 #   confirm-quit (asks first), quit (at once), none.
 #
-# Mouse snapping: drag a window to the left/right edge for a half, near a
-# corner for a quarter, or to the top edge to maximize.
+# Mouse snapping: drag a window to the left/right edge for a half (its top or
+# bottom quarter for a quarter), to the bottom edge for the bottom half, near
+# a corner for a quarter, or to the top edge to maximize.
 #
 # Your config's bindings apply after defaults, overriding matching keys.
 # Mod+1..N and Mod+Shift+1..N (up to `workspaces`, max 9) are also bound
@@ -366,10 +369,10 @@ tap = true                       # tap to click
 "Mod+M" = "maximize"
 "Mod+N" = "minimize"
 "Mod+F" = "fullscreen"
-"Mod+Left" = "snap left"           # left half; combine with Mod+Up/Down for quarters
-"Mod+Right" = "snap right"
-"Mod+Up" = "snap up"               # floating -> maximize
-"Mod+Down" = "snap down"           # maximized -> restore
+"Mod+Left" = "snap-toward left"    # left half; combine with Mod+Up/Down for quarters
+"Mod+Right" = "snap-toward right"
+"Mod+Up" = "snap-toward up"       # floating -> maximize
+"Mod+Down" = "snap-toward down"    # maximized -> restore
 "Mod+Shift+Left" = "move-left"     # 40 px
 "Mod+Shift+Right" = "move-right"
 "Mod+Shift+Up" = "move-up"
@@ -457,7 +460,7 @@ tray = true
 #
 "swipe-3-left" = "cycle-focus"
 "swipe-3-right" = "cycle-focus-back"
-"swipe-3-up" = "maximize"
+"swipe-3-up" = "snap-toward up"
 "swipe-3-down" = "restore"
 "swipe-4-left" = "workspace-next"
 "swipe-4-right" = "workspace-prev"
@@ -500,10 +503,10 @@ tray = true
 # `app-id = ""` matches only windows that set no app-id (some toolkits' apps).
 # Matching rules apply in order, with later rules overriding earlier fields.
 #
-# Find IDs with `pila msg windows` or `RUST_LOG=pila=debug` (logs "mapping
-# window" and "new layer surface"). Rules re-evaluate on reload and when a
-# window's title or app-id changes, except open-time properties (open-*, size,
-# position, always-on-top, all-workspaces).
+# Find IDs with `pila msg windows`, namespaces with `pila msg layers`, or
+# with `RUST_LOG=pila=debug` (logs "mapping window" and "new layer surface"). Rules re-evaluate on reload and when a
+# window's title or app-id changes, except the open-* keys, which act when it
+# opens.
 #
 # Examples (uncomment an entire block, including the header):
 #
@@ -516,12 +519,12 @@ tray = true
 # app-id = "firefox"
 # title = "*Picture-in-Picture*"
 # animations = { open = false }
-# size = [480, 270]                # logical pixels (1 to 16384); app may adjust
-# position = [20, 20]              # top-left (including title bar) relative to output's usable area, within -1000000..1000000
+# open-size = [480, 270]          # logical pixels (1 to 16384); app may adjust
+# open-position = [20, 20]        # top-left (including title bar) relative to output's usable area, within -1000000..1000000
 #
 # [[window-rule]]
 # app-id = "kitty"
-# title-bar = false                # hide server-side title bar (no client-side bar either);
+# title-bar = false                # hide Pila's title bar (an app's own header bar stays);
 #                                  #   true: Pila's bar even on an app that draws its own
 # corner-radius = 12               # override global corner-radius
 # opacity = 0.95                   # 0.1 to 1.0, including title bar
@@ -544,8 +547,8 @@ tray = true
 # open-on-output = "eDP-1"         # target monitor (connector or "Make Model"), falls back to pointer's
 # open-focused = false             # open without stealing keyboard focus
 # open-maximized = true            # or open-fullscreen = true
-# always-on-top = true             # keep above other windows on open
-# all-workspaces = true            # show on every workspace on open
+# open-always-on-top = true       # keep above other windows
+# open-on-all-workspaces = true   # show on every workspace
 #
 # [[window-rule]]
 # app-id = "pila"                  # keep nested Pila out of the way during development
@@ -557,7 +560,7 @@ tray = true
 # block-out-from = "capture"       # black in screen shares, screenshots and recordings
 #                                  #   (menus too), shown as usual on the screen
 #
-# # Find layer namespaces with `RUST_LOG=pila=debug` or `scripts/layer-namespaces`.
+# # Find layer namespaces with `pila msg layers`.
 #
 # [[layer-rule]]
 # namespace = "my-shell-*"         # desktop shell that animates its own panels
@@ -566,6 +569,7 @@ tray = true
 # [[layer-rule]]
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
+# opacity = 0.85                   # 0.1 to 1.0: see-through panel (its menus too; not the blur)
 #
 # # With blur = true, blur only a sub-region of the surface (e.g. a floating
 # # dock pill): insets from its edges, [top, right, bottom, left] in logical

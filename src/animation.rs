@@ -38,6 +38,7 @@ use tracing::debug;
 use crate::{
     config::AnimationKind,
     render::{self, Surfaces},
+    sync::Locked,
     Pila,
 };
 
@@ -410,7 +411,7 @@ fn committed_size(window: &Window) -> smithay::utils::Size<i32, Logical> {
                 states
                     .data_map
                     .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
-                    .and_then(|state| state.lock().ok()?.surface_size())
+                    .and_then(|state| state.locked().surface_size())
             });
             if let Some(size) = size {
                 return size;
@@ -668,8 +669,10 @@ impl Pila {
             &entry,
             surfaces,
             scale,
-            &mut |surface, origin, scale, alpha| {
-                blur.element(surface, output_name.as_deref()?, origin, scale, alpha)
+            &mut |surface, canvas, alpha, elements| {
+                if let Some(name) = output_name.as_deref() {
+                    elements.extend(blur.element(surface, name, canvas, alpha));
+                }
             },
         );
         if snapshot.is_none() {
@@ -784,15 +787,15 @@ impl Pila {
             if self.animations_held() {
                 self.drop_animations();
             }
-            if let Some(output) = cursor {
-                self.redraw_after_frames(Some(vec![output]));
+            if !cursor.is_empty() {
+                self.redraw_after_frames(Some(cursor));
             }
             return;
         }
         // Held until now: those that end get their last frame. Skip the
         // clock read and output scan when nothing is running.
         let held = self.animations_held();
-        if !held && cursor.is_none() {
+        if !held && cursor.is_empty() {
             return;
         }
         let now = self.animation_time();
@@ -864,7 +867,7 @@ impl Pila {
         });
         self.end_finished_slide(now);
         self.end_finished_overview(now);
-        if held || cursor.is_some() {
+        if held || !cursor.is_empty() {
             self.redraw_after_frames(outputs);
         }
     }

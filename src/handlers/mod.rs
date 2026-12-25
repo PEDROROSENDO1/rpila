@@ -94,7 +94,12 @@ impl SeatHandler for Pila {
             }
             KeyboardFocus::X11(x11) => self.window_for_x11(x11),
         });
+        let on_x11 = matches!(focused, Some(KeyboardFocus::X11(_)));
         let focused = focused.and_then(KeyboardFocus::surface);
+        if focused.is_none() {
+            self.input.keyboard_client = None;
+        }
+        self.stop_client_repeat();
         // A pointer constraint only holds while its window has keyboard focus.
         self.release_constraint_for_focus(focused.as_ref());
         // Clipboard and primary selection offers follow keyboard focus.
@@ -102,6 +107,9 @@ impl SeatHandler for Pila {
         let client = focused.as_ref().and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
+        if on_x11 {
+            self.reoffer_refused_selections();
+        }
         // Title bars and shadows show which window has focus: redraw only the
         // window losing focus and the one gaining it (every output while the
         // overview is open, which shows the focus highlight across outputs).
@@ -177,6 +185,12 @@ impl SelectionHandler for Pila {
         self.wayland_selection_changed(ty, source.map(|s| s.mime_types()));
     }
 
+    // A copy that comes as its app loses the keyboard counts, but for one the
+    // lock took it from: the lock screen's is refused to the apps behind it.
+    fn allow_selection_after_focus(&mut self, _ty: SelectionTarget, _seat: &Seat<Self>) -> bool {
+        !self.is_locked()
+    }
+
     // A Wayland client pastes a selection owned by an X11 app.
     fn send_selection(
         &mut self,
@@ -217,6 +231,11 @@ impl WaylandDndGrabHandler for Pila {
         serial: Serial,
         type_: GrabType,
     ) {
+        // Nothing is dragged behind the lock screen (Smithay's grab check
+        // already holds: locking ends the pointer's grab).
+        if self.is_locked() {
+            return source.cancel();
+        }
         let dh = self.display_handle.clone();
         // A drag's source is a `WlDataSource` here, or Xwayland's.
         let wayland_source = (&source as &dyn std::any::Any)

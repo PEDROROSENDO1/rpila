@@ -51,12 +51,16 @@ instance (`--backend headless`; see *Backends* in `docs/ARCHITECTURE.md`) in par
   and unplugged; lock and unlock; the pointer moved and its buttons pressed and released, with
   Mod or not; menus opened with a grab), each followed
   by the control socket's `invariants` (`broken_invariant` now, not after its grace) and checks
-  that Pila manages exactly the windows the apps have mapped. A failing sequence is shrunk to the
+  that Pila manages exactly the windows the apps have mapped. A second test mixes in an X11
+  app's windows and menus (through Xwayland: `common::x11`, which `x11.rs` uses too) and checks
+  after each step that X stacks them as Pila does; its steps come on top of the first test's,
+  which `step(false)` generates unchanged so the seeds kept stay the sequences they were saved
+  for. A failing sequence is shrunk to the
   shortest that still fails and kept in `random_sequences.regressions`, which is replayed first
   on every run: commit it. Each bug found that way also gets a test of its own, written from the
   shrunk sequence, in its subsystem's file and in `FEATURES.md`. A normal run tries a few cases;
   `PROPTEST_CASES=500 cargo test --test random_sequences` hunts longer, and the weekly `Fuzz`
-  workflow runs 2,000 (its artifact on a failure is the regressions file with the new seed); the
+  workflow runs 2,000 of each (its artifact on a failure is the regressions file with the new seed); the
   fuzz targets (`fuzz/`) call the library, and CI checks on every push that they still build. A
   new kind of step (a new action, a new way to change a window) goes into `Step` or `ACTIONS`; a
   step that turns out to be invalid (a test bug, not Pila's) is fixed in the test.
@@ -84,8 +88,11 @@ unlisted. Known bugs are checked in as `#[ignore = "bug: ..."]` tests and listed
 - `docs_names::the_docs_name_only_code_that_exists` fails if `docs/ARCHITECTURE.md`,
   `docs/MULTI_GPU.md`, any `CLAUDE.md`, `CONTRIBUTING.md`, or a `src/` comment references a removed
   file or Pila symbol (`module::item`, `Type::method`) in backticks. Keep docs updated when
-  renaming. Note that it checks whether the final identifier exists *anywhere* in the codebase, not
-  strictly on the named type, so grep when removing a common field name.
+  renaming. An item after a module or a file must be in that module's (or file's) code, but one
+  after a type anywhere in the codebase, not strictly on that type, so grep when removing a common
+  field name.
 - `scripts/coverage [--html]` reports per-file line coverage (instrumented build in
   `target/coverage`; requires `llvm-profdata` and `llvm-cov`, preferring rustup's `llvm-tools`,
   which match `rustc`; other LLVM tools of a different major version only get a warning).
+  `--settings` measures the settings app's workspace instead (`target/coverage/settings`), its
+  tests running a plain build of `pila`.

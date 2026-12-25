@@ -3,6 +3,7 @@
 //! windows and focus between outputs.
 //!
 //! Both marks are in the window's user data, set by a window rule when it opens
+//! (`open-always-on-top`, `open-on-all-workspaces`)
 //! or by a binding. A window's transient family shares them: a dialog opened from
 //! a marked window is marked too.
 //!
@@ -23,9 +24,9 @@ use tracing::debug;
 use crate::{
     config::OutputTarget,
     decoration,
-    fill::{fill_state, restore_geometry, set_restore_geometry},
+    fill::{fill_state, map_restore_geometry},
     placement::fit_in_area,
-    workspaces::is_override_redirect,
+    workspaces::{is_override_redirect, leave_space, space_location},
     Pila,
 };
 
@@ -117,7 +118,14 @@ impl Pila {
             .rev()
             .filter(|w| !is_x11_menu(w))
             .filter(|w| !is_always_on_top(w) || fill_state(w).1)
-            .find(|w| self.window_output(w).as_ref() == Some(output))
+            .find(|w| {
+                let on = if fill_state(w).1 {
+                    self.fullscreen_output(w)
+                } else {
+                    self.window_output(w)
+                };
+                on.as_ref() == Some(output)
+            })
             .filter(|w| fill_state(w).1)
             .cloned()
     }
@@ -149,8 +157,14 @@ impl Pila {
     pub fn toggle_all_workspaces(&mut self, window: &Window) {
         let on = !is_on_all_workspaces(window);
         debug!(on, "on all workspaces");
+        let active = self.workspaces.active;
         for member in self.transient_family(window) {
             set_all_workspaces(&member, on);
+            // On this one alone from now on, minimized ones too, not on the
+            // one they were minimized on.
+            if !on && self.is_minimized(&member) {
+                leave_space(&member, active, space_location(&member));
+            }
         }
         // Parked on another workspace (an X11 app asking from there): on
         // all of them now, it shows on this one.
@@ -196,7 +210,9 @@ impl Pila {
         else {
             return marked;
         };
-        let output = self.window_output(fullscreen);
+        // The output it fills, not the one its old size still overlaps most
+        // while it takes the size of another (sent to a smaller output).
+        let output = self.fullscreen_output(fullscreen);
         let (below, above): (Vec<Window>, Vec<Window>) = marked
             .into_iter()
             .partition(|w| output.is_some() && self.window_output(w) == output);
@@ -297,46 +313,47 @@ impl Pila {
             return;
         }
         let to = to.clone();
-        let (Some(from_area), Some(to_area)) =
-            (self.output_area(&from, true), self.output_area(&to, true))
-        else {
+        let Some(to_area) = self.output_area(&to, true) else {
+            return;
+        };
+        let Some(from_area) = self.output_area(&from, true) else {
             return;
         };
         debug!(to = to.name(), "moving window to output");
-        let moved = |rect: Rectangle<i32, Logical>, bar: i32| -> Point<i32, Logical> {
-            let loc = to_area.loc + (rect.loc - from_area.loc);
-            fit_in_area(loc, rect.size, bar, to_area)
-        };
-        let bar = decoration::layout_offset(&window, false);
-        let (maximized, fullscreen) = fill_state(&window);
-        let Some(location) = self.space.element_location(&window) else {
-            return;
-        };
-        if maximized || fullscreen {
-            if let Some(mut rect) = restore_geometry(&window) {
-                rect.loc = moved(rect, bar);
-                set_restore_geometry(&window, rect);
+        // Those minimized too: they come back on that output.
+        for member in &family {
+            let Some(at) = self.window_location(member) else {
+                continue;
+            };
+            crate::windows_return::sent_elsewhere(member);
+            let member_from = self
+                .output_for_window(member)
+                .and_then(|o| self.output_area(&o, true))
+                .unwrap_or(from_area);
+            let moved = |rect: Rectangle<i32, Logical>, bar: i32| -> Point<i32, Logical> {
+                let loc = to_area.loc + (rect.loc - member_from.loc);
+                fit_in_area(loc, rect.size, bar, to_area)
+            };
+            let bar = decoration::layout_offset(member, false);
+            let (maximized, fullscreen) = fill_state(member);
+            if maximized || fullscreen {
+                let move_saved = |rect: &mut Rectangle<i32, Logical>| {
+                    rect.loc = moved(*rect, bar);
+                };
+                map_restore_geometry(member, move_saved);
+                crate::snap::map_snap_restore_geometry(member, move_saved);
+                self.animate_geometry(member);
+                self.set_fill_state_on(member, maximized, fullscreen, Some(&to));
+            } else if !self.move_snapped_to(member, to_area, |rect| moved(rect, bar)) {
+                let rect = Rectangle::new(at, member.geometry().size);
+                let loc = moved(rect, bar);
+                self.animate_geometry(member);
+                self.place_window(member, loc, false);
+                self.x11_window_moved(member);
             }
-            self.animate_geometry(&window);
-            self.set_fill_state_on(&window, maximized, fullscreen, Some(&to));
-        } else if !self.move_snapped_to(&window, to_area, |rect| moved(rect, bar)) {
-            let rect = Rectangle::new(location, window.geometry().size);
-            let loc = moved(rect, bar);
-            self.animate_geometry(&window);
-            self.map_window(window.clone(), loc, false);
-            self.x11_window_moved(&window);
         }
-        // The rest of the family goes the same way.
-        if let Some(now) = self.space.element_location(&window) {
-            let delta = now - location;
-            for member in family.iter().filter(|member| **member != window) {
-                if let Some(at) = self.space.element_location(member) {
-                    self.map_window(member.clone(), at + delta, false);
-                    self.x11_window_moved(member);
-                }
-            }
-        }
-        self.keep_transients_above(&window);
+        self.raise_in_order(&family);
+        self.keep_on_top();
         self.refresh_pointer_focus();
     }
 

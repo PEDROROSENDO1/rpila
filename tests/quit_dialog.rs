@@ -24,7 +24,7 @@ fn center(value: &Value) -> (f64, f64) {
 fn the_binding_asks_and_escape_keeps_pila_running() {
     let mut pila = TestPila::with_config(
         "[[window-rule]]\napp-id = \"app\"\ntitle-bar = false\n\
-         size = [400, 300]\nposition = [40, 40]\n",
+         open-size = [400, 300]\nopen-position = [40, 40]\n",
     );
     let client = pila.client();
     client.window("app").color(RED).create();
@@ -36,7 +36,10 @@ fn the_binding_asks_and_escape_keeps_pila_running() {
     assert_eq!(state["quit_dialog"]["shown"]["output"], "HEADLESS-1");
 
     // Modal: keys and clicks off its buttons never reach the focused window,
-    // and do nothing.
+    // and do nothing. The combo's own keys reach it before the dialog
+    // opens: let them arrive before clearing, or a slow run sees them after.
+    pila.settle();
+    client.roundtrip();
     client.clear_events();
     pila.key("a");
     pila.key("q");

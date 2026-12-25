@@ -1,6 +1,10 @@
 # What rarely breaks but must not stay broken: pila on other distros with the
-# packages docs/INSTALL.md lists (one of them on musl), the minimum Rust version
-# (the tests too), the Nix package and the RustSec advisories. pila-git and the
+# packages docs/INSTALL.md lists (one of them on musl; fedora:latest moving to a
+# new release is the sign to move the packages to it, the release skill), the
+# screen sharing tests on the oldest PipeWires supported (Ubuntu 24.04's, which
+# has no packages of Pila but builds it, and Debian 13's; CI's Arch is past
+# them), Debian on 64-bit ARM too, the minimum Rust version (the tests too),
+# the Nix package (on ARM too) and the RustSec advisories. pila-git and the
 # flake build the latest main, so this
 # doesn't wait for a release: it runs when something it depends on changes,
 # every week (distros' images and advisories change without a commit), and by
@@ -15,11 +19,18 @@ on:
       - Cargo.lock
       - build.rs
       - package.nix
+      - package-settings.nix
+      - settings/Cargo.toml
+      - settings/Cargo.lock
       - flake.nix
       - flake.lock
       - scripts/install
       - scripts/install-paths
       - resources/**
+      - src/screencast.rs
+      - src/screencast_buffers.rs
+      - tests/portal.rs
+      - tests/common/pipewire.rs
       - .github/workflows/compat.yml
   pull_request:
     paths:
@@ -27,11 +38,18 @@ on:
       - Cargo.lock
       - build.rs
       - package.nix
+      - package-settings.nix
+      - settings/Cargo.toml
+      - settings/Cargo.lock
       - flake.nix
       - flake.lock
       - scripts/install
       - scripts/install-paths
       - resources/**
+      - src/screencast.rs
+      - src/screencast_buffers.rs
+      - tests/portal.rs
+      - tests/common/pipewire.rs
       - .github/workflows/compat.yml
   schedule:
     - cron: "17 6 * * 1"
@@ -39,6 +57,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # rustup-init pinned by checksum (as packages.yml's), for each target.
+  RUSTUP_VERSION: 1.29.3
+  RUSTUP_SHA256_GNU: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+  RUSTUP_SHA256_GNU_ARM: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+  RUSTUP_SHA256_MUSL: 1552169aba2836777136ccff7a381e95c17233b5d8250cd5e10ae3cb971bfcfc
 
 # Read-only: nothing here writes to the repository.
 permissions:
@@ -53,7 +76,7 @@ jobs:
       - name: Packages
         run: |
           pacman -Syu --noconfirm --needed git rustup gcc clang pkgconf \
-            seatd libinput systemd-libs mesa libxkbcommon libpipewire
+            seatd libinput systemd-libs mesa libxkbcommon libpipewire gtk4 libadwaita
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain from rust-version
         run: |
@@ -68,10 +91,16 @@ jobs:
       # The tests too: a test that needs a newer Rust fails here, not on a
       # packager's machine running them.
       - run: cargo check --locked --all-targets
+      # pila-settings, a workspace of its own with its own rust-version.
+      - name: pila-settings at its rust-version
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' settings/Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --all-targets --manifest-path settings/Cargo.toml
 
   distros:
-    name: Build on ${{ matrix.image }}
-    runs-on: ubuntu-latest
+    name: Build on ${{ matrix.image }}${{ matrix.runner && ' (ARM)' || '' }}
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
@@ -79,14 +108,34 @@ jobs:
         include:
           # The package lists from docs/INSTALL.md's build table, plus a C compiler
           # and curl for rustup.
-          - image: debian:trixie
+          # The oldest PipeWires supported (1.0, 1.4): the daemon, a session
+          # bus, Mesa's software rendering and a font too, for the screen
+          # sharing tests.
+          - image: ubuntu:24.04
+            tests: portal
             install: >-
               apt-get update && apt-get install -y --no-install-recommends
               build-essential curl ca-certificates git
               libseat-dev libinput-dev libudev-dev libgbm-dev libxkbcommon-dev
               libpipewire-0.3-dev libclang-dev
               libegl1 xwayland pkg-config
-          - image: ubuntu:24.04
+              pipewire dbus-daemon libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core
+          - image: debian:trixie
+            tests: portal
+            install: &debian-trixie >-
+              apt-get update && apt-get install -y --no-install-recommends
+              build-essential curl ca-certificates git
+              libseat-dev libinput-dev libudev-dev libgbm-dev libxkbcommon-dev
+              libpipewire-0.3-dev libclang-dev
+              libegl1 xwayland pkg-config
+              pipewire dbus-daemon libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core
+          # 64-bit ARM, which pila-git and the flake offer: the C bindings (where
+          # `c_char` is unsigned) and the software rendering, with the same tests.
+          - image: debian:trixie
+            runner: ubuntu-24.04-arm
+            tests: portal
+            install: *debian-trixie
+          - image: ubuntu:26.04
             install: >-
               apt-get update && apt-get install -y --no-install-recommends
               build-essential curl ca-certificates git
@@ -100,9 +149,27 @@ jobs:
               libxkbcommon-devel pipewire-devel clang-devel
               mesa-libEGL xorg-x11-server-Xwayland
               pkgconf-pkg-config
+          # No packages of Pila for these two: only docs/INSTALL.md's lists are
+          # checked. Both are rolling, so their names can change any week.
+          - image: opensuse/tumbleweed:latest
+            install: >-
+              zypper --non-interactive install --no-recommends
+              gcc curl git
+              seatd-devel libinput-devel libudev-devel libgbm-devel
+              libxkbcommon-devel pipewire-devel clang-devel
+              Mesa-libEGL1 xwayland pkg-config
+          # xbps first: an older one refuses to install anything else.
+          - image: ghcr.io/void-linux/void-glibc-full:latest
+            install: >-
+              xbps-install -Syu xbps && xbps-install -yu && xbps-install -y
+              gcc curl git
+              libseat-devel libinput-devel eudev-libudev-devel libgbm-devel
+              libxkbcommon-devel pipewire-devel clang
+              mesa xorg-server-xwayland pkg-config
           # musl: the libc calls (rlimits, signal masks, dlopen) built
           # against another libc than glibc.
           - image: alpine:latest
+            libc: musl
             install: >-
               apk add --no-cache build-base curl git bash
               libseat-dev libinput-dev eudev-dev mesa-dev libxkbcommon-dev
@@ -113,9 +180,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Rust (rustup, stable)
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          target="$(uname -m)-unknown-linux-${{ matrix.libc || 'gnu' }}"
+          case "$target" in
+            x86_64-*-gnu) sum="$RUSTUP_SHA256_GNU" ;;
+            x86_64-*-musl) sum="$RUSTUP_SHA256_MUSL" ;;
+            aarch64-*-gnu) sum="$RUSTUP_SHA256_GNU_ARM" ;;
+          esac
+          curl --proto '=https' --tlsv1.2 -sSf -o rustup-init \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/$target/rustup-init"
+          echo "$sum  rustup-init" | sha256sum -c
+          chmod +x rustup-init
+          ./rustup-init -y --profile minimal
+          rm rustup-init
+          # $PATH too: openSUSE's image declares none, so the runner would leave
+          # the next steps with this directory alone, without even sh.
+          echo "$HOME/.cargo/bin:$PATH" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.image }}
@@ -128,10 +207,21 @@ jobs:
         env:
           RUSTFLAGS: ${{ startsWith(matrix.image, 'alpine') && '-C target-feature=-crt-static' || '' }}
       - run: ./target/debug/pila --version
+      # The screen sharing tests on an older PipeWire than CI's.
+      - name: Tests (${{ matrix.tests }})
+        if: matrix.tests
+        run: cargo test --locked --test ${{ matrix.tests }}
+        env:
+          PILA_HEADLESS_DEVICE: software
 
   nix:
-    name: Nix (package, smoke test)
-    runs-on: ubuntu-latest
+    name: Nix (package, smoke test)${{ matrix.runner == 'ubuntu-24.04-arm' && ' (ARM)' || '' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The flake's two systems.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
@@ -140,11 +230,17 @@ jobs:
       - name: The package says which commit it is
         run: ./result/bin/pila --version | tee /dev/stderr | grep -F "$(git rev-parse --short=7 HEAD)"
       - run: ./result/bin/pila-report --help
-      - run: ./result/bin/pila-check --help && test -f result/share/pila/check/capture-stream
+      - run: >-
+          ./result/bin/pila-check --help && test -f result/share/pila/check/capture-stream
+          && test -f result/share/pila/check/wayland_wire.py
       - run: nix develop --command cargo --version
-      # The metapackage: Pila and the default configuration's tools.
+      # The settings app, its wrapper pointing at the package's Pila.
+      - run: nix build .#pila-settings --out-link settings-app --print-build-logs
+      - run: ./settings-app/bin/pila-settings --version
+      - run: grep -F "$(readlink -f result)/bin/pila" settings-app/bin/pila-settings
+      # The metapackage: Pila, its settings app and the default configuration's tools.
       - run: nix build .#pila-desktop --out-link desktop --print-build-logs
-      - run: for program in pila swaybg waybar fuzzel mako swayidle swaylock kitty wpctl; do test -x "desktop/bin/$program"; done
+      - run: for program in pila pila-settings swaybg waybar fuzzel mako swayidle swaylock kitty wpctl; do test -x "desktop/bin/$program"; done
       # EGL's drivers, which a NixOS system provides, come from Mesa here. If
       # it starts, it's still running when its time is up. An X client
       # connecting starts the package's Xwayland (on demand), which refuses
@@ -209,3 +305,5 @@ jobs:
         run: pacman -Syu --noconfirm --needed git rust cargo-audit
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: cargo audit
+      # pila-settings' own lock file (GTK's bindings and the rest).
+      - run: cargo audit --file settings/Cargo.lock

@@ -40,12 +40,13 @@ ENV TZ="${TZ}" \
 #     manual's list of what works ("Building your desktop")
 #   - noctalia: a whole desktop shell, supported with resources/noctalia.toml
 #     (scripts/apps noctalia)
+#   - libadwaita: pila-settings (settings/) is a GTK 4 + libadwaita app
 RUN pacman -Syu --noconfirm --needed \
         git openssh github-cli less vim nano jq ripgrep fd unzip \
         rustup clang mold pkgconf gdb shellcheck cargo-audit cargo-fuzz \
         wayland wayland-protocols libxkbcommon libinput systemd-libs seatd \
         mesa libglvnd libdisplay-info pixman \
-        foot kitty weston wayland-utils mesa-utils ttf-dejavu gtk4-demos \
+        foot kitty weston wayland-utils mesa-utils ttf-dejavu gtk4-demos libadwaita \
         fuzzel waybar otf-font-awesome swaybg mako libnotify swaylock swayidle wl-clipboard wlr-randr \
         ironbar nwg-panel noctalia \
         xorg-xwayland xterm xorg-xeyes xorg-xdpyinfo \
@@ -102,6 +103,12 @@ RUN rustup default stable \
 # doesn't package it. The version the weekly Mutants job installs
 # (.github/workflows/fuzz.yml).
 RUN cargo install cargo-mutants --locked --version 27.1.0 \
+    && rm -rf "/home/${USERNAME}/.cargo/registry"
+
+# cargo-about (the third-party license files), from crates.io: Arch's package
+# is older and writes other files. The version scripts/third-party-licenses
+# asks for (tests/packaging.rs checks they agree).
+RUN cargo install cargo-about --locked --features cli --version 0.9.3 \
     && rm -rf "/home/${USERNAME}/.cargo/registry"
 
 # Persistent shell history (the /commandhistory volume survives rebuilds).

@@ -84,7 +84,8 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
    `GpuManager<GpuApi>` (`udev/gpus.rs`, over Smithay's `GbmGlesBackend`) holding the primary GPU
    and borrows its renderer through `RendererRef`. The primary GPU is the one `render-gpu` names, else the boot
    GPU if it can render (has a render node), else the first card that can; with no boot GPU (a
-   system on a chip), the first card with connectors that isn't a firmware framebuffer
+   system on a chip), the first card with connectors that can also render, else the first with
+   connectors that isn't a firmware framebuffer
    (`simpledrm` and the like, by their driver: `FIRMWARE_DRIVERS`), else the first that can render
    (`udev/primary.rs`). Rendering behavior on single-GPU bare metal is unchanged,
    verified with `scripts/check` on a TTY and `vkms.yml`.
@@ -96,6 +97,10 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
      `apply_other_gpus`), Pila opens every GPU on the seat and scans its connectors
      (`scan_connectors`). `UdevEvent::Added` and `UdevEvent::Removed` hotplug GPUs (unplugging
      their outputs cleanly), and VT switches pause and resume every device.
+   - Display devices are keyed by their primary node and GPUs in the `GpuManager` by render node:
+     one render node may serve several display devices (a system on a chip's display controller),
+     and leaves the manager only when none uses it (`UdevData::release_render_node`), also when
+     adding a GPU fails partway.
    - Secondary-GPU outputs render via `GpuManager::renderer(&primary, &target, format)` and
      `PrimaryGpuElement`. Any cross-GPU copy overhead is included in that output's own frame
      statistics, and `scripts/check` logs whether Smithay used a dmabuf import or fell back to a
@@ -163,7 +168,7 @@ Each step keeps the test suite green and preserves `scripts/check --nested` fram
   (`simpledrm` on its VGA device, `card0`) was unbound for the run: Smithay's `primary_gpu` takes
   the boot VGA device's card even when it can't render. Pila now chooses for itself
   (`udev/primary.rs`): the boot GPU only if it has a render node, else the first card that has
-  one, or the one `render-gpu` names. With no boot GPU, the first card with connectors goes
-  first: a system on a chip's GPU (panfrost, etnaviv) is a card with no connectors, and its
+  one, or the one `render-gpu` names. With no boot GPU, a card with connectors goes
+  first (one that can also render before a display alone): a system on a chip's GPU (panfrost, etnaviv) is a card with no connectors, and its
   display controller one with no render node. A firmware framebuffer is passed over there too,
   by its driver, since the VM's `simpledrm` showed no `boot_vga`.

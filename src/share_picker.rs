@@ -37,6 +37,7 @@
 //! window drawing for the panel's output while it's shown.
 
 use crate::i18n::{tr, tr_with};
+use crate::render::Canvas;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use smithay::{
@@ -226,6 +227,14 @@ impl Ask {
         }
     }
 
+    /// Whether its app gave up on it (`portal::Request::GivenUp`).
+    pub(crate) fn given_up(&self) -> bool {
+        match self {
+            Ask::Cast(share) => share.reply.given_up(),
+            Ask::Screenshot(shot) => shot.reply.given_up(),
+        }
+    }
+
     /// Nothing was picked: the app is told.
     pub(crate) fn cancel(self) {
         match self {
@@ -393,7 +402,10 @@ fn rows_shown(area: Rectangle<i32, Logical>, tabbed: bool, remember: bool) -> us
 /// they're laid out, the buttons under them, the windows a list. With
 /// `remember`, the Remember row under them. `grow` wider for its text in a
 /// longer language (`panel::fit`), as far as `area` has room.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the picker lists: outputs, buttons, windows, tab and selection"
+)]
 pub fn layout(
     area: Rectangle<i32, Logical>,
     outputs: &[(usize, Rectangle<i32, Logical>)],
@@ -883,6 +895,23 @@ impl Pila {
         }
     }
 
+    /// An app gave up on a request (`portal::Request::GivenUp`): it leaves
+    /// those waiting, or the panel that asks for it goes, as if cancelled.
+    pub(crate) fn drop_given_up_asks(&mut self) {
+        // Those waiting first: the panel going shows the next.
+        self.screencast.waiting.retain(|ask| !ask.given_up());
+        let shown = self.share_picker.shown.as_ref();
+        if shown.is_some_and(|shown| shown.ask.given_up()) {
+            self.cancel_share_picker();
+        }
+        if self.color_pick_given_up() {
+            self.cancel_color_pick();
+        }
+        if self.app_shortcuts_given_up() {
+            self.cancel_app_shortcuts();
+        }
+    }
+
     /// Share what's selected (Share, Enter); the region, once dragged.
     fn pick_share(&mut self) {
         let Some(shown) = self.share_picker.shown.as_ref() else {
@@ -1052,10 +1081,15 @@ impl Pila {
             .is_some_and(|shown| matches!(shown.ask, Ask::Screenshot(_)))
     }
 
-    /// A key pressed while it's shown (it takes them all: `input.rs`).
-    pub fn share_picker_key(&mut self, sym: Keysym) {
+    /// A key pressed while it's shown (it takes them all: `input.rs`), with
+    /// the modifiers held.
+    pub fn share_picker_key(
+        &mut self,
+        sym: Keysym,
+        mods: &smithay::input::keyboard::ModifiersState,
+    ) {
         if self.region_selecting() {
-            return self.region_key(sym);
+            return self.region_key(sym, mods);
         }
         let Some(shown) = self.share_picker.shown.as_ref() else {
             return;
@@ -1300,9 +1334,11 @@ impl Pila {
             let mut elements = crate::render::scene_elements(
                 renderer,
                 &input.scene,
-                geo.loc,
-                scale,
-                &mut |_, _, _, _| None,
+                Canvas {
+                    origin: geo.loc,
+                    scale,
+                },
+                &mut |_, _, _, _| {},
                 Some(geo),
             );
             elements.push(crate::panel::keyed_solid(
@@ -1311,8 +1347,10 @@ impl Pila {
                 Rectangle::from_size((size.w, size.h).into()),
                 background,
                 1.0,
-                Point::default(),
-                Scale::from(1.0),
+                Canvas {
+                    origin: Point::default(),
+                    scale: Scale::from(1.0),
+                },
             ));
             let Some(preview) = buffers.previews.get_mut(&name) else {
                 continue;
@@ -1493,7 +1531,7 @@ fn items(
     ];
     // Share's label on the accent, as the switcher's selected title, and
     // the tab shown's, and the button selected's.
-    let on_accent = colors.hover_icon;
+    let on_accent = crate::panel::on_accent(colors);
     for (
         &Tile {
             rect: tile,
@@ -1606,17 +1644,13 @@ pub fn elements(
             scale,
         );
     }
-    let origin = output_geo.loc;
+    let canvas = Canvas {
+        origin: output_geo.loc,
+        scale,
+    };
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
-    let dim = crate::panel::dim(
-        &mut buffers.dims,
-        output_name,
-        output_geo,
-        1.0,
-        origin,
-        scale,
-    );
+    let dim = crate::panel::dim(&mut buffers.dims, output_name, output_geo, 1.0, canvas);
     if output_name != view.output {
         return vec![dim];
     }
@@ -1634,11 +1668,11 @@ pub fn elements(
         .into_iter()
         .flatten()
         .map(|(key, rect)| {
-            crate::panel::unarmed_veil(&mut buffers.solids, key, rect, colors, origin, scale)
+            crate::panel::unarmed_veil(&mut buffers.solids, key, rect, colors, canvas)
         })
         .collect();
     if let Some(text) = buffers.text.as_mut() {
-        elements.extend(text.element(renderer, layout.panel, origin, scale));
+        elements.extend(text.element(renderer, layout.panel, canvas));
     }
     // The outputs' labels on their plates, over their previews.
     let plate = crate::panel::opaque(colors.bar_inactive);
@@ -1650,8 +1684,7 @@ pub fn elements(
                 label_plate(tile.rect),
                 plate,
                 PLATE_ALPHA,
-                origin,
-                scale,
+                canvas,
             ));
         }
     }
@@ -1662,8 +1695,7 @@ pub fn elements(
                 preview.size(),
                 rect.to_f64(),
                 1.0,
-                origin,
-                scale,
+                canvas,
             ));
         }
     }
@@ -1676,16 +1708,11 @@ pub fn elements(
     for (window, tile) in &view.windows {
         if view.blocked_out.contains(window) {
             elements.push(crate::block_out::preview_element(
-                renderer, window, *tile, origin, scale,
+                renderer, window, *tile, canvas,
             ));
-        } else if let Some(element) = crate::switcher_view::preview(
-            renderer,
-            &mut buffers.windows,
-            window,
-            *tile,
-            origin,
-            scale,
-        ) {
+        } else if let Some(element) =
+            crate::switcher_view::preview(renderer, &mut buffers.windows, window, *tile, canvas)
+        {
             elements.push(element);
         }
     }
@@ -1791,8 +1818,7 @@ pub fn elements(
         renderer,
         &mut buffers.solids,
         solids,
-        origin,
-        scale,
+        canvas,
     ));
     // The tabs as the buttons: the one shown as Share, the other as Cancel.
     let active = layout.tabs.iter().find(|(tab, _)| Some(*tab) == layout.tab);
@@ -1802,8 +1828,7 @@ pub fn elements(
             renderer,
             &mut buffers.tabs,
             crate::panel::buttons(*active, *inactive, colors),
-            origin,
-            scale,
+            canvas,
         ));
     }
     elements.extend(crate::panel::frame(
@@ -1812,8 +1837,7 @@ pub fn elements(
         layout.panel,
         view.rounding,
         colors,
-        origin,
-        scale,
+        canvas,
     ));
     elements.push(dim);
     elements

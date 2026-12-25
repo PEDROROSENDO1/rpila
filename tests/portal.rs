@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const BLUE: [u8; 4] = [255, 30, 60, 200];
 const GREEN: [u8; 4] = [255, 40, 200, 60];
 const RED: [u8; 4] = [255, 220, 40, 40];
+/// A held key repeats soon and quickly.
+const REPEAT_QUICKLY: &str = "[keyboard]\nrepeat-delay = 150\nrepeat-rate = 20\n";
 
 /// Pila on a bus and a PipeWire daemon of the test's own, with `outputs`;
 /// apps find their desktop entries in the test's own data directory (one,
@@ -106,7 +108,8 @@ fn share(pila: &mut TestPila, portal: &mut Portal, name: &str) -> u32 {
 }
 
 /// `share`, with the pointer hidden (1), drawn into the frames (2) or sent
-/// as metadata (4).
+/// as metadata (4). The question takes the pointer from the app while it's
+/// shown: with the pointer in the share, the app's cursor is back.
 fn share_with_cursor(pila: &mut TestPila, portal: &mut Portal, name: &str, cursor: u32) -> u32 {
     let started = portal.request(name, "org.example.Browser", cursor);
     wait_picker(pila);
@@ -114,6 +117,11 @@ fn share_with_cursor(pila: &mut TestPila, portal: &mut Portal, name: &str, curso
     let (response, nodes) = started.answer();
     assert_eq!(response, 0, "Start");
     assert_eq!(nodes.len(), 1, "one stream");
+    if cursor != 1 {
+        pila.wait("the app's cursor back", |s| {
+            s["pointer"]["cursor"] == "surface"
+        });
+    }
     nodes[0]
 }
 
@@ -199,6 +207,10 @@ fn a_share_sends_at_most_the_framerate_its_consumer_asks_for() {
 /// screen changes no more.
 #[test]
 fn a_change_made_while_the_consumer_held_every_buffer_goes_when_it_gives_one_back() {
+    if let Err(version) = common::pipewire::consumers_can_hold() {
+        eprintln!("libpipewire {version} gives held buffers back: skipped");
+        return;
+    }
     let (mut pila, bus, pipewire) = start();
     let client = pila.client();
     let window = client.window("shared").size(200, 150).color(BLUE).create();
@@ -289,14 +301,11 @@ fn pointer_with_a_cursor_surface(
     client.wait("pointer enter", |s| {
         s.pointer_name.as_deref() == Some("app")
     });
-    let serial = client.lock().pointer_enter_serial;
     let compositor = client.lock().compositor.clone().unwrap();
     let surface = compositor.create_surface(&client.qh, ());
     let shm = client.lock().shm.clone().unwrap();
     common::client::paint(&shm, &client.qh, &surface, color, (16, 16));
-    let pointer = client.lock().pointer.clone().expect("a pointer");
-    pointer.set_cursor(serial, Some(&surface), 0, 0);
-    client.flush();
+    client.use_cursor(&surface, (0, 0));
     pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
     pila.wait_pixel(px + 8.0, py + 8.0, rgba(color));
     (px as u32, py as u32)
@@ -321,15 +330,12 @@ fn the_pointers_metadata_is_at_the_streams_scale() {
     client.wait("pointer enter", |s| {
         s.pointer_name.as_deref() == Some("app")
     });
-    let serial = client.lock().pointer_enter_serial;
     let compositor = client.lock().compositor.clone().unwrap();
     let surface = compositor.create_surface(&client.qh, ());
     let shm = client.lock().shm.clone().unwrap();
     surface.set_buffer_scale(2);
     common::client::paint(&shm, &client.qh, &surface, RED, (32, 32));
-    let pointer = client.lock().pointer.clone().expect("a pointer");
-    pointer.set_cursor(serial, Some(&surface), 4, 4);
-    client.flush();
+    client.use_cursor(&surface, (4, 4));
     pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
     pila.settle();
 
@@ -373,7 +379,6 @@ fn a_huge_viewport_on_a_cursor_sends_no_picture_of_it() {
     client.wait("pointer enter", |s| {
         s.pointer_name.as_deref() == Some("app")
     });
-    let serial = client.lock().pointer_enter_serial;
     let compositor = client.lock().compositor.clone().unwrap();
     let surface = compositor.create_surface(&client.qh, ());
     let viewporter: WpViewporter = client.bind("wp_viewporter", 1);
@@ -381,9 +386,7 @@ fn a_huge_viewport_on_a_cursor_sends_no_picture_of_it() {
     viewport.set_destination(32768, 32768);
     let shm = client.lock().shm.clone().unwrap();
     common::client::paint(&shm, &client.qh, &surface, RED, (1, 1));
-    let pointer = client.lock().pointer.clone().expect("a pointer");
-    pointer.set_cursor(serial, Some(&surface), 0, 0);
-    client.flush();
+    client.use_cursor(&surface, (0, 0));
     pila.wait("a surface cursor", |s| s["pointer"]["cursor"] == "surface");
     pila.settle();
 
@@ -453,6 +456,7 @@ fn the_pointer_shows_as_the_app_asks() {
     assert_eq!((w, h), (16, 16));
     let [a, r, g, b] = RED;
     assert_eq!(pixels[..4], [b, g, r, a], "BGRA");
+    consumer.wait_still(&mut pila);
     // Moved: the pointer alone, no new picture, no new image.
     pila.move_to(f64::from(px) + 10.0, f64::from(py) + 5.0);
     let moved = consumer.wait_buffer("the pointer moved", |f| {
@@ -462,6 +466,15 @@ fn the_pointer_shows_as_the_app_asks() {
     });
     assert!(moved.data.is_empty(), "a picture for the pointer alone");
     assert_eq!(moved.cursor.unwrap().bitmap, None, "the same image again");
+
+    // The app connects again (its pipeline restarted): it has no image, and
+    // gets it with the first frame.
+    drop(consumer);
+    pila.settle();
+    let consumer = pipewire.consume(node);
+    let frame = consumer.wait_frame("the first again", |f| f.cursor.is_some());
+    let bitmap = frame.cursor.unwrap().bitmap;
+    assert!(bitmap.is_some(), "no image for a new connection");
 }
 
 #[test]
@@ -640,9 +653,6 @@ fn the_picker_takes_no_share_for_a_moment_after_it_shows() {
 
 #[test]
 fn the_picker_looks_like_pilas_other_panels() {
-    // The accent, opaque: `[colors] snap-preview` ("#4477cc4d") as the
-    // switcher's selected tile has it.
-    const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];
     let (mut pila, bus, _pipewire) = start_with("HEADLESS-1:1280x720");
     let mut portal = Portal::connect(&bus.address);
     let started = portal.request("look", "org.example.Browser", 1);
@@ -676,8 +686,7 @@ fn a_still_screen_sends_no_more_frames() {
     let node = share(&mut pila, &mut portal, "still");
     let consumer = pipewire.consume(node);
     consumer.wait_frame("the first", |_| true);
-    pila.settle();
-    let _ = consumer.pending();
+    consumer.wait_still(&mut pila);
     pila.stays(
         "no new frame",
         std::time::Duration::from_millis(300),
@@ -966,6 +975,45 @@ fn the_app_closing_its_session_takes_the_picker_away() {
     assert_eq!(answered_with(started), 2, "failed: nobody picked");
 }
 
+/// xdg-desktop-portal restarted or crashed: what it had open is over, as no
+/// one is left to close it. A share stops, a picker goes, and an app's
+/// shortcut can be bound again by the app, not held for ever by a session
+/// nobody has.
+#[test]
+fn what_the_portal_frontend_had_open_ends_as_it_goes() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    share(&mut pila, &mut portal, "shared");
+    let bind = |pila: &mut TestPila, portal: &mut Portal| {
+        portal.shortcuts_session("keys", "org.example.Talk");
+        let bound = portal.bind_shortcuts("keys", &[("talk", "Push to talk", "CTRL+F12")]);
+        if wait_shortcuts_panel(pila)["armed"] != true {
+            pila.wait("armed", |s| s["app_shortcuts"]["panel"]["armed"] == true);
+        }
+        pila.key("Return");
+        bound.join().unwrap()
+    };
+    let bound = bind(&mut pila, &mut portal);
+    assert_eq!(bound.0, 0);
+    assert_ne!(bound.1[0].1, "", "no keys: {bound:?}");
+    let asked = portal.request("asked", "org.example.Other", 1);
+    wait_picker(&mut pila);
+
+    portal.leave();
+    let state = pila.wait("all of it over", |s| {
+        s["share_picker"]["shown"] == false && s["screencast"]["casts"] == 0
+    });
+    assert_eq!(state["app_shortcuts"]["sessions"], serde_json::json!([]));
+    drop(asked);
+
+    // The new one's sessions, by the same names, are new.
+    let mut portal = Portal::connect(&bus.address);
+    share(&mut pila, &mut portal, "shared");
+    portal.shortcuts_session("keys", "org.example.Talk");
+    let again = portal.bind_shortcuts("keys", &[("talk", "Push to talk", "CTRL+F12")]);
+    assert_eq!(again.join().unwrap(), bound, "bound as before");
+}
+
 #[test]
 fn locking_cancels_the_picker() {
     let (mut pila, bus, _pipewire) = start();
@@ -980,6 +1028,63 @@ fn locking_cancels_the_picker() {
     // And nothing is asked while locked.
     let started = portal.request("whilelocked", "org.example.Browser", 1);
     assert_eq!(answered_with(started), 1);
+}
+
+/// An app that gives up on what it asked for, or goes, takes the question
+/// off the screen, whichever it is: the next one is asked, and the screen
+/// is the apps' again.
+#[test]
+fn a_request_its_app_gives_up_isnt_asked_anymore() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let shares = |s: &Value, app: &str| s["share_picker"]["app"] == app;
+
+    // A share, while its region is selected, and one waiting behind it.
+    let share = portal.request("share", "org.example.Browser", 1);
+    let share_request = portal.last_request();
+    wait_picker(&mut pila);
+    let waiting = portal.request("waiting", "org.example.Other", 1);
+    let waiting_request = portal.last_request();
+    pila.wait("one waiting", |s| s["share_picker"]["waiting"] == 1);
+    let shot = portal.screenshot("org.example.Paint", true, false);
+    let shot_request = portal.last_request();
+    pila.wait("two waiting", |s| s["share_picker"]["waiting"] == 2);
+
+    // The one waiting is never asked; the one shown stays.
+    portal.close_request(&waiting_request).unwrap();
+    assert_eq!(answered_with(waiting), 1, "the waiting one, cancelled");
+    let state = pila.wait("one waiting", |s| s["share_picker"]["waiting"] == 1);
+    assert!(shares(&state, "Web Browser"), "{}", state["share_picker"]);
+
+    // The one shown goes, and the next is asked.
+    portal.close_request(&share_request).unwrap();
+    assert_eq!(answered_with(share), 1, "the share, cancelled");
+    pila.wait("the screenshot's picker", |s| {
+        shares(s, "org.example.Paint") && s["share_picker"]["waiting"] == 0
+    });
+    portal.close_request(&shot_request).unwrap();
+    assert_eq!(shot.join().unwrap(), (1, None), "the screenshot");
+    pila.wait("no picker", |s| s["share_picker"]["shown"] == false);
+
+    let color = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker", color_pick_open);
+    portal.close_request(&portal.last_request()).unwrap();
+    assert_eq!(color.join().unwrap(), (1, None), "the color");
+    pila.wait("no color picker", |s| !color_pick_open(s));
+
+    portal.shortcuts_session("keys", "org.example.Talk");
+    let bound = portal.bind_shortcuts("keys", &[("talk", "Push to talk", "CTRL+F12")]);
+    wait_shortcuts_panel(&mut pila);
+    portal.close_request(&portal.last_request()).unwrap();
+    assert_eq!(bound.join().unwrap(), (1, vec![]), "the shortcuts");
+    pila.wait("no panel", |s| s["app_shortcuts"]["panel"].is_null());
+
+    // Answered, a request is over: nothing's left to close.
+    let color = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker", color_pick_open);
+    pila.key("Escape");
+    assert_eq!(color.join().unwrap(), (1, None));
+    assert!(portal.close_request(&portal.last_request()).is_err());
 }
 
 #[test]
@@ -1169,7 +1274,6 @@ fn an_app_can_share_a_window() {
 /// was selected on it; the tab shown is drawn in the accent.
 #[test]
 fn the_picker_switches_between_screens_and_windows() {
-    const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];
     let (mut pila, bus, _pipewire) = start_with("HEADLESS-1:1280x720,HEADLESS-2:1280x720");
     let client = pila.client();
     for name in ["a", "b", "c"] {
@@ -1240,7 +1344,8 @@ fn the_picker_switches_between_screens_and_windows() {
 
 /// A window blocked out of captures (`block-out-from`) shows in the share
 /// picker's list as any other, and a screen cast already running while the
-/// picker is open has a black box where its preview is.
+/// picker is open has a black box where its preview is: minimized, it shows
+/// nowhere else.
 #[test]
 fn a_blocked_windows_preview_in_the_picker_is_black_in_a_cast() {
     let (mut pila, bus, pipewire) = start_with("HEADLESS-1:1280x720");
@@ -1255,6 +1360,9 @@ fn a_blocked_windows_preview_in_the_picker_is_black_in_a_cast() {
         .color([255, 255, 0, 0])
         .create();
     pila.wait_focus("secret");
+    pila.settle();
+    pila.combo("Super+n");
+    pila.wait_focus("other");
     pila.move_to(5.0, 700.0);
     pila.settle();
     let mut portal = Portal::connect(&bus.address);
@@ -1306,7 +1414,7 @@ fn the_picker_keeps_captures_apart_only_while_something_is_blocked() {
     pila.write_config(
         "[[layer-rule]]\nnamespace = \"secret\"\nblock-out-from = \"capture\"\n\
          [[window-rule]]\napp-id = \"glass\"\nblur = true\ntitle-bar = false\n\
-         size = [200, 200]\nposition = [1000, 450]\n",
+         open-size = [200, 200]\nopen-position = [1000, 450]\n",
     );
     pila.wait_log("config reloaded");
     let client = pila.client();
@@ -1614,14 +1722,14 @@ fn a_screenshot_is_asked_for_even_when_the_permission_store_allows_it() {
 #[test]
 fn a_screenshot_is_written_off_the_event_loop() {
     let (mut pila, bus, _pipewire) = start();
-    let before = pila.settle()["copies_off_loop"]
+    let before = pila.settle()["copies"]["off_loop"]
         .as_u64()
-        .expect("copies_off_loop");
+        .expect("copies off_loop");
     let mut portal = Portal::connect(&bus.address);
     let (response, uri) = screenshot_picked(&mut pila, &mut portal);
     assert_eq!(response, 0, "Screenshot");
     assert!(uri.is_some(), "its URI");
-    assert_eq!(pila.state()["copies_off_loop"], before + 1);
+    assert_eq!(pila.state()["copies"]["off_loop"], before + 1);
 }
 
 /// An app that wants to choose, or that its permission store doesn't let
@@ -1722,6 +1830,45 @@ fn a_screenshot_of_every_output_is_them_all_as_laid_out() {
     let png = screenshot_png(&uri.expect("its URI"));
     assert_eq!(png.0, (2560, 800), "both outputs");
     assert_eq!(png_pixel(&png, x, y), expected, "the window on B in it");
+}
+
+/// A screenshot of every output keeps global Z-order across outputs: a
+/// background window straddling A and B doesn't paint over a foreground
+/// window on B.
+#[test]
+fn a_screenshot_of_every_output_keeps_global_z_order() {
+    let (mut pila, bus, _pipewire) = start_with_config(
+        "A:1280x800,B:1280x800",
+        "[[window-rule]]\napp-id = \"bg\"\nopen-position = [1000, 200]\n\
+         [[window-rule]]\napp-id = \"fg\"\nopen-position = [70, 220]\n",
+    );
+    let client = pila.client();
+    pila.move_to(500.0, 400.0);
+    client.window("bg").size(600, 300).color(RED).create();
+    pila.wait_focus("bg");
+    pila.move_to(1920.0, 400.0);
+    client.window("fg").size(300, 200).color(BLUE).create();
+    pila.wait_focus("fg");
+    pila.wait_pixel(1450.0, 300.0, rgba(BLUE));
+
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    let (cx, cy) = tile_of(&picker, 2);
+    pila.click_at(cx, cy);
+    pila.wait("every output selected", |s| {
+        s["share_picker"]["selected"] == 2
+    });
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
+    let png = screenshot_png(&uri.expect("its URI"));
+    assert_eq!(png.0, (2560, 800));
+    assert_eq!(
+        png_pixel(&png, 1450, 300),
+        rgba(BLUE),
+        "foreground window on B stays above straddling background window"
+    );
 }
 
 /// Outputs laid out far apart are tiny tiles in the picker, with no room
@@ -1845,6 +1992,231 @@ fn a_color_is_picked_with_a_click() {
         .filter(|e| matches!(e, common::client::Ev::Button { .. }))
         .count();
     assert_eq!(buttons, 0, "the window got the click");
+}
+
+/// On an output at scale 2 the color is the very pixel's under the pointer,
+/// not that of the first of the four of its logical pixel.
+#[test]
+fn a_color_is_picked_to_the_pixel_on_a_scaled_output() {
+    let (mut pila, bus, _pipewire) = start_with_config(
+        "HEADLESS-1:640x480",
+        "[[output]]\nname = \"HEADLESS-1\"\nscale = 2\n",
+    );
+    let client = pila.client();
+    let window = client.window("pattern").size(200, 150).create();
+    pila.wait_focus("pattern");
+    // A pixel of the buffer for each of the screen's, each its own color.
+    client.surface(window).set_buffer_scale(2);
+    client.draw_damaged(window, &[(0, 0, 200, 150)], [0, 0, 0]);
+    client.roundtrip();
+    pila.settle();
+    let (x, y, ..) = pila.geometry("pattern");
+    let mut portal = Portal::connect(&bus.address);
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let at = |v: i64, half: i32| v as f64 + 10.0 + f64::from(half) / 2.0;
+        pila.move_to(at(x, dx), at(y, dy));
+        let asked = portal.pick_color("org.example.Paint");
+        pila.wait("the color picker", color_pick_open);
+        pila.click("left");
+        let (response, color) = asked.join().unwrap();
+        assert_eq!(response, 0, "PickColor");
+        let (r, g, b) = color.expect("a color");
+        let got = [r, g, b].map(|c| (c * 255.0).round() as u8);
+        let want = common::client::damaged_pixel(20 + dx, 20 + dy);
+        assert_eq!(got, want[..3], "{dx},{dy} in the logical pixel");
+    }
+}
+
+fn pointer_at(state: &Value) -> (f64, f64) {
+    (
+        state["pointer"]["x"].as_f64().unwrap(),
+        state["pointer"]["y"].as_f64().unwrap(),
+    )
+}
+
+/// PickColor from the keyboard alone: the arrows move the pointer 10
+/// pixels (Ctrl: one), kept on the outputs, and Enter picks the color
+/// under it; the window there gets nothing.
+#[test]
+fn a_color_is_picked_from_the_keyboard() {
+    let (mut pila, bus, _pipewire) = start();
+    let client = pila.client();
+    client.window("colors").size(200, 150).color(BLUE).create();
+    let (x, y) = window_center(&mut pila, "colors");
+    let (x, y) = (x as f64, y as f64);
+    pila.move_to(x, y);
+    pila.settle();
+    client.roundtrip();
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker", color_pick_open);
+    // Off the window's right edge, 100 pixels away, then back a pixel.
+    for _ in 0..11 {
+        pila.key("Right");
+    }
+    pila.combo("Ctrl+Left");
+    pila.key("Down");
+    let state = pila.wait("the pointer moved", |s| {
+        pointer_at(s) == (x + 109.0, y + 10.0)
+    });
+    assert!(color_pick_open(&state), "still picking");
+    let desktop = pila.pixel(x + 109.0, y + 10.0);
+    pila.key("Return");
+    pila.wait("the color picked", |s| !color_pick_open(s));
+    let (response, color) = asked.join().unwrap();
+    assert_eq!(response, 0, "PickColor");
+    let (cr, cg, cb) = color.expect("a color");
+    let expected = [desktop[0], desktop[1], desktop[2]].map(|c| f64::from(c) / 255.0);
+    for (got, want) in [cr, cg, cb].iter().zip(expected) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "{:?} for {expected:?}",
+            (cr, cg, cb)
+        );
+    }
+    client.roundtrip();
+    assert!(
+        !client.lock().events.iter().any(|e| matches!(
+            e,
+            common::client::Ev::Key { .. } | common::client::Ev::Button { .. }
+        )),
+        "the window got a key or a click"
+    );
+
+    // The arrows keep the pointer on the outputs.
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker again", color_pick_open);
+    pila.move_to(635.0, 5.0);
+    pila.key("Right");
+    pila.key("Up");
+    pila.wait("the pointer at the corner", |s| {
+        pointer_at(s) == (639.0, 0.0)
+    });
+    pila.key("Escape");
+    assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
+}
+
+/// The color picker's crosshair shows though the cursor was hidden
+/// (`[cursor] hide-when-typing`), and an arrow that steers it shows it again
+/// once it hid at rest (`hide-after-inactive`).
+#[test]
+fn the_color_pickers_crosshair_shows_when_the_cursor_was_hidden() {
+    let (mut pila, bus, _pipewire) = start_with_config(
+        "HEADLESS-1:640x480",
+        "[cursor]\nhide-when-typing = true\nhide-after-inactive = 1500\n",
+    );
+    let client = pila.client();
+    client.window("editor").size(200, 150).create();
+    let (x, y) = window_center(&mut pila, "editor");
+    pila.move_to(x as f64, y as f64);
+    pila.settle();
+    pila.key("a");
+    pila.wait("hidden", |s| s["pointer"]["cursor"] == "hidden");
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the crosshair as the picker starts", |s| {
+        color_pick_open(s) && s["pointer"]["cursor"] == "crosshair"
+    });
+    pila.wait("hidden at rest", |s| s["pointer"]["cursor"] == "hidden");
+    pila.key("Right");
+    pila.wait("the crosshair steered", |s| {
+        s["pointer"]["cursor"] == "crosshair"
+    });
+    pila.key("Escape");
+    assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
+}
+
+/// A portal panel closed from the keyboard under a pointer that moved over
+/// it and is still: the window there is told at once, as for every panel
+/// (`windows::the_still_pointer_follows_pilas_panels_over_it`).
+#[test]
+fn closing_the_color_picker_gives_the_pointer_back_to_the_window() {
+    let (mut pila, bus, _pipewire) = start();
+    let client = pila.client();
+    client.window("colors").size(200, 150).color(BLUE).create();
+    let (x, y) = window_center(&mut pila, "colors");
+    pila.move_to(x as f64, y as f64);
+    pila.wait("in the window", |s| s["pointer"]["entered"] == "colors");
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the picker over the window, a crosshair", |s| {
+        color_pick_open(s)
+            && s["pointer"]["entered"].is_null()
+            && s["pointer"]["cursor"] == "crosshair"
+    });
+    pila.key("Escape");
+    assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
+    pila.wait("back in the window", |s| {
+        s["pointer"]["entered"] == "colors"
+    });
+}
+
+/// An arrow held in the color picker goes on moving the pointer at the
+/// keyboard's repeat delay and rate, until it's released or the picker
+/// closes (a click picked the color): the share picker that waited for it
+/// doesn't get it.
+#[test]
+fn a_held_arrow_goes_on_moving_the_color_pickers_pointer() {
+    let (mut pila, bus, _pipewire) = start_with_config("HEADLESS-1:640x480", REPEAT_QUICKLY);
+    pila.move_to(100.0, 100.0);
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker", color_pick_open);
+    let started = portal.request("waiting", "org.example.Browser", 1);
+    pila.wait("the share waiting", |s| s["share_picker"]["waiting"] == 1);
+    pila.key_press("Right");
+    pila.wait("three steps or more", |s| pointer_at(s).0 >= 130.0);
+    pila.key_release("Right");
+    // A repeat may have been on its way as the release came.
+    std::thread::sleep(Duration::from_millis(60));
+    let stopped = pointer_at(&pila.state());
+    pila.stays("no more steps", Duration::from_millis(400), |s| {
+        pointer_at(s) == stopped
+    });
+    pila.key_press("Down");
+    pila.wait("repeating down", |s| pointer_at(s).1 >= 130.0);
+    pila.click("left");
+    assert_eq!(asked.join().unwrap().0, 0, "PickColor");
+    let selected = wait_picker(&mut pila)["selected"].clone();
+    let picked = pointer_at(&pila.state());
+    pila.stays("nothing moved", Duration::from_millis(400), |s| {
+        pointer_at(s) == picked && s["share_picker"]["selected"] == selected
+    });
+    pila.key_release("Down");
+    pila.key("Escape");
+    assert_eq!(answered_with(started), 1);
+}
+
+/// Each step a held arrow takes in the color picker asks for a redraw, as
+/// the mouse moving it does: on bare metal Pila draws the cursor, which
+/// stayed where the press left it while the pointer went on.
+#[test]
+fn each_step_of_a_held_arrow_in_the_color_picker_redraws() {
+    let (mut pila, bus, _pipewire) = start_with_config("HEADLESS-1:640x480", REPEAT_QUICKLY);
+    pila.move_to(100.0, 100.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.pick_color("org.example.Paint");
+    pila.wait("the color picker", color_pick_open);
+    pila.settle();
+    // Drawn or found to have nothing new: a redraw asked for either way.
+    let redraws = |s: &Value| {
+        let output = &s["outputs"][0];
+        output["frames"].as_u64().unwrap() + output["idle"].as_u64().unwrap()
+    };
+    let before = redraws(&pila.state());
+    pila.key_press("Right");
+    pila.wait("four steps or more", |s| pointer_at(s).0 >= 140.0);
+    pila.key_release("Right");
+    pila.settle();
+    let after = redraws(&pila.state());
+    assert!(
+        after >= before + 4,
+        "{} redraws for four steps or more",
+        after - before
+    );
+    pila.key("Escape");
+    assert_eq!(asked.join().unwrap(), (1, None), "cancelled");
 }
 
 /// Escape cancels it, and so does locking the screen; while it's on keys
@@ -2142,6 +2514,55 @@ fn an_apps_shortcuts_sessions_are_bounded() {
     portal.shortcuts_session("host65", "");
 }
 
+/// A session asked for at a path already served (the same app reusing its
+/// token) is refused, and the one served stays: neither replaced nor
+/// counted twice, nor taken down when the second is refused.
+#[test]
+fn a_session_at_a_path_already_served_is_refused_and_the_first_stays() {
+    let (_pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s", "org.example.Dup");
+    assert_eq!(portal.try_shortcuts_session("s", "org.example.Dup"), 2);
+    for i in 1..16 {
+        portal.shortcuts_session(&format!("s{i}"), "org.example.Dup");
+    }
+    // At the bound: refused, and "s" still served (closing it frees a place).
+    assert_eq!(portal.try_shortcuts_session("s", "org.example.Dup"), 2);
+    portal.close("s");
+    portal.shortcuts_session("s16", "org.example.Dup");
+    assert_eq!(portal.try_screencast_session("cast", "org.example.Dup"), 0);
+    assert_eq!(portal.try_screencast_session("cast", "org.example.Dup"), 2);
+    portal.close("cast");
+}
+
+/// An app holds a bounded number of screencast sessions at once, as of
+/// shortcuts sessions: past 16 a new one is refused until one closes; apps
+/// with no app id share 64.
+#[test]
+fn an_apps_screencast_sessions_are_bounded() {
+    let (_pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    for i in 0..16 {
+        assert_eq!(
+            portal.try_screencast_session(&format!("c{i}"), "org.example.Many"),
+            0
+        );
+    }
+    assert_eq!(portal.try_screencast_session("c16", "org.example.Many"), 2);
+    assert_eq!(
+        portal.try_screencast_session("other", "org.example.Other"),
+        0
+    );
+    portal.close("c0");
+    assert_eq!(portal.try_screencast_session("c17", "org.example.Many"), 0);
+    for i in 0..64 {
+        assert_eq!(portal.try_screencast_session(&format!("host{i}"), ""), 0);
+    }
+    assert_eq!(portal.try_screencast_session("host64", ""), 2);
+    portal.close("host0");
+    assert_eq!(portal.try_screencast_session("host65", ""), 0);
+}
+
 /// The next shortcut signal within the timeout.
 /// The shortcuts panel once its text is drawn and Save takes input
 /// (`ALLOW_DELAY` after it's seen).
@@ -2253,6 +2674,27 @@ fn an_apps_global_shortcut_is_confirmed_then_sent_to_it() {
         pila.state()["app_shortcuts"]["panel"].is_null(),
         "not asked again"
     );
+}
+
+/// Releasing every held key (nested focus lost: `release_all_keys`) sends
+/// `Deactivated` for a portal global shortcut that was held, instead of
+/// leaving it stuck active.
+#[test]
+fn releasing_all_keys_deactivates_a_held_app_shortcut() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let signals = portal.shortcut_signals();
+    portal.shortcuts_session("s1", "org.example.Talk");
+    let bound = portal.bind_shortcuts("s1", &[("talk", "Push to talk", "CTRL+F12")]);
+    wait_shortcuts_panel(&mut pila);
+    pila.key("Return");
+    assert_eq!(bound.join().unwrap().0, 0);
+
+    pila.key_press("Ctrl");
+    pila.key_press("F12");
+    assert_eq!(next_signal(&signals), ("Activated".into(), "talk".into()));
+    pila.request(json!({ "cmd": "release_keys" }));
+    assert_eq!(next_signal(&signals), ("Deactivated".into(), "talk".into()));
 }
 
 /// `app-shortcuts.json` is a file anything may have written: a remembered
@@ -2386,6 +2828,333 @@ fn a_virtual_keyboard_cant_answer_the_shortcuts_panel() {
     assert_eq!(bound.join().unwrap().0, 1, "cancelled");
 }
 
+/// Bind `shortcuts` for `app` in session `name` and save them as offered.
+fn bind_saved(
+    pila: &mut TestPila,
+    portal: &mut Portal,
+    name: &str,
+    app: &str,
+    shortcuts: &[(&str, &str, &str)],
+) -> Vec<(String, String)> {
+    portal.shortcuts_session(name, app);
+    let bound = portal.bind_shortcuts(name, shortcuts);
+    wait_shortcuts_panel(pila);
+    pila.key("Return");
+    let (response, bound) = bound.join().unwrap();
+    assert_eq!(response, 0, "saved");
+    bound
+}
+
+/// `ConfigureShortcuts`: the panel again, with the keys bound; saved, the
+/// new keys are the app's (`ShortcutsChanged`) and work. Cancelled, or for
+/// a session with nothing bound, nothing changes.
+#[test]
+fn configuring_shortcuts_again_sends_the_keys_changed() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let signals = portal.shortcut_signals();
+    bind_saved(
+        &mut pila,
+        &mut portal,
+        "s1",
+        "org.example.Talk",
+        &[("talk", "Push to talk", "CTRL+F12")],
+    );
+
+    portal.configure_shortcuts("s1");
+    let state = wait_shortcuts_panel(&mut pila);
+    assert_eq!(
+        state["app_shortcuts"]["panel"]["rows"][0]["keys"],
+        "Ctrl+F12"
+    );
+    pila.key("Escape");
+    pila.wait("closed", |s| s["app_shortcuts"]["panel"].is_null());
+
+    portal.configure_shortcuts("s1");
+    wait_shortcuts_panel(&mut pila);
+    pila.key("F9");
+    pila.wait("taken", |s| {
+        s["app_shortcuts"]["panel"]["rows"][0]["keys"] == "F9"
+    });
+    pila.key("Return");
+    assert_eq!(
+        next_signal(&signals),
+        ("ShortcutsChanged".into(), "talk=F9".into()),
+        "only the save sent it"
+    );
+    pila.key("F9");
+    assert_eq!(next_signal(&signals), ("Activated".into(), "talk".into()));
+    assert_eq!(next_signal(&signals), ("Deactivated".into(), "talk".into()));
+    assert_eq!(
+        portal.list_shortcuts("s1"),
+        [("talk".to_string(), "F9".to_string())]
+    );
+
+    portal.shortcuts_session("empty", "org.example.Other");
+    portal.configure_shortcuts("empty");
+    portal.configure_shortcuts("nosuchsession");
+    pila.stays("no panel", Duration::from_millis(200), |s| {
+        s["app_shortcuts"]["panel"].is_null()
+    });
+}
+
+/// The session closed while its panel asks takes the panel away, its
+/// answer a cancel; binding for a session that was never made fails.
+#[test]
+fn closing_a_shortcuts_session_takes_its_panel_away() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s1", "org.example.Talk");
+    let bound = portal.bind_shortcuts("s1", &[("talk", "Push to talk", "CTRL+F12")]);
+    wait_shortcuts_panel(&mut pila);
+    portal.close("s1");
+    pila.wait("the panel gone", |s| s["app_shortcuts"]["panel"].is_null());
+    assert_eq!(bound.join().unwrap().0, 1, "cancelled");
+
+    let bound = portal.bind_shortcuts("nevermade", &[("talk", "Push to talk", "CTRL+F12")]);
+    assert_eq!(bound.join().unwrap().0, 2, "failed");
+    assert!(pila.state()["app_shortcuts"]["panel"].is_null());
+}
+
+/// A session lists the keys its app confirmed before, though it hasn't
+/// bound them yet; one of an app never confirmed lists nothing.
+#[test]
+fn listing_shortcuts_before_binding_gives_the_remembered_keys() {
+    let state = std::env::temp_dir().join(format!("pila-shortcuts-state-{}", rand_suffix()));
+    std::fs::create_dir_all(state.join("pila")).unwrap();
+    std::fs::write(
+        state.join("pila/app-shortcuts.json"),
+        r#"{"apps": {"org.example.Talk": {"talk": "CTRL+F12"}}}"#,
+    )
+    .unwrap();
+    let (mut pila, bus, _pipewire) = start_with_env(
+        "HEADLESS-1:640x480",
+        vec![("XDG_STATE_HOME".into(), state.display().to_string())],
+    );
+    pila.wait("the store read", |s| s["app_shortcuts"]["loaded"] == true);
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s1", "org.example.Talk");
+    assert_eq!(
+        portal.list_shortcuts("s1"),
+        [("talk".to_string(), "Ctrl+F12".to_string())]
+    );
+    portal.shortcuts_session("s2", "org.example.New");
+    assert!(portal.list_shortcuts("s2").is_empty());
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Keys another app's session has bound are refused in the panel, naming
+/// that app; keys given to a second row leave the first.
+#[test]
+fn keys_another_app_has_are_refused_and_keys_move_between_rows() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    bind_saved(
+        &mut pila,
+        &mut portal,
+        "talk",
+        "org.example.Talk",
+        &[("talk", "Push to talk", "CTRL+F12")],
+    );
+    portal.shortcuts_session("rec", "org.example.Rec");
+    let bound = portal.bind_shortcuts(
+        "rec",
+        &[("start", "Start", "CTRL+F12"), ("stop", "Stop", "")],
+    );
+    let state = wait_shortcuts_panel(&mut pila);
+    let rows = |s: &Value| s["app_shortcuts"]["panel"]["rows"].clone();
+    assert_eq!(
+        rows(&state)[0]["keys"],
+        Value::Null,
+        "another app's, not offered"
+    );
+    pila.combo("Ctrl+F12");
+    let state = pila.wait("refused", |s| {
+        !s["app_shortcuts"]["panel"]["refused"].is_null()
+    });
+    let refused = state["app_shortcuts"]["panel"]["refused"].as_str().unwrap();
+    assert!(refused.contains("org.example.Talk"), "{refused}");
+    assert_eq!(rows(&state)[0]["keys"], Value::Null);
+
+    pila.key("F9");
+    pila.wait("the first's", |s| rows(s)[0]["keys"] == "F9");
+    pila.key("Up");
+    pila.wait("the second selected (Up wraps)", |s| {
+        s["app_shortcuts"]["panel"]["selected"] == 1
+    });
+    pila.key("F9");
+    let state = pila.wait("moved", |s| rows(s)[1]["keys"] == "F9");
+    assert_eq!(
+        rows(&state)[0]["keys"],
+        Value::Null,
+        "the first gave them up"
+    );
+    pila.key("Tab");
+    pila.wait("Tab goes to the next, wrapping", |s| {
+        s["app_shortcuts"]["panel"]["selected"] == 0
+    });
+    pila.key("Escape");
+    assert_eq!(bound.join().unwrap().0, 1);
+}
+
+/// Two of an app's shortcuts that prefer the same keys: the first gets
+/// them, the second is left for the user to set.
+#[test]
+fn two_shortcuts_preferring_the_same_keys_dont_both_get_them() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s1", "org.example.Rec");
+    let bound = portal.bind_shortcuts(
+        "s1",
+        &[("start", "Start", "CTRL+F12"), ("stop", "Stop", "CTRL+F12")],
+    );
+    let state = wait_shortcuts_panel(&mut pila);
+    let rows = &state["app_shortcuts"]["panel"]["rows"];
+    assert_eq!(rows[0]["keys"], "Ctrl+F12");
+    assert_eq!(rows[1]["keys"], Value::Null, "the first has them");
+    pila.key("Escape");
+    assert_eq!(bound.join().unwrap().0, 1);
+}
+
+/// While an app's panel offers some keys, another app that had them
+/// confirmed before binds them: saved, the panel's row goes without.
+#[test]
+fn keys_bound_while_the_panel_asks_arent_bound_twice() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    let talk = [("talk", "Push to talk", "CTRL+F12")];
+    bind_saved(&mut pila, &mut portal, "talk", "org.example.Talk", &talk);
+    portal.close("talk");
+
+    portal.shortcuts_session("rec", "org.example.Rec");
+    let bound = portal.bind_shortcuts("rec", &[("start", "Start", "CTRL+F12")]);
+    let state = wait_shortcuts_panel(&mut pila);
+    assert_eq!(
+        state["app_shortcuts"]["panel"]["rows"][0]["keys"],
+        "Ctrl+F12"
+    );
+    portal.shortcuts_session("again", "org.example.Talk");
+    let again = portal.bind_shortcuts("again", &talk);
+    assert_eq!(
+        again.join().unwrap(),
+        (0, vec![("talk".to_string(), "Ctrl+F12".to_string())]),
+        "bound as before, with no panel"
+    );
+    pila.key("Return");
+    let (response, _) = bound.join().unwrap();
+    assert_eq!(response, 0, "saved");
+    let keys = portal.list_shortcuts("rec");
+    assert_ne!(keys[0].1, "Ctrl+F12", "Talk has them");
+}
+
+/// With the pointer: a row clicked is selected, Cancel binds nothing, Save
+/// once armed binds; a click elsewhere in or out of the panel does nothing.
+#[test]
+fn the_shortcuts_panel_answers_clicks() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    portal.shortcuts_session("s1", "org.example.Rec");
+    let shortcuts = [("start", "Start", "CTRL+F11"), ("stop", "Stop", "CTRL+F12")];
+    let bound = portal.bind_shortcuts("s1", &shortcuts);
+    let state = wait_shortcuts_panel(&mut pila);
+    let panel = &state["app_shortcuts"]["panel"];
+    let middle = |r: &Value| {
+        let (x, y, w, h) = rect(r);
+        ((x + w / 2) as f64, (y + h / 2) as f64)
+    };
+    let (x, y) = middle(&panel["row_rects"][1]);
+    pila.click_at(x, y);
+    pila.wait("the second row", |s| {
+        s["app_shortcuts"]["panel"]["selected"] == 1
+    });
+    let (px, py, _, _) = rect(&panel["panel"]);
+    pila.click_at((px + 2) as f64, (py + 2) as f64);
+    pila.click_at(2.0, 2.0);
+    pila.stays("still asking", Duration::from_millis(100), |s| {
+        !s["app_shortcuts"]["panel"].is_null()
+    });
+    let (x, y) = middle(&panel["cancel"]);
+    pila.click_at(x, y);
+    assert_eq!(bound.join().unwrap().0, 1, "cancelled");
+
+    let bound = portal.bind_shortcuts("s1", &shortcuts);
+    let state = wait_shortcuts_panel(&mut pila);
+    let (x, y) = middle(&state["app_shortcuts"]["panel"]["save"]);
+    pila.click_at(x, y);
+    let (response, bound) = bound.join().unwrap();
+    assert_eq!(response, 0, "saved");
+    assert_eq!(bound.len(), 2);
+}
+
+/// An app with no app id is known by the window it binds from: the panel
+/// and the store name it by that window's app id.
+#[test]
+fn an_app_without_an_app_id_is_known_by_its_window() {
+    use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
+    let (mut pila, bus, _pipewire) = start();
+    let client = pila.client();
+    let window = client.window("org.example.Browser").size(200, 150).create();
+    pila.wait_focus("org.example.Browser");
+    let exporter: ZxdgExporterV2 = client.bind("zxdg_exporter_v2", 1);
+    let _exported =
+        exporter.export_toplevel(&client.surface(window), &client.qh, "exported".into());
+    client.flush();
+    client.wait_logged("exported", "Handle");
+    let event = client.logged("exported").join(" ");
+    let handle = event.split('"').nth(1).unwrap().to_string();
+    let mut portal = Portal::connect(&bus.address);
+    portal.parent_window = format!("wayland:{handle}");
+    portal.shortcuts_session("s1", "");
+    let bound = portal.bind_shortcuts("s1", &[("talk", "Push to talk", "CTRL+F12")]);
+    let state = wait_shortcuts_panel(&mut pila);
+    assert_eq!(
+        state["app_shortcuts"]["panel"]["app"],
+        "org.example.Browser"
+    );
+    pila.key("Return");
+    assert_eq!(bound.join().unwrap().0, 0);
+    let stored = pila.wait_file("state/pila/app-shortcuts.json");
+    assert!(stored.contains("org.example.Browser"), "{stored}");
+}
+
+/// The portal answers as soon as it owns its name, before PipeWire is
+/// ready: a shortcut's signals go out then too. Its connection was only
+/// kept once PipeWire had been loaded, and they were lost until then (6 s
+/// once under load); a PipeWire that never answers stands in for that (its
+/// client config a FIFO no one writes: reading it waits forever).
+#[test]
+fn shortcuts_signal_their_app_while_pipewire_is_slow_to_load() {
+    let config = std::env::temp_dir().join(format!(
+        "pila-pw-config-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let _ = std::fs::remove_dir_all(&config);
+    std::fs::create_dir_all(&config).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(config.join("client.conf"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (mut pila, bus, _pipewire) = start_with_env(
+        "HEADLESS-1:640x480",
+        vec![("PIPEWIRE_CONFIG_DIR".into(), config.display().to_string())],
+    );
+    let mut portal = Portal::connect(&bus.address);
+    let signals = portal.shortcut_signals();
+    bind_saved(
+        &mut pila,
+        &mut portal,
+        "s1",
+        "org.example.Talk",
+        &[("talk", "Push to talk", "CTRL+F12")],
+    );
+    pila.combo("Ctrl+F12");
+    assert_eq!(next_signal(&signals), ("Activated".into(), "talk".into()));
+    assert_eq!(next_signal(&signals), ("Deactivated".into(), "talk".into()));
+    let _ = std::fs::remove_dir_all(&config);
+}
+
 /// A bound shortcut does nothing while the screen is locked.
 #[test]
 fn an_apps_global_shortcut_waits_while_locked() {
@@ -2511,6 +3280,149 @@ fn a_region_dragged_is_shared_at_its_size() {
     );
 }
 
+/// Whether the region's rectangle in `state` is `rect`.
+fn region_is(state: &Value, rect: (i64, i64, i64, i64)) -> bool {
+    !state["share_picker"]["region"]["rect"].is_null()
+        && common::rect(&state["share_picker"]["region"]["rect"]) == rect
+}
+
+/// A region from the keyboard alone: the first arrow makes a rectangle in
+/// the middle of the output under the pointer, half its size; the arrows
+/// move it 10 pixels (Ctrl: one), Shift+arrows resize it (never under 4
+/// pixels), all kept on its output; Enter takes it.
+#[test]
+fn a_region_is_selected_from_the_keyboard() {
+    let (mut pila, bus, _pipewire) = start();
+    let client = pila.client();
+    client.window("taken").size(200, 150).color(GREEN).create();
+    window_center(&mut pila, "taken");
+    pila.move_to(100.0, 100.0);
+    pila.settle();
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", true, true);
+    pick_region(&mut pila);
+    pila.key("Right");
+    pila.wait("a rectangle", |s| region_is(s, (160, 120, 320, 240)));
+    pila.key("Right");
+    pila.combo("Ctrl+Down");
+    pila.combo("Shift+Left");
+    pila.combo("Shift+Ctrl+Up");
+    pila.wait("moved and resized", |s| region_is(s, (170, 121, 310, 239)));
+    // Kept on its output, and never too small.
+    for _ in 0..40 {
+        pila.key("Left");
+        pila.combo("Shift+Up");
+    }
+    pila.wait("at the left edge, as short as it gets", |s| {
+        region_is(s, (0, 121, 310, 4))
+    });
+    for _ in 0..40 {
+        pila.combo("Shift+Right");
+        pila.key("Down");
+    }
+    pila.wait("at the bottom, as wide as the output", |s| {
+        region_is(s, (0, 476, 640, 4))
+    });
+    for _ in 0..10 {
+        pila.key("Up");
+        pila.combo("Shift+Down");
+    }
+    let rect = pila.wait("taller", |s| region_is(s, (0, 376, 640, 104)));
+    assert_eq!(rect["share_picker"]["region"]["guide_output"], "HEADLESS-1");
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
+    let png = screenshot_png(&uri.expect("its URI"));
+    assert_eq!(png.0, (640, 104), "the region's size");
+}
+
+/// Shift and an arrow held resize the region at the keyboard's repeat
+/// delay and rate, until the arrow is released.
+#[test]
+fn a_held_arrow_goes_on_resizing_the_region() {
+    let (mut pila, bus, _pipewire) = start_with_config("HEADLESS-1:640x480", REPEAT_QUICKLY);
+    pila.move_to(100.0, 100.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", true, true);
+    pick_region(&mut pila);
+    pila.key("Right");
+    pila.wait("a rectangle", |s| region_is(s, (160, 120, 320, 240)));
+    pila.key_press("Shift");
+    pila.key_press("Right");
+    let width = |s: &Value| common::rect(&s["share_picker"]["region"]["rect"]).2;
+    pila.wait("three steps wider or more", |s| width(s) >= 350);
+    pila.key_release("Right");
+    std::thread::sleep(Duration::from_millis(60));
+    let stopped = width(&pila.state());
+    pila.stays("no more steps", Duration::from_millis(400), |s| {
+        width(s) == stopped
+    });
+    pila.key_release("Shift");
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
+    let png = screenshot_png(&uri.expect("its URI"));
+    assert_eq!(png.0, (stopped as u32, 240), "the region's size");
+}
+
+/// A held arrow's steps follow the modifiers held at each, as a key's
+/// repeat does in an app: Shift let go of, the region moves on instead of
+/// growing; pressed again, it grows again.
+#[test]
+fn a_held_arrow_follows_the_modifiers_held_at_each_step() {
+    let (mut pila, bus, _pipewire) = start_with_config("HEADLESS-1:640x480", REPEAT_QUICKLY);
+    pila.move_to(100.0, 100.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", true, true);
+    pick_region(&mut pila);
+    pila.key("Right");
+    pila.wait("a rectangle", |s| region_is(s, (160, 120, 320, 240)));
+    let rect = |s: &Value| common::rect(&s["share_picker"]["region"]["rect"]);
+    pila.key_press("Shift");
+    pila.key_press("Right");
+    pila.wait("wider", |s| rect(s).2 >= 340);
+    pila.key_release("Shift");
+    let state = pila.state();
+    let (x, width) = (rect(&state).0, rect(&state).2);
+    pila.wait("moving on, as wide", |s| {
+        rect(s).0 >= x + 20 && rect(s).2 <= width + 10
+    });
+    let state = pila.state();
+    let width = rect(&state).2;
+    pila.key_press("Shift");
+    pila.wait("wider again", |s| rect(s).2 >= width + 20);
+    pila.key_release("Right");
+    pila.key_release("Shift");
+    // Escape goes back to the picker, and there it cancels.
+    pila.key("Escape");
+    pila.wait("back to the picker", |s| {
+        s["share_picker"]["shown"] == true && s["share_picker"]["region"]["selecting"] == false
+    });
+    pila.key("Escape");
+    assert_eq!(asked.join().unwrap().0, 1, "cancelled");
+}
+
+/// A rectangle the arrows made keeps the guide on its output, wherever the
+/// pointer goes; a drag of the mouse replaces it.
+#[test]
+fn a_region_from_the_keyboard_keeps_the_guide_on_its_output() {
+    let (mut pila, bus, _pipewire) = start_with("A:640x480,B:800x600");
+    pila.move_to(900.0, 300.0);
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", true, true);
+    pick_region(&mut pila);
+    pila.key("Down");
+    pila.wait("a rectangle on B", |s| region_is(s, (840, 150, 400, 300)));
+    pila.move_to(100.0, 100.0);
+    let state = pila.settle();
+    assert_eq!(state["share_picker"]["region"]["guide_output"], "B");
+    drag(&mut pila, (100.0, 100.0), (300.0, 200.0));
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
+    let png = screenshot_png(&uri.expect("its URI"));
+    assert_eq!(png.0, (200, 100), "the region dragged");
+}
+
 /// A region is shared with even sides, as encoders (x264) need them: an odd
 /// rectangle loses its last column or row, and the guide says so.
 #[test]
@@ -2547,6 +3459,25 @@ fn a_region_stays_on_the_output_it_starts_on() {
     assert_eq!(described(&streams[0].1), (1, (40, 80), true), "A's corner");
     let consumer = pipewire.consume(streams[0].0);
     consumer.wait_frame("of A's corner", |f| (f.width, f.height) == (40, 80));
+}
+
+/// One dragged to the screen's right and bottom edges reaches them, though
+/// the pointer goes no further than the last pixel; from there too.
+#[test]
+fn a_region_reaches_the_screens_last_pixels() {
+    let (mut pila, bus, _pipewire) = start();
+    let mut portal = Portal::connect(&bus.address);
+    for (tag, from, to) in [
+        ("to_edge", (360.0, 280.0), (5000.0, 5000.0)),
+        ("from_edge", (5000.0, 5000.0), (360.0, 280.0)),
+    ] {
+        let started = portal.request(tag, "org.example.Browser", 1);
+        pick_region(&mut pila);
+        drag(&mut pila, from, to);
+        let (response, streams) = started.answer_streams();
+        assert_eq!(response, 0, "Start");
+        assert_eq!(described(&streams[0].1), (1, (280, 200), true), "{tag}");
+    }
 }
 
 /// While a region is shared it's outlined on the screen, outside it, and
@@ -2700,14 +3631,14 @@ fn a_share_remembered_is_shared_again_without_asking() {
     let shares = screen_shares(&pila);
     assert_eq!(shares.len(), 1, "{shares:?}");
     // Its fields, as `docs/IPC.md` lists them: only ever add to these.
-    for field in ["id", "app", "app_id", "shares", "persistent"] {
+    for field in ["id", "app", "app_id", "target", "persistent"] {
         assert!(shares[0].get(field).is_some(), "no {field}: {}", shares[0]);
     }
     assert_eq!(shares[0]["id"], id.as_str());
     assert_eq!(shares[0]["app_id"], RECORDER);
     assert_eq!(shares[0]["persistent"], true);
     assert_eq!(
-        shares[0]["shares"],
+        shares[0]["target"],
         json!({ "kind": "output", "output": "HEADLESS-1" })
     );
     let listed = String::from_utf8_lossy(&pila.msg(&["screen-shares"]).stdout).into_owned();
@@ -2820,7 +3751,7 @@ fn a_remembered_share_not_there_is_asked_for_again() {
     assert_eq!(response, 0, "Start");
     let data = results["restore_data"].try_clone().unwrap();
     assert_eq!(
-        screen_shares(&pila)[0]["shares"],
+        screen_shares(&pila)[0]["target"],
         json!({ "kind": "window", "app_id": "doc", "title": "Report" })
     );
     portal.close("first");
@@ -3395,7 +4326,7 @@ fn the_picker_moves_off_an_unplugged_output() {
 /// is and asks its permission store: another program on the bus calling it
 /// directly (for global shortcuts in another app's name, a screenshot, a
 /// color, a screen) gets nothing and is shown nothing, and can't close the
-/// frontend's sessions.
+/// frontend's sessions or requests.
 #[test]
 fn only_xdg_desktop_portal_is_answered() {
     let (mut pila, bus, _daemon) = start();
@@ -3431,4 +4362,59 @@ fn only_xdg_desktop_portal_is_answered() {
     assert!(other.try_close("mine").is_err());
     let _started = portal.start("mine", "org.example.Browser");
     wait_picker(&mut pila);
+    let refused = other.close_request(&portal.last_request()).unwrap_err();
+    assert!(refused.to_string().contains("AccessDenied"), "{refused}");
+    pila.settle();
+    assert_eq!(pila.state()["share_picker"]["shown"], true);
+}
+
+/// A blurred window across two outputs has its backdrop on both in a
+/// screenshot of every output, as on the screen.
+#[test]
+fn a_screenshot_of_every_output_blurs_behind_a_window_across_them() {
+    let (mut pila, bus, _pipewire) = start_with_config(
+        "A:1280x800,B:1280x800",
+        "[[window-rule]]\napp-id = \"left\"\nopen-position = [1080, 200]\n\
+         [[window-rule]]\napp-id = \"right\"\nopen-position = [80, 200]\n\
+         [[window-rule]]\napp-id = \"glass\"\nopen-position = [980, 150]\nblur = true\nopacity = 0.3\n",
+    );
+    let client = pila.client();
+    // A red window on each output, and the glass over both.
+    for (name, on, size, color) in [
+        ("left", 500.0, (100, 300), RED),
+        ("right", 1900.0, (100, 300), RED),
+        ("glass", 500.0, (600, 400), BLUE),
+    ] {
+        pila.move_to(on, 700.0);
+        client
+            .window(name)
+            .size(size.0, size.1)
+            .color(color)
+            .create();
+        pila.wait_focus(name);
+    }
+    let state = pila.settle();
+    for (name, x) in [("left", 1080), ("right", 1360), ("glass", 980)] {
+        assert_eq!(geometry_in(&state, name).0, x, "{name}");
+    }
+    // Across the red windows' edges, which the blur spreads.
+    let points = [1070u32, 1090, 1170, 1190, 1350, 1370, 1450, 1470];
+    let screen = points.map(|x| pila.pixel(x as f64, 350.0));
+    assert!(!near(screen[4], screen[5], 20), "an edge: {screen:?}");
+    let mut portal = Portal::connect(&bus.address);
+    let asked = portal.screenshot("org.example.Browser", false, true);
+    let picker = wait_picker(&mut pila);
+    let (cx, cy) = tile_of(&picker, 2);
+    pila.click_at(cx, cy);
+    pila.wait("every output selected", |s| {
+        s["share_picker"]["selected"] == 2
+    });
+    pila.key("Return");
+    let (response, uri) = asked.join().unwrap();
+    assert_eq!(response, 0, "Screenshot");
+    let png = screenshot_png(&uri.expect("its URI"));
+    for (x, screen) in points.into_iter().zip(screen) {
+        let taken = png_pixel(&png, x, 350);
+        assert!(near(taken, screen, 6), "x {x}: {taken:?}, not {screen:?}");
+    }
 }

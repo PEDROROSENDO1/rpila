@@ -13,6 +13,8 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use tracing::warn;
+
 use zbus::{
     fdo::{self, RequestNameFlags, RequestNameReply},
     Connection,
@@ -101,8 +103,21 @@ fn update_activation_environment(
 }
 
 fn set_systemd_environment(bus: &Connection, vars: &[(String, String)]) -> Result<(), String> {
+    // systemd refuses the whole batch for one name or value it doesn't take
+    // (a name of `[environment]`'s like `my-var`): those are left out here,
+    // and the rest, `WAYLAND_DISPLAY` among them, goes.
     let assignments: Vec<String> = vars
         .iter()
+        .filter(|(name, value)| {
+            let takes = systemd_takes(name, value);
+            if !takes {
+                warn!(
+                    name,
+                    "systemd --user doesn't take this variable: left out of its environment"
+                );
+            }
+            takes
+        })
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     zbus::block_on(bus.call_method(
@@ -114,6 +129,20 @@ fn set_systemd_environment(bus: &Connection, vars: &[(String, String)]) -> Resul
     ))
     .map(drop)
     .map_err(|err| format!("systemd --user refused the environment: {err}"))
+}
+
+/// Whether systemd takes `name=value` (its `env_assignment_is_valid`): a
+/// name of letters, digits and `_`, not starting with a digit; a value with
+/// no control character but tab and newline.
+fn systemd_takes(name: &str, value: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !value
+            .chars()
+            .any(|c| c.is_control() && c != '\t' && c != '\n')
 }
 
 #[cfg(test)]
@@ -143,10 +172,14 @@ mod tests {
             let services = dir.join("services");
             std::fs::create_dir_all(&services).unwrap();
             let out = dir.join("env-of-service");
+            // The environment the service was started with, as the kernel
+            // keeps it: a shell's `env` would leave out names it can't take
+            // (`my-var`), as dash does, though they reached it.
             std::fs::write(
                 services.join("org.pila.EnvTest.service"),
                 format!(
-                    "[D-BUS Service]\nName=org.pila.EnvTest\nExec=/bin/sh -c 'env > {out}.new && mv {out}.new {out}'\n",
+                    "[D-BUS Service]\nName=org.pila.EnvTest\nExec=/bin/sh -c \
+                     'tr \"\\\\000\" \"\\\\n\" < /proc/$$/environ > {out}.new && mv {out}.new {out}'\n",
                     out = out.display()
                 ),
             )
@@ -235,6 +268,25 @@ mod tests {
         set: Arc<Mutex<Vec<String>>>,
     }
 
+    impl FakeSystemd {
+        /// One on `bus`, served while the connection lives, and what it's
+        /// been set.
+        fn serve(bus: &Bus) -> (zbus::Connection, Arc<Mutex<Vec<String>>>) {
+            let set = Arc::new(Mutex::new(Vec::new()));
+            let systemd = zbus::block_on(
+                zbus::connection::Builder::address(bus.address.as_str())
+                    .name("org.freedesktop.systemd1")
+                    .serve_at(
+                        "/org/freedesktop/systemd1",
+                        FakeSystemd { set: set.clone() },
+                    )
+                    .build(),
+            )
+            .unwrap();
+            (systemd, set)
+        }
+    }
+
     #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
     impl FakeSystemd {
         fn set_environment(&self, assignments: Vec<String>) {
@@ -277,17 +329,7 @@ mod tests {
     fn on_the_systemd_user_bus_systemd_gets_the_environment_too() {
         let dir = temp_dir("session-bus-systemd");
         let Some(bus) = Bus::start(&dir) else { return };
-        let set = Arc::new(Mutex::new(Vec::new()));
-        let _systemd = zbus::block_on(
-            zbus::connection::Builder::address(bus.address.as_str())
-                .name("org.freedesktop.systemd1")
-                .serve_at(
-                    "/org/freedesktop/systemd1",
-                    FakeSystemd { set: set.clone() },
-                )
-                .build(),
-        )
-        .unwrap();
+        let (_systemd, set) = FakeSystemd::serve(&bus);
         export(&bus.address, true, &vars(), TIMEOUT).unwrap();
         let expected: Vec<String> = vars()
             .into_iter()
@@ -295,6 +337,29 @@ mod tests {
             .collect();
         assert_eq!(*set.lock().unwrap(), expected);
         assert!(bus.service_env(&dir).contains(&expected[0]));
+        drop(bus);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name systemd refuses (`[environment]` takes `my-var`) would make it
+    /// refuse the whole batch, `WAYLAND_DISPLAY` with it: left out for
+    /// systemd alone; the bus's own activation environment still gets it.
+    #[test]
+    fn systemd_gets_only_the_names_it_takes() {
+        let dir = temp_dir("session-bus-systemd-names");
+        let Some(bus) = Bus::start(&dir) else { return };
+        let (_systemd, set) = FakeSystemd::serve(&bus);
+        let mut all = vars();
+        all.push(("my-var".into(), "1".into()));
+        all.push(("2FA".into(), "1".into()));
+        all.push(("BELL".into(), "a\u{7}b".into()));
+        export(&bus.address, true, &all, TIMEOUT).unwrap();
+        let expected: Vec<String> = vars()
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        assert_eq!(*set.lock().unwrap(), expected);
+        assert!(bus.service_env(&dir).contains(&"my-var=1".to_string()));
         drop(bus);
         let _ = std::fs::remove_dir_all(&dir);
     }

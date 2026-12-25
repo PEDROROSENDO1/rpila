@@ -28,7 +28,7 @@ use smithay::{
     },
     utils::{Logical, Point},
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::{animation::Animation, Pila};
 
@@ -43,12 +43,12 @@ const SENSITIVITY: f64 = 4.0;
 const MIN_SPAN: f64 = 60.0;
 
 /// How long shaking takes to grow the cursor all the way (`[animations]
-/// speed` applies; none with animations off).
+/// slowness` applies; none with animations off).
 const GROW_MS: u32 = 500;
 /// How long it takes to shrink back.
 const SHRINK_MS: u32 = 250;
 /// How long the cursor stays big after the last shake (at `[animations]
-/// speed`, even with animations off).
+/// slowness`, even with animations off).
 const HOLD_MS: u32 = 400;
 
 /// The pointer's recent motion, by the turns it took.
@@ -212,12 +212,13 @@ impl Pila {
             }
         }
         if shake.hold.is_none() {
-            let hold = self.config.animations.at_speed(HOLD_MS);
+            let hold = self.config.animations.slowed(HOLD_MS);
             shake.hold = self
                 .loop_handle
                 .insert_source(Timer::from_duration(hold), |_, _, state| {
                     state.shake_cursor_hold_ended()
                 })
+                .map_err(|err| warn!(err = %err.error, "can't time the shaken cursor's hold"))
                 .ok();
         }
         if current.is_none() {
@@ -234,7 +235,7 @@ impl Pila {
             self.shake_cursor.hold = None;
             return TimeoutAction::Drop;
         };
-        let ends = last + self.config.animations.at_speed(HOLD_MS);
+        let ends = last + self.config.animations.slowed(HOLD_MS);
         if now < ends {
             return TimeoutAction::ToDuration(ends - now);
         }
@@ -249,20 +250,20 @@ impl Pila {
         TimeoutAction::Drop
     }
 
-    /// After a frame (`step_animations`): the output whose cursor changes
-    /// on its own and needs another frame, if one does. A cursor done
+    /// After a frame (`step_animations`): the outputs whose cursor changes
+    /// on its own and need another frame, if it does. A cursor done
     /// shrinking is at rest after this frame; it needs one more there (nested,
     /// the host takes its cursor back).
-    pub(crate) fn step_shake_cursor(&mut self) -> Option<Output> {
+    pub(crate) fn step_shake_cursor(&mut self) -> Vec<Output> {
         let Phase::Shrinking(shrink) = &self.shake_cursor.phase else {
-            return None;
+            return Vec::new();
         };
         let now = self.animation_time();
         if shrink.done(now) {
             self.shake_cursor.phase = Phase::Rest;
             self.cursor_magnified_changed();
         }
-        self.output_at(self.pointer_location())
+        self.pointer_outputs(self.pointer_location())
     }
 
     /// Put the cursor back at its own size at once (shake to find turned off).

@@ -11,7 +11,7 @@ use smithay::{
     wayland::{
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
         seat::WaylandFocus,
-        shell::wlr_layer::{ExclusiveZone, KeyboardInteractivity, Layer},
+        shell::wlr_layer::{ExclusiveZone, KeyboardInteractivity},
         text_input::TextInputSeat,
     },
 };
@@ -21,15 +21,6 @@ use crate::{backend::Backend, decoration, fill::fill_state, foreign_toplevel, ru
 /// A rectangle as the state dump has it.
 pub(crate) fn rect(r: Rectangle<i32, Logical>) -> Value {
     json!({ "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h })
-}
-
-fn layer_name(layer: Layer) -> &'static str {
-    match layer {
-        Layer::Background => "background",
-        Layer::Bottom => "bottom",
-        Layer::Top => "top",
-        Layer::Overlay => "overlay",
-    }
 }
 
 impl Pila {
@@ -246,7 +237,7 @@ impl Pila {
                 layers.push(json!({
                     "namespace": layer.namespace(),
                     "output": output.name(),
-                    "layer": layer_name(layer.layer()),
+                    "layer": crate::layers::layer_name(layer.layer()),
                     "geometry": geometry,
                     "exclusive_zone": match cached.exclusive_zone {
                         ExclusiveZone::Exclusive(n) => n as i64,
@@ -333,6 +324,7 @@ impl Pila {
             "capture_permission": self.capture_permission_json(),
             "screencast": {
                 "casts": self.screencast.cast_count(),
+                "resending": self.screencast.resending(),
                 "pipewire": self.screencast.connected(),
             },
             "overview": self.overview_json(),
@@ -426,9 +418,12 @@ impl Pila {
             },
             // Commits whose shm buffers were uploaded at once (`upload.rs`).
             "early_uploads": self.early_uploads,
-            // Captures' writes into memory that may be new, done on the copy
-            // thread (`copy_thread.rs`).
-            "copies_off_loop": self.capture.copy_thread.written,
+            // Captures' writes into memory that may be new, on the copy
+            // thread (`copy_thread.rs`): done, and sent and not done yet.
+            "copies": {
+                "off_loop": self.capture.copy_thread.written,
+                "waiting": self.capture.copy_thread.waiting(),
+            },
             // A redraw asked for from `after_frames` is queued by an idle
             // callback (`defer_redraws`): pending until it runs.
             "redraw_pending": self.deferred_redraw_idles > 0
@@ -464,6 +459,7 @@ impl Pila {
         // limit.
         state["idle_inhibited"] = self.idle_inhibited().into();
         state["idle_inhibitors"] = idle_inhibitors.into();
+        state["activation_tokens"] = self.protocols.xdg_activation.tokens().count().into();
         state["capture_indicator"] = capture_indicator;
         // The bytes the renderer's buffers for large shm copies hold
         // (`Pila::reserve_uploads`), and the times one was made, or made

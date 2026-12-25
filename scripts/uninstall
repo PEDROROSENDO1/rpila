@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove the pila login session that scripts/install put on the host: the
 # binaries, the session wrapper, the session entry and its icon, the systemd
-# user units and the portal configs. Give it the same PREFIX, SYSCONFDIR, ... as the install
+# user units, the portal configs and pila-settings. Give it the same PREFIX, SYSCONFDIR, ... as the install
 # (scripts/install-paths).
 # Your own files stay: ~/.config/pila, ~/.config/xdg-desktop-portal-wlr/pila
 # (an older scripts/tty made it) and the logs in ~/.local/state/pila.
@@ -22,27 +22,30 @@ if [ -z "$DESTDIR" ] && [ "${XDG_SESSION_DESKTOP:-}" = pila ]; then
     esac
 fi
 
-for entry in "${install_files[@]}"; do
-    IFS=: read -r _ target _ <<<"$entry"
-    target="$DESTDIR$target"
-    if [ -e "$target" ]; then
+# Remove the file $1 (under DESTDIR) and say so; if it wasn't there, say that
+# too when $2 is "or-absent". A link counts, dangling too.
+remove() {
+    local target="$DESTDIR$1"
+    if [ -e "$target" ] || [ -L "$target" ]; then
         as_owner_of "$target" rm -f "$target"
         echo "removed  $target"
-    else
+    elif [ "${2:-}" = or-absent ]; then
         echo "absent   $target"
     fi
+}
+for entry in "${install_files[@]}" "${settings_files[@]}"; do
+    IFS=: read -r _ target _ <<<"$entry"
+    remove "$target" or-absent
 done
+# What an older install left: said only if it was there.
 for target in "${removed_files[@]}"; do
-    target="$DESTDIR$target"
-    if [ -e "$target" ]; then
-        as_owner_of "$target" rm -f "$target"
-        echo "removed  $target"
-    fi
+    remove "$target"
 done
 for dir in "${install_dirs[@]}"; do
     dir="$DESTDIR$dir"
-    if [ -d "$dir" ]; then
-        as_owner_of "$dir" rmdir --ignore-fail-on-non-empty "$dir"
+    # Only if nothing else is in it (rmdir's own option for that is GNU's).
+    if [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]; then
+        as_owner_of "$dir" rmdir "$dir"
     fi
 done
 

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Pila Settings
+Name[es]=Ajustes de Pila
+Name[zh_CN]=Pila 设置
+Comment=Change how Pila looks and works: its config file, edited in place
+Comment[es]=Cambia cómo se ve y funciona Pila: su archivo de configuración, editado en el lugar
+Comment[zh_CN]=更改 Pila 的外观和行为：直接编辑其配置文件
+Exec=pila-settings
+Icon=pila
+Categories=Settings;DesktopSettings;GTK;
+Keywords=pila;settings;config;shortcuts;keyboard;displays;monitors;rules;
+Keywords[es]=pila;configuración;ajustes;atajos;teclado;pantallas;monitores;reglas;
+Keywords[zh_CN]=pila;设置;配置;快捷键;键盘;显示器;规则;
+StartupNotify=true

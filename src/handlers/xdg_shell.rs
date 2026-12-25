@@ -14,15 +14,21 @@ use smithay::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel,
         },
+        wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::{
+            Mode as KdeMode, OrgKdeKwinServerDecoration,
+        },
         wayland_server::{
             protocol::{wl_output, wl_seat, wl_surface::WlSurface},
-            Resource,
+            Resource, WEnum,
         },
     },
     utils::{Logical, Point, Serial},
-    wayland::shell::xdg::{
-        decoration::XdgDecorationHandler, Configure, PopupSurface, PositionerState,
-        ToplevelSurface, XdgShellHandler, XdgShellState,
+    wayland::shell::{
+        kde::decoration::{KdeDecorationHandler, KdeDecorationState},
+        xdg::{
+            decoration::XdgDecorationHandler, Configure, PopupSurface, PositionerState,
+            ToplevelSurface, XdgShellHandler, XdgShellState,
+        },
     },
 };
 use tracing::{debug, warn};
@@ -276,6 +282,7 @@ impl XdgShellHandler for Pila {
             .input
             .menu_grab
             .as_ref()
+            .map(|menu| &menu.grab)
             .filter(|grab| !grab.has_ended())
             .and_then(|grab| grab.current_grab())
             .and_then(|focus| {
@@ -284,6 +291,37 @@ impl XdgShellHandler for Pila {
             .is_some_and(|client| surface.wl_surface().client().as_ref() != Some(&client));
         if other_app_menu {
             debug!("popup grab while another app's menu has one: dismissed");
+            surface.send_popup_done();
+            return;
+        }
+        // Pila's own panels and the overview take the input, and a launcher
+        // holding the keyboard (an exclusive layer) keeps it: nothing behind
+        // them takes a grab.
+        if self.modal_panel_open()
+            || self.overview_open()
+            || self
+                .exclusive_layer()
+                .is_some_and(|layer| *layer.wl_surface() != root)
+        {
+            debug!("popup grab behind a panel, the overview or an exclusive layer: dismissed");
+            surface.send_popup_done();
+            return;
+        }
+        // A grab takes the keyboard (and with it the clipboard's offers):
+        // only the user's input to this app asks for one, a serial since the
+        // app got the keyboard (a submenu's: its menu got it with the menu's
+        // serial) or a press on it (a panel's menu). Smithay checks none;
+        // else any app with a window shown could take the keyboard whenever
+        // it liked.
+        let from_input = surface
+            .wl_surface()
+            .client()
+            .is_some_and(|client| self.serial_from_users_input(&client.id(), serial, false));
+        if !from_input {
+            debug!(
+                ?serial,
+                "popup grab with no input of the user's behind it: dismissed"
+            );
             surface.send_popup_done();
             return;
         }
@@ -319,19 +357,16 @@ impl XdgShellHandler for Pila {
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        match keyboard {
-            Some(keyboard) => {
-                keyboard.set_focus(self, grab.current_grab(), serial);
-                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
-                self.input.menu_pointer_only = false;
-            }
-            None => self.input.menu_pointer_only = true,
+        let pointer_only = keyboard.is_none();
+        if let Some(keyboard) = keyboard {
+            self.set_keyboard_focus(grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         if let Some(pointer) = pointer {
             let grab = crate::grabs::MenuPointerGrab::new(PopupPointerGrab::new(&grab));
             pointer.set_grab(self, grab, serial, Focus::Keep);
         }
-        self.input.menu_grab = Some(grab);
+        self.input.menu_grab = Some(crate::state::MenuGrab { grab, pointer_only });
     }
 }
 
@@ -339,9 +374,9 @@ impl XdgShellHandler for Pila {
 //
 // pila draws title bars (see `decoration.rs`), so it prefers server-side
 // decorations but honors a client that asks to draw its own, unless a rule
-// puts pila's title bar on it (`title-bar = true`). Clients that never bind
-// xdg-decoration (e.g. GTK) draw their own, and get pila's above it only by
-// that rule.
+// puts pila's title bar on it (`title-bar = true`). Clients that bind neither
+// it nor KDE's (below) draw their own, and get pila's above it only by that
+// rule.
 
 impl XdgDecorationHandler for Pila {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
@@ -350,7 +385,72 @@ impl XdgDecorationHandler for Pila {
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        set_requested_mode(&toplevel, Some(mode));
+        self.decoration_requested(&toplevel, mode);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        set_requested_mode(toplevel.wl_surface(), None);
+        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
+    }
+
+    /// The client destroyed its decoration object: it draws its own from this
+    /// commit (Smithay has dropped the mode), and when it maps again too.
+    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
+        set_chosen_mode(toplevel.wl_surface(), None);
+    }
+}
+
+// org_kde_kwin_server_decoration_manager
+//
+// All that GTK knows: with it, a GTK window without a header bar of its own
+// leaves the title bar to pila, as xdg-decoration's clients do. It's the same
+// negotiation, so a window keeps one mode, whichever protocol it came by.
+//
+// A client is always answered with the mode it asked for, even one that a
+// rule overrides (`title-bar = true`): GTK 3 asks again on any other answer,
+// without end.
+
+impl KdeDecorationHandler for Pila {
+    fn kde_decoration_state(&self) -> &KdeDecorationState {
+        &self.protocols.kde_decoration
+    }
+
+    fn new_decoration(&mut self, surface: &WlSurface, decoration: &OrgKdeKwinServerDecoration) {
+        self.kde_decoration_mode(surface, DecorationMode::ServerSide);
+        decoration.mode(KdeMode::Server);
+    }
+
+    fn request_mode(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &OrgKdeKwinServerDecoration,
+        mode: WEnum<KdeMode>,
+    ) {
+        let WEnum::Value(mode) = mode else {
+            return;
+        };
+        self.kde_decoration_mode(
+            surface,
+            match mode {
+                KdeMode::Server => DecorationMode::ServerSide,
+                // Neither Client nor None wants a title bar of pila's.
+                _ => DecorationMode::ClientSide,
+            },
+        );
+        decoration.mode(mode);
+    }
+
+    /// GTK 3 releases it as it hides a window: one still shown keeps its mode.
+    fn release(&mut self, _decoration: &OrgKdeKwinServerDecoration, surface: &WlSurface) {
+        set_chosen_mode(surface, None);
+    }
+}
+
+impl Pila {
+    /// A client asked for `mode`: it gets it, unless a rule puts pila's title
+    /// bar on the window.
+    fn decoration_requested(&mut self, toplevel: &ToplevelSurface, mode: DecorationMode) {
+        set_requested_mode(toplevel.wl_surface(), Some(mode));
         let forced = self
             .window_for_surface(toplevel.wl_surface())
             .is_some_and(|window| crate::decoration::bar_forced(&window));
@@ -359,22 +459,20 @@ impl XdgDecorationHandler for Pila {
         } else {
             mode
         };
-        set_decoration_mode(&toplevel, mode);
+        set_decoration_mode(toplevel, mode);
     }
 
-    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        set_requested_mode(&toplevel, None);
-        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
-    }
-
-    /// The client destroyed its decoration object: it draws its own from this
-    /// commit (Smithay has dropped the mode), and when it maps again too.
-    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
-        smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
-            if let Some(chosen) = states.data_map.get::<ChosenDecoration>() {
-                *chosen.0.locked() = None;
-            }
-        });
+    /// As `decoration_requested`, for a surface that may not be a toplevel yet
+    /// (GTK 4 asks before it is): then the mode waits for its initial
+    /// configure (`restore_decoration_mode`).
+    fn kde_decoration_mode(&mut self, surface: &WlSurface, mode: DecorationMode) {
+        let window = self.window_for_surface(surface);
+        if let Some(toplevel) = window.as_ref().and_then(|window| window.toplevel()) {
+            self.decoration_requested(toplevel, mode);
+        } else {
+            set_requested_mode(surface, Some(mode));
+            set_chosen_mode(surface, Some(mode));
+        }
     }
 }
 
@@ -385,7 +483,27 @@ impl XdgDecorationHandler for Pila {
 /// once the object is destroyed.
 struct ChosenDecoration(std::sync::Mutex<Option<DecorationMode>>);
 
+fn set_chosen_mode(surface: &WlSurface, mode: Option<DecorationMode>) {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        *states
+            .data_map
+            .get_or_insert_threadsafe(|| ChosenDecoration(std::sync::Mutex::new(None)))
+            .0
+            .locked() = mode;
+    });
+}
+
 fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
+    set_pending_decoration(toplevel, mode);
+    set_chosen_mode(toplevel.wl_surface(), Some(mode));
+    // The protocol requires a configure in response, even if the mode is unchanged.
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_configure();
+    }
+}
+
+/// Put `mode` in the state the next configure tells.
+fn set_pending_decoration(toplevel: &ToplevelSurface, mode: DecorationMode) {
     // With Pila's title bar, the room under it.
     let usable = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
         states.data_map.get::<UsableBounds>().map(|b| b.0)
@@ -400,30 +518,19 @@ fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
             state.bounds = Some((usable.w, (usable.h - bar).max(1)).into());
         }
     });
-    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
-        *states
-            .data_map
-            .get_or_insert_threadsafe(|| ChosenDecoration(std::sync::Mutex::new(Some(mode))))
-            .0
-            .locked() = Some(mode);
-    });
-    // The protocol requires a configure in response, even if the mode is unchanged.
-    if toplevel.is_initial_configure_sent() {
-        toplevel.send_configure();
-    }
 }
 
 /// The usable area a toplevel was told it has when it was created (its
 /// configure's bounds), less Pila's title bar once it draws one
-/// (`set_decoration_mode`).
+/// (`set_pending_decoration`).
 struct UsableBounds(smithay::utils::Size<i32, smithay::utils::Logical>);
 
 /// The mode a client last asked for (`request_mode`; None once it unsets it),
 /// to go back to when a rule that overrode it (`title-bar = true`) goes.
 struct RequestedDecoration(std::sync::Mutex<Option<DecorationMode>>);
 
-fn set_requested_mode(toplevel: &ToplevelSurface, mode: Option<DecorationMode>) {
-    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+fn set_requested_mode(surface: &WlSurface, mode: Option<DecorationMode>) {
+    smithay::wayland::compositor::with_states(surface, |states| {
         *states
             .data_map
             .get_or_insert_threadsafe(|| RequestedDecoration(std::sync::Mutex::new(None)))
@@ -433,7 +540,7 @@ fn set_requested_mode(toplevel: &ToplevelSurface, mode: Option<DecorationMode>) 
 }
 
 impl Pila {
-    /// Tell a window that binds xdg-decoration the mode its rules want: a
+    /// Give a window that negotiates its decorations the mode its rules want: a
     /// rule's title bar (`title-bar = true`) is server-side whatever it asked
     /// for; without one, what it asked for (server-side if nothing). Before
     /// its initial configure (`apply_initial_rules`: a request comes before
@@ -464,7 +571,8 @@ impl Pila {
 }
 
 /// Before an initial configure: a toplevel mapping again gets the decoration
-/// mode it had (`ChosenDecoration`); a new one has none yet.
+/// mode it had (`ChosenDecoration`), and a new one what it asked for before it
+/// was a toplevel (`Pila::kde_decoration_mode`).
 fn restore_decoration_mode(toplevel: &ToplevelSurface) {
     let chosen = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
         states
@@ -472,10 +580,9 @@ fn restore_decoration_mode(toplevel: &ToplevelSurface) {
             .get::<ChosenDecoration>()
             .and_then(|chosen| *chosen.0.locked())
     });
-    if let Some(mode) = chosen {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode.get_or_insert(mode);
-        });
+    let settled = toplevel.with_pending_state(|state| state.decoration_mode.is_some());
+    if let Some(mode) = chosen.filter(|_| !settled) {
+        set_pending_decoration(toplevel, mode);
     }
 }
 
@@ -650,9 +757,19 @@ impl Pila {
             let Some(window_geo) = self.space.element_geometry(&window) else {
                 return;
             };
-            let anchor = window_geo.loc
-                + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()))
-                + popup.with_pending_state(|state| state.positioner.get_anchor_point());
+            // On the anchor rectangle's last pixel, not past it: at its right
+            // or bottom edge the point may be the next output's first.
+            let anchor = popup.with_pending_state(|state| {
+                let point = state.positioner.get_anchor_point();
+                let rect = state.positioner.anchor_rect;
+                let last = rect.loc + rect.size.to_point() - Point::from((1, 1));
+                Point::from((
+                    point.x.min(last.x.max(rect.loc.x)),
+                    point.y.min(last.y.max(rect.loc.y)),
+                ))
+            });
+            let anchor =
+                window_geo.loc + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone())) + anchor;
             // Clear of panels' exclusive zones (a bottom bar on the Top layer
             // covers windows), but for a fullscreen window, which covers them.
             let usable = !fill_state(&window).1;

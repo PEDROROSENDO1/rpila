@@ -19,8 +19,8 @@ use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
     wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
 };
 
-use common::*;
-use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use common::{protocols::SourceText, *};
+use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_protocols::{
     ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
     wp::{
@@ -30,7 +30,10 @@ use wayland_protocols::{
         fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
         presentation_time::client::wp_presentation::WpPresentation,
-        primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+        primary_selection::zv1::client::{
+            zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+            zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+        },
         security_context::v1::client::wp_security_context_manager_v1::WpSecurityContextManagerV1,
         single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
         viewporter::client::wp_viewporter::WpViewporter,
@@ -40,6 +43,7 @@ use wayland_protocols::{
 
 const PUBLIC: &[&str] = &[
     "ext_background_effect_manager_v1",
+    "org_kde_kwin_server_decoration_manager",
     "wp_alpha_modifier_v1",
     "wl_compositor",
     "wl_data_device_manager",
@@ -139,6 +143,7 @@ fn sandboxed_clients_dont_see_privileged_globals() {
     let mut fds = [0; 2];
     // SAFETY: two new fds, owned below.
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: pipe2 just made both, and nothing else owns them.
     let (close_read, _close_write) = unsafe {
         use std::os::fd::{FromRawFd, OwnedFd};
         (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
@@ -217,6 +222,21 @@ fn the_dev_containers_socket_is_sandboxed() {
     assert!(seen.contains(&"xdg_wm_base".to_string()), "{seen:?}");
 }
 
+/// A holder that dies before it's ready (its file can't be written) is a
+/// failure, not a socket made: `scripts/dev` would go on with none.
+#[test]
+fn the_dev_containers_socket_fails_when_its_holder_does() {
+    let pila = TestPila::start();
+    let path = pila.dir.join("broken");
+    // Where the holder writes its pid first: a directory, it can't.
+    std::fs::create_dir_all(pila.dir.join("broken.holder.tmp")).unwrap();
+    let Some(status) = sandbox_socket(&pila, &path) else {
+        eprintln!("no python3: skipped");
+        return;
+    };
+    assert!(!status.success(), "scripts/sandbox-socket: {status}");
+}
+
 // --- Bell -----------------------------------------------------------------------
 
 #[test]
@@ -283,8 +303,7 @@ fn the_clipboard_goes_from_one_client_to_another() {
     let source_client = pila.client();
     source_client.window("source").create();
     pila.wait_focus("source");
-    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let device = source_client.data_device("device");
     let source = source_client.data_source("source", "copied text");
     source_client.roundtrip();
     device.set_selection(Some(&source), source_client.last_serial());
@@ -292,15 +311,139 @@ fn the_clipboard_goes_from_one_client_to_another() {
     source_client.roundtrip();
 
     let reader = pila.client();
-    let reader_manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
-    let _reader_device =
-        reader_manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
+    let _reader_device = reader.data_device("device");
     reader.window("reader").create();
     pila.wait_focus("reader");
     reader.wait("a selection offer", |s| s.data_offer.is_some());
     let offer = reader.lock().data_offer.clone().unwrap();
     let text = reader.receive(|fd| offer.receive("text/plain".into(), fd));
     assert_eq!(text, "copied text");
+}
+
+/// A client's clipboard and primary selection, each set with a source of its
+/// own.
+struct Copier {
+    client: Client,
+    clipboard: WlDataDevice,
+    primary: ZwpPrimarySelectionDeviceV1,
+    primary_manager: ZwpPrimarySelectionDeviceManagerV1,
+}
+
+impl Copier {
+    fn new(pila: &TestPila) -> Self {
+        let client = pila.client();
+        let primary_manager: ZwpPrimarySelectionDeviceManagerV1 =
+            client.bind("zwp_primary_selection_device_manager_v1", 1);
+        Self {
+            clipboard: client.data_device("device"),
+            primary: primary_manager.get_device(&client.seat(), &client.qh, "primary".into()),
+            primary_manager,
+            client,
+        }
+    }
+
+    /// Set both selections to `text`, with `serial`. Its sources' events are
+    /// logged as `text`.
+    fn copy(&self, text: &str, serial: u32) {
+        let source = self.client.data_source(text, text);
+        self.clipboard.set_selection(Some(&source), serial);
+        let source = self.primary_manager.create_source(
+            &self.client.qh,
+            SourceText {
+                tag: text.into(),
+                text: text.into(),
+            },
+        );
+        source.offer("text/plain".into());
+        self.primary.set_selection(Some(&source), serial);
+        self.client.roundtrip();
+    }
+
+    /// What it reads of the clipboard and of the primary selection.
+    fn paste(&self) -> [String; 2] {
+        self.client.roundtrip();
+        let (clipboard, primary) = {
+            let state = self.client.lock();
+            (state.data_offer.clone(), state.primary_offer.clone())
+        };
+        let mime = || "text/plain".to_string();
+        [
+            clipboard.map_or(String::new(), |offer| {
+                self.client.receive(|fd| offer.receive(mime(), fd))
+            }),
+            primary.map_or(String::new(), |offer| {
+                self.client.receive(|fd| offer.receive(mime(), fd))
+            }),
+        ]
+    }
+
+    /// How many of `text`'s two sources were cancelled.
+    fn cancelled(&self, text: &str) -> usize {
+        self.client.roundtrip();
+        let state = self.client.lock();
+        let log = state.log.iter();
+        log.filter(|l| l.tag == text && l.event.contains("Cancelled"))
+            .count()
+    }
+}
+
+/// An app copies as it loses the keyboard to a window that opens (`wl-copy`,
+/// run by a terminal as it starts): it asked while it had it.
+#[test]
+fn a_copy_that_comes_as_its_app_loses_the_keyboard_is_kept() {
+    let mut pila = TestPila::start();
+    let app = Copier::new(&pila);
+    app.client.window("app").create();
+    pila.wait_focus("app");
+    app.client.roundtrip();
+    let serial = app.client.last_serial();
+
+    let other = Copier::new(&pila);
+    other.client.window("other").create();
+    pila.wait_focus("other");
+    app.copy("copied", serial);
+    assert_eq!(other.paste(), ["copied", "copied"]);
+    assert_eq!(app.cancelled("copied"), 0);
+}
+
+/// An app without the keyboard sets no selection, and hears it didn't (its
+/// source is cancelled): one that never had it, one that lost it before the
+/// app focused now copied, and one that lost it to the lock screen.
+#[test]
+fn an_unfocused_app_cant_copy_and_is_told() {
+    let mut pila = TestPila::start();
+    let app = Copier::new(&pila);
+    app.client.window("app").create();
+    pila.wait_focus("app");
+    app.client.roundtrip();
+    let serial = app.client.last_serial();
+
+    let other = Copier::new(&pila);
+    other.client.window("other").create();
+    pila.wait_focus("other");
+    let stranger = Copier::new(&pila);
+    stranger.copy("never focused", serial);
+    assert_eq!(stranger.cancelled("never focused"), 2);
+
+    other.client.roundtrip();
+    other.copy("newer", other.client.last_serial());
+    app.copy("older", serial);
+    assert_eq!(app.cancelled("older"), 2);
+    assert_eq!(other.paste(), ["newer", "newer"]);
+
+    let serial = other.client.last_serial();
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 0xff, 0xff]);
+    pila.wait("locked", |s| {
+        s["locked"] == true && s["keyboard_focus"] == "lock"
+    });
+    other.copy("while locked", serial);
+    assert_eq!(other.cancelled("while locked"), 2);
+    lock.unlock_and_destroy();
+    locker.flush();
+    pila.wait_focus("other");
+    assert_eq!(other.paste(), ["newer", "newer"]);
 }
 
 /// A clipboard whose source is destroyed (the app that copied quit, or
@@ -312,8 +455,7 @@ fn a_destroyed_selection_is_gone_and_its_old_offer_reads_nothing() {
     let source_client = pila.client();
     source_client.window("source").create();
     pila.wait_focus("source");
-    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let device = source_client.data_device("device");
     let source = source_client.data_source("source", "copied text");
     source_client.roundtrip();
     device.set_selection(Some(&source), source_client.last_serial());
@@ -321,9 +463,7 @@ fn a_destroyed_selection_is_gone_and_its_old_offer_reads_nothing() {
     source_client.roundtrip();
 
     let reader = pila.client();
-    let reader_manager: WlDataDeviceManager = reader.bind("wl_data_device_manager", 3);
-    let _reader_device =
-        reader_manager.get_data_device(&reader.seat(), &reader.qh, "device".into());
+    let _reader_device = reader.data_device("device");
     reader.window("reader").create();
     pila.wait_focus("reader");
     reader.wait("a selection offer", |s| s.data_offer.is_some());
@@ -342,15 +482,13 @@ fn an_unfocused_client_gets_no_offer() {
     let source_client = pila.client();
     source_client.window("source").create();
     pila.wait_focus("source");
-    let manager: WlDataDeviceManager = source_client.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&source_client.seat(), &source_client.qh, "device".into());
+    let device = source_client.data_device("device");
     let source = source_client.data_source("source", "secret");
     device.set_selection(Some(&source), source_client.last_serial());
     source_client.flush();
     source_client.roundtrip();
     let other = pila.client();
-    let other_manager: WlDataDeviceManager = other.bind("wl_data_device_manager", 3);
-    let _device = other_manager.get_data_device(&other.seat(), &other.qh, "device".into());
+    let _device = other.data_device("device");
     other.roundtrip();
     assert!(other.lock().data_offer.is_none());
 }
@@ -361,8 +499,7 @@ fn data_control_reads_and_sets_the_clipboard() {
     let app = pila.client();
     app.window("app").create();
     pila.wait_focus("app");
-    let manager: WlDataDeviceManager = app.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&app.seat(), &app.qh, "device".into());
+    let device = app.data_device("device");
     let source = app.data_source("source", "from the app");
     device.set_selection(Some(&source), app.last_serial());
     app.flush();
@@ -384,7 +521,7 @@ fn data_control_reads_and_sets_the_clipboard() {
     // And sets it (wl-copy): the focused app gets the new offer.
     let new_source = control.create_data_source(
         &manager_client.qh,
-        common::protocols::SourceText {
+        SourceText {
             tag: "control_source".into(),
             text: "from wl-copy".into(),
         },
@@ -412,7 +549,7 @@ fn the_primary_selection_goes_between_clients() {
     let device = manager.get_device(&source_client.seat(), &source_client.qh, "primary".into());
     let source = manager.create_source(
         &source_client.qh,
-        common::protocols::SourceText {
+        SourceText {
             tag: "primary_source".into(),
             text: "selected".into(),
         },
@@ -599,9 +736,9 @@ fn pointer_on_a(pila: &mut TestPila, client: &Client) -> (WpPointerWarpV1, u32) 
 }
 
 const TWO_WINDOWS: &str = "[[window-rule]]\napp-id = \"a\"\ntitle-bar = false\n\
-    size = [400, 300]\nposition = [100, 100]\n\
+    open-size = [400, 300]\nopen-position = [100, 100]\n\
     [[window-rule]]\napp-id = \"b\"\ntitle-bar = false\n\
-    size = [200, 200]\nposition = [600, 100]\n";
+    open-size = [200, 200]\nopen-position = [600, 100]\n";
 
 fn pointer_at(state: &Value) -> (f64, f64) {
     (
@@ -625,6 +762,32 @@ fn a_client_warps_the_pointer_within_its_surface() {
         s.events
             .iter()
             .any(|e| matches!(e, common::client::Ev::Motion { x, y } if (*x, *y) == (300.0, 150.0)))
+    });
+}
+
+/// A warp on a subsurface of the window the pointer is on (a game's drawing
+/// area) is in the subsurface's coordinates.
+#[test]
+fn a_client_warps_the_pointer_within_its_subsurface() {
+    let mut pila = TestPila::with_config(TWO_WINDOWS);
+    let client = pila.client();
+    let (warp, serial) = pointer_on_a(&mut pila, &client);
+    let parent = client.surface(common::client::Window(0));
+    let (sub, _subsurface) =
+        client.subsurface(&parent, "sub", (200, 0), (150, 150), [255, 0, 255, 0]);
+    client.draw(common::client::Window(0), None);
+    client.roundtrip();
+    pila.settle();
+    warp.warp_pointer(
+        &client.wl_surface_of(sub),
+        &client.pointer(),
+        10.0,
+        10.0,
+        serial,
+    );
+    client.flush();
+    pila.wait("the pointer where the client put it", |s| {
+        pointer_at(s) == (310.0, 110.0)
     });
 }
 
@@ -723,7 +886,7 @@ fn a_warp_during_a_move_does_nothing_but_one_with_a_button_held_goes() {
     warp.warp_pointer(&surface, &client.pointer(), 300.0, 150.0, serial);
     client.flush();
     pila.stays("unmoved", std::time::Duration::from_millis(300), |s| {
-        pointer_at(s) == (120.0, 120.0) && rect(&window_in(s, "a").unwrap()["geometry"]).0 == 100
+        pointer_at(s) == (120.0, 120.0) && geometry_in(s, "a").0 == 100
     });
     pila.release("left");
     pila.wait("no grab", |s| s["pointer"]["grabbed"] == false);

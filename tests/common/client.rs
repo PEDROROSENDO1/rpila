@@ -45,6 +45,14 @@ use wayland_protocols::xdg::{
         xdg_wm_base::{self, XdgWmBase},
     },
 };
+pub use wayland_protocols_misc::server_decoration::client::{
+    org_kde_kwin_server_decoration::Mode as KdeMode,
+    org_kde_kwin_server_decoration_manager::Mode as KdeDefaultMode,
+};
+use wayland_protocols_misc::server_decoration::client::{
+    org_kde_kwin_server_decoration::{self, OrgKdeKwinServerDecoration},
+    org_kde_kwin_server_decoration_manager::{self, OrgKdeKwinServerDecorationManager},
+};
 
 use super::TIMEOUT;
 
@@ -115,13 +123,16 @@ pub enum Ev {
 }
 
 /// Server-side decorations (asked through xdg-decoration) or the client's
-/// own (no xdg-decoration at all, like GTK).
+/// own (no protocol for them at all, like weston's).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Decorations {
     Server,
     Client,
     /// Binds xdg-decoration and asks for client-side.
     AskClient,
+    /// Asks for this mode through KDE's protocol, before the surface is a
+    /// toplevel, like GTK 4.
+    Kde(KdeMode),
 }
 
 pub struct WindowData {
@@ -130,6 +141,9 @@ pub struct WindowData {
     pub xdg_surface: XdgSurface,
     pub toplevel: Option<XdgToplevel>,
     pub decoration: Option<ZxdgToplevelDecorationV1>,
+    pub kde_decoration: Option<OrgKdeKwinServerDecoration>,
+    /// What KDE's protocol answered, one by one.
+    pub kde_modes: Vec<KdeMode>,
     /// The mode xdg-decoration settled on (true: server side).
     pub server_side: Option<bool>,
     /// ARGB.
@@ -150,6 +164,9 @@ pub struct WindowData {
     pub auto_ack: bool,
     /// The serial of the latest configure not acked yet (`auto_ack` off).
     pub unacked: Option<u32>,
+    /// A configure acked and not drawn (`auto_draw` off); `unmap` clears it,
+    /// so `remap` knows whether one answered a commit since.
+    pub undrawn_configure: bool,
     pub outputs: Vec<String>,
     pub preferred_scale: Option<i32>,
     pub bounds: Option<(i32, i32)>,
@@ -182,6 +199,9 @@ pub struct Shared {
     pub wm_base: Option<XdgWmBase>,
     pub seat: Option<WlSeat>,
     pub decoration_manager: Option<ZxdgDecorationManagerV1>,
+    pub kde_decoration_manager: Option<OrgKdeKwinServerDecorationManager>,
+    /// The mode KDE's protocol announces for everyone.
+    pub kde_default_mode: Option<KdeDefaultMode>,
     pub keyboard: Option<WlKeyboard>,
     pub pointer: Option<WlPointer>,
     pub windows: Vec<WindowData>,
@@ -207,6 +227,9 @@ pub struct Shared {
     pub keymap: Option<(u32, String)>,
     /// The serial of the last pointer enter (for set_cursor).
     pub pointer_enter_serial: u32,
+    /// The cursor surface to set at each enter, with its hotspot, as apps do
+    /// (`Client::use_cursor`).
+    pub cursor: Option<(WlSurface, i32, i32)>,
     /// While `Some`, pings are kept here instead of answered, as a hung app
     /// (`Client::hold_pings`).
     pub held_pings: Option<Vec<u32>>,
@@ -458,6 +481,17 @@ impl<'a> WindowBuilder<'a> {
             .as_ref()
             .expect("wl_compositor")
             .create_surface(&c.qh, ());
+        let kde_decoration = if let Decorations::Kde(mode) = self.decorations {
+            let manager = shared
+                .kde_decoration_manager
+                .as_ref()
+                .expect("org_kde_kwin_server_decoration_manager");
+            let decoration = manager.create(&surface, &c.qh, index);
+            decoration.request_mode(mode);
+            Some(decoration)
+        } else {
+            None
+        };
         let xdg_surface = shared
             .wm_base
             .as_ref()
@@ -481,7 +515,7 @@ impl<'a> WindowBuilder<'a> {
             toplevel.set_fullscreen(None);
         }
         let decoration = match self.decorations {
-            Decorations::Client => None,
+            Decorations::Client | Decorations::Kde(_) => None,
             mode => {
                 let manager = shared
                     .decoration_manager
@@ -509,6 +543,8 @@ impl<'a> WindowBuilder<'a> {
             xdg_surface,
             toplevel: Some(toplevel),
             decoration,
+            kde_decoration,
+            kde_modes: Vec::new(),
             server_side: None,
             color: self.color,
             default_size: self.size,
@@ -520,6 +556,7 @@ impl<'a> WindowBuilder<'a> {
             auto_draw: true,
             auto_ack: true,
             unacked: None,
+            undrawn_configure: false,
             outputs: Vec::new(),
             preferred_scale: None,
             bounds: None,
@@ -558,6 +595,9 @@ impl Client {
                     "wl_seat" => s.seat = Some(registry.bind(name, version.min(9), &qh, ())),
                     "zxdg_decoration_manager_v1" => {
                         s.decoration_manager = Some(registry.bind(name, 1, &qh, ()))
+                    }
+                    "org_kde_kwin_server_decoration_manager" => {
+                        s.kde_decoration_manager = Some(registry.bind(name, 1, &qh, ()))
                     }
                     "wl_output" => {
                         let output: WlOutput = registry.bind(name, version.min(4), &qh, ());
@@ -754,6 +794,18 @@ impl Client {
         self.last_configure(window)
     }
 
+    /// Set `surface` as the cursor, with its hotspot, now that the pointer
+    /// is in and whenever it enters again, as apps do.
+    pub fn use_cursor(&self, surface: &WlSurface, hotspot: (i32, i32)) {
+        let mut state = self.lock();
+        let pointer = state.pointer.clone().expect("a pointer");
+        let serial = state.pointer_enter_serial;
+        pointer.set_cursor(serial, Some(surface), hotspot.0, hotspot.1);
+        state.cursor = Some((surface.clone(), hotspot.0, hotspot.1));
+        drop(state);
+        self.flush();
+    }
+
     /// Stop answering pings, as a hung app (`answer_pings` answers them).
     pub fn hold_pings(&self) {
         self.lock().held_pings.get_or_insert_with(Vec::new);
@@ -791,6 +843,7 @@ impl Client {
         let serial = w.unacked.take().expect("a configure to ack");
         w.xdg_surface.ack_configure(serial);
         w.acked += 1;
+        w.undrawn_configure = !w.auto_draw;
         if w.auto_draw {
             let size = configured_size(w);
             draw(&shm, &self.qh, w, size);
@@ -815,19 +868,39 @@ impl Client {
     /// pattern of each pixel's place, and `outside` elsewhere, with only
     /// `damage` damaged: what's outside it must stay as it was.
     pub fn draw_damaged(&self, window: Window, damage: &[(i32, i32, i32, i32)], outside: [u8; 3]) {
+        self.commit_damaged(window, damage, |x, y| {
+            let hit = damage
+                .iter()
+                .any(|&(dx, dy, dw, dh)| x >= dx && x < dx + dw && y >= dy && y < dy + dh);
+            let [r, g, b, _] = damaged_pixel(x, y);
+            if hit {
+                [r, g, b]
+            } else {
+                outside
+            }
+        });
+    }
+
+    /// Commit a new buffer of the size last drawn, `pixel` ([r, g, b]) at
+    /// each (x, y), with only `damage` damaged. From then on the window
+    /// isn't drawn at each configure: one on its way (that it has the focus)
+    /// would paint its plain color over this.
+    pub fn commit_damaged(
+        &self,
+        window: Window,
+        damage: &[(i32, i32, i32, i32)],
+        pixel: impl Fn(i32, i32) -> [u8; 3],
+    ) {
         let mut s = self.lock();
         let shm = s.shm.clone().expect("wl_shm");
         let w = &mut s.windows[window.0];
+        w.auto_draw = false;
         let (width, height) = w.size;
-        let pixel = |[r, g, b]: [u8; 3]| [b, g, r, 0xff];
         let mut data = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             for x in 0..width {
-                let hit = damage
-                    .iter()
-                    .any(|&(dx, dy, dw, dh)| x >= dx && x < dx + dw && y >= dy && y < dy + dh);
-                let [r, g, b, _] = damaged_pixel(x, y);
-                data.extend_from_slice(&pixel(if hit { [r, g, b] } else { outside }));
+                let [r, g, b] = pixel(x, y);
+                data.extend_from_slice(&[b, g, r, 0xff]);
             }
         }
         let buffer = shm_buffer(
@@ -866,6 +939,11 @@ impl Client {
             w.surface.attach(None, 0, 0);
             w.surface.commit();
             w.size = (0, 0);
+            // Not drawn again on a configure (one sent before the unmap, or
+            // the one answering a late ack of it) until `remap`: as an app
+            // that unmapped its window, since drawing would map it again.
+            w.auto_draw = false;
+            w.undrawn_configure = false;
         });
         self.flush();
     }
@@ -873,14 +951,24 @@ impl Client {
     /// Map an unmapped window again, as a client following xdg-shell does:
     /// unmapping discarded its attributes, so it sets its app id again, then
     /// makes a new initial commit (it draws on the configure that answers).
+    /// If a commit of its since the unmap was already answered (it was its
+    /// initial commit, and the compositor sends no other configure), it
+    /// draws with that configure instead.
     pub fn remap(&self, window: Window) {
-        self.with_window(window, |w| {
-            w.auto_draw = true;
-            if let Some(toplevel) = w.toplevel.as_ref().filter(|_| !w.app_id.is_empty()) {
-                toplevel.set_app_id(w.app_id.clone());
-            }
+        let mut s = self.lock();
+        let shm = s.shm.clone().expect("wl_shm");
+        let w = &mut s.windows[window.0];
+        w.auto_draw = true;
+        if let Some(toplevel) = w.toplevel.as_ref().filter(|_| !w.app_id.is_empty()) {
+            toplevel.set_app_id(w.app_id.clone());
+        }
+        if std::mem::take(&mut w.undrawn_configure) {
+            let size = configured_size(w);
+            draw(&shm, &self.qh, w, size);
+        } else {
             w.surface.commit();
-        });
+        }
+        drop(s);
         self.flush();
     }
 
@@ -1075,9 +1163,10 @@ fn shm_buffer(
     let stride = width * 4;
     let len = (stride * height) as usize;
     assert_eq!(data.len(), len, "a buffer's data fills it");
-    // SAFETY: a new fd owned by `file`.
+    // SAFETY: a name and flags, as memfd_create wants.
     let fd = unsafe { libc::memfd_create(c"pila-test".as_ptr(), libc::MFD_CLOEXEC) };
     assert!(fd >= 0, "memfd_create");
+    // SAFETY: just made, and owned by the File alone.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     file.write_all(data).unwrap();
     let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
@@ -1300,6 +1389,7 @@ impl Dispatch<XdgSurface, usize> for Handler {
             }
             xdg_surface.ack_configure(serial);
             w.acked += 1;
+            w.undrawn_configure = !w.auto_draw;
             if w.auto_draw && w.toplevel.is_some() {
                 let size = configured_size(w);
                 draw(shm.as_ref().expect("wl_shm"), qh, w, size);
@@ -1356,6 +1446,39 @@ impl Dispatch<ZxdgToplevelDecorationV1, usize> for Handler {
         if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
             state.lock().windows[*index].server_side =
                 Some(mode == WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide));
+        }
+    }
+}
+
+impl Dispatch<OrgKdeKwinServerDecorationManager, ()> for Handler {
+    fn event(
+        state: &mut Self,
+        _: &OrgKdeKwinServerDecorationManager,
+        event: org_kde_kwin_server_decoration_manager::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let org_kde_kwin_server_decoration_manager::Event::DefaultMode { mode } = event {
+            state.lock().kde_default_mode = mode.into_result().ok();
+        }
+    }
+}
+
+impl Dispatch<OrgKdeKwinServerDecoration, usize> for Handler {
+    fn event(
+        state: &mut Self,
+        _: &OrgKdeKwinServerDecoration,
+        event: org_kde_kwin_server_decoration::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let org_kde_kwin_server_decoration::Event::Mode {
+            mode: WEnum::Value(mode),
+        } = event
+        {
+            state.lock().windows[*index].kde_modes.push(mode);
         }
     }
 }
@@ -1445,7 +1568,7 @@ impl Dispatch<WlKeyboard, ()> for Handler {
 impl Dispatch<WlPointer, ()> for Handler {
     fn event(
         state: &mut Self,
-        _: &WlPointer,
+        pointer: &WlPointer,
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
@@ -1461,6 +1584,9 @@ impl Dispatch<WlPointer, ()> for Handler {
             } => {
                 s.last_serial = serial;
                 s.pointer_enter_serial = serial;
+                if let Some((cursor, x, y)) = &s.cursor {
+                    pointer.set_cursor(serial, Some(cursor), *x, *y);
+                }
                 s.pointer_name = s.name_of(&surface);
                 s.pointer_window = s.window_of(&surface);
                 s.pointer_at = (surface_x, surface_y);

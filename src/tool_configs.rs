@@ -17,9 +17,9 @@
 //! and the example's own commands (`config::is_example_command`, as written)
 //! name them on their command line (`with_configs`: `waybar -c ... -s ...`,
 //! `swaylock -C ...` inside the swayidle line and the lock key's, `swaybg -i ... -m fit -c ...`). Only
-//! for a tool with no
-//! configuration of the user's (`user_has_config`: any file it reads, a
-//! broken link too; swaybg reads none), checked at each start of it, so one
+//! where there's no file of the user's in its place (`user_has_any`, a
+//! broken link too; swaybg reads none; waybar's style alone leaves Pila's
+//! configuration), checked at each start of it, so one
 //! copied into place takes over. A command written otherwise is the user's and runs as written.
 //! `tool-configs = false` turns it off.
 
@@ -35,12 +35,11 @@ pub struct Tool {
     program: &'static str,
     /// The arguments that point it at Pila's files, inserted after the
     /// program's name; `{dir}` is `prepare`'s directory, and `@key@` a
-    /// `[colors]` key's `rrggbb` (`fill`).
-    args: &'static str,
-    /// Files the tool reads, relative to the config directory, or to the home
-    /// directory when they start with `~/`: any of them there means the user
-    /// has a configuration of their own.
-    existing: &'static [&'static str],
+    /// `[colors]` key's `rrggbb` (`fill`). Each with the files the tool reads
+    /// in place of that argument's, relative to the config directory, or to
+    /// the home directory when they start with `~/`: with any of them there,
+    /// the user's own, the argument is left out.
+    args: &'static [(&'static str, &'static [&'static str])],
     /// What Pila writes, relative to `prepare`'s directory.
     files: &'static [(&'static str, &'static str)],
     /// What it writes instead where an icon font is installed
@@ -56,8 +55,24 @@ const WAYBAR_STYLE: (&str, &str) = (
 const TOOLS: &[Tool] = &[
     Tool {
         program: "waybar",
-        args: "-c {dir}/waybar/config.jsonc -s {dir}/waybar/style.css",
-        existing: &["waybar/config", "waybar/config.jsonc"],
+        args: &[
+            (
+                "-c {dir}/waybar/config.jsonc",
+                &["waybar/config", "waybar/config.jsonc"],
+            ),
+            (
+                "-s {dir}/waybar/style.css",
+                &[
+                    "waybar/style.css",
+                    // Read before it, by the desktop's color scheme.
+                    "waybar/style-dark.css",
+                    "waybar/style-light.css",
+                    // Pila's style is for Pila's modules.
+                    "waybar/config",
+                    "waybar/config.jsonc",
+                ],
+            ),
+        ],
         files: &[
             (
                 "waybar/config.jsonc",
@@ -75,8 +90,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         program: "fuzzel",
-        args: "--config={dir}/fuzzel/fuzzel.ini",
-        existing: &["fuzzel/fuzzel.ini"],
+        args: &[("--config={dir}/fuzzel/fuzzel.ini", &["fuzzel/fuzzel.ini"])],
         files: &[(
             "fuzzel/fuzzel.ini",
             include_str!("../resources/tools/fuzzel/fuzzel.ini"),
@@ -85,8 +99,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         program: "mako",
-        args: "-c {dir}/mako/config",
-        existing: &["mako/config", "~/.mako/config"],
+        args: &[("-c {dir}/mako/config", &["mako/config", "~/.mako/config"])],
         files: &[(
             "mako/config",
             include_str!("../resources/tools/mako/config"),
@@ -100,15 +113,16 @@ const TOOLS: &[Tool] = &[
         // `background`, the picture's own. A color without `#`, which the
         // shell would take for a comment.
         program: "swaybg",
-        args: "-i {dir}/swaybg/wallpaper.png -m fit -c @background@",
-        existing: &[],
+        args: &[("-i {dir}/swaybg/wallpaper.png -m fit -c @background@", &[])],
         files: &[],
         with_icons: &[],
     },
     Tool {
         program: "swaylock",
-        args: "-C {dir}/swaylock/config",
-        existing: &["swaylock/config", "~/.swaylock/config"],
+        args: &[(
+            "-C {dir}/swaylock/config",
+            &["swaylock/config", "~/.swaylock/config"],
+        )],
         files: &[(
             "swaylock/config",
             include_str!("../resources/tools/swaylock/config"),
@@ -189,14 +203,16 @@ pub fn prepare(dir: &Path, icon_font: bool, colors: &Colors) -> std::io::Result<
     write_into(dir, WALLPAPER, &wallpaper)
 }
 
-/// `prepare` in `$XDG_RUNTIME_DIR` (a session's own, gone at logout), with
-/// symbols for waybar where Font Awesome is installed; the directory, or
-/// `None` (logged) if there's none or it can't be written. At startup, before
-/// the event loop runs, or on a thread: it reads the font directories.
-pub fn prepare_for_session(colors: &Colors) -> Option<PathBuf> {
+// One write at a time: startup/re-enable (`prepare_for_session`) and color
+// reloads (`rewrite_in_background`) never write concurrently, and a rewrite
+// overtaken by a newer reload is skipped so the files end in the latest colors.
+static REWRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn prepare_for_session_locked(colors: &Colors) -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
     let dir = Path::new(&runtime).join("pila-tools");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::config::home();
     let icon_font = icon_font_installed(&font_dirs(home.as_deref()));
     match prepare(&dir, icon_font, colors) {
         Ok(()) => {
@@ -210,29 +226,39 @@ pub fn prepare_for_session(colors: &Colors) -> Option<PathBuf> {
     }
 }
 
+/// `prepare` in `$XDG_RUNTIME_DIR` (a session's own, gone at logout), with
+/// symbols for waybar where Font Awesome is installed; the directory, or
+/// `None` (logged) if there's none or it can't be written. At startup, before
+/// the event loop runs, or on a thread: it reads the font directories.
+pub fn prepare_for_session(colors: &Colors) -> Option<PathBuf> {
+    use crate::sync::Locked;
+    let _one_at_a_time = REWRITING.locked();
+    prepare_for_session_locked(colors)
+}
+
 /// `prepare_for_session` again in `colors`, on a thread of its own (file I/O
-/// off the event loop), after a reload changed `[colors]`.
+/// off the event loop), after a reload changed `[colors]` or turned
+/// `tool-configs` back on.
 pub fn rewrite_in_background(colors: Colors) {
-    // One rewrite at a time: two reloads in a row (an editor saving twice)
-    // write their files one after the other, never mixed.
-    static REWRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let generation = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let spawned = std::thread::Builder::new()
         .name("pila-tool-configs".into())
         .spawn(move || {
             use crate::sync::Locked;
             let _one_at_a_time = REWRITING.locked();
-            prepare_for_session(&colors);
+            if STARTED.load(std::sync::atomic::Ordering::Relaxed) == generation {
+                prepare_for_session_locked(&colors);
+            }
         });
     if let Err(err) = spawned {
         warn!(%err, "can't rewrite the tool configs in the new colors");
     }
 }
 
-/// Whether the user has a configuration of their own for `tool`: any file it
-/// reads under `config_home` (or `home`, for the tools that also look
-/// there), a broken link included.
-fn has_config(tool: &Tool, config_home: Option<&Path>, home: Option<&Path>) -> bool {
-    tool.existing.iter().any(|path| {
+/// Whether any of `files` (`Tool::args`) is there, under `config_home` (or
+/// `home`, for the tools that also look there), a broken link included.
+fn any_there(files: &[&str], config_home: Option<&Path>, home: Option<&Path>) -> bool {
+    files.iter().any(|path| {
         let path = match path.strip_prefix("~/") {
             Some(rest) => match home {
                 Some(home) => home.join(rest),
@@ -247,19 +273,19 @@ fn has_config(tool: &Tool, config_home: Option<&Path>, home: Option<&Path>) -> b
     })
 }
 
-/// `has_config` in the user's directories (`XDG_CONFIG_HOME`, `HOME`).
-pub fn user_has_config(tool: &Tool) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    has_config(
-        tool,
+/// `any_there` in the user's directories (`XDG_CONFIG_HOME`, `HOME`).
+pub fn user_has_any(files: &[&str]) -> bool {
+    let home = crate::config::home();
+    any_there(
+        files,
         crate::config::config_home().as_deref(),
         home.as_deref(),
     )
 }
 
-/// `command` with `args` after each tool it runs that `configured` says has
-/// no configuration of the user's, pointing it at `dir`'s files (and naming
-/// `colors` where they say so): a tool is
+/// `command` with `args` after each tool it runs, but those that `configured`
+/// says a file of the user's stands for, pointing it at `dir`'s files (and
+/// naming `colors` where they say so): a tool is
 /// its name as a word of its own (between the start or end, blanks, quotes
 /// and the shell's `;&|()`), so `'swaylock -f'` inside swayidle's line counts.
 /// A `dir` the shell would need quoted (blanks, quotes, `$`) is left out, and
@@ -268,7 +294,7 @@ pub fn with_configs(
     command: &str,
     dir: &Path,
     colors: &Colors,
-    configured: impl Fn(&Tool) -> bool,
+    configured: impl Fn(&[&str]) -> bool,
 ) -> String {
     let Some(dir) = dir.to_str().filter(|dir| {
         dir.chars()
@@ -279,17 +305,25 @@ pub fn with_configs(
     };
     let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "'\";&|()".contains(c));
     let mut result = command.to_string();
+    // Only the tools it names are looked up: a volume key's command runs at
+    // every repeat, on the event loop.
     for tool in TOOLS {
-        if configured(tool) {
+        if !command.contains(tool.program) {
             continue;
         }
-        let args = fill(&tool.args.replace("{dir}", dir), colors);
+        let args: String = tool
+            .args
+            .iter()
+            .filter(|(_, own)| !configured(own))
+            .map(|(arg, _)| format!(" {arg}"))
+            .collect();
+        let args = fill(&args.replace("{dir}", dir), colors);
         let mut from = 0;
         while let Some(at) = result[from..].find(tool.program).map(|at| at + from) {
             let end = at + tool.program.len();
             if edge(result[..at].chars().next_back()) && edge(result[end..].chars().next()) {
-                result.insert_str(end, &format!(" {args}"));
-                from = end + args.len() + 1;
+                result.insert_str(end, &args);
+                from = end + args.len();
             } else {
                 from = end;
             }
@@ -538,17 +572,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pila-tool-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("fuzzel")).unwrap();
-        let fuzzel = TOOLS.iter().find(|t| t.program == "fuzzel").unwrap();
-        assert!(!has_config(fuzzel, Some(&dir), None));
+        assert!(!any_there(&["fuzzel/fuzzel.ini"], Some(&dir), None));
         std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("fuzzel/fuzzel.ini")).unwrap();
-        assert!(has_config(fuzzel, Some(&dir), None));
+        assert!(any_there(&["fuzzel/fuzzel.ini"], Some(&dir), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn tools_are_found_as_words_of_their_own() {
         let dir = Path::new("/run/user/1000/pila-tools");
-        let none = |_: &Tool| false;
+        let none = |_: &[&str]| false;
         assert_eq!(
             with_configs("mako", dir, &colors(""), none),
             "mako -c /run/user/1000/pila-tools/mako/config"
@@ -579,6 +612,30 @@ mod tests {
         // A directory the shell would split: the command as written.
         let spaced = Path::new("/run/my user/pila-tools");
         assert_eq!(with_configs("waybar", spaced, &colors(""), none), "waybar");
+    }
+
+    /// The user's configuration is looked for only for the tools a command
+    /// names: a volume key's command, run at every repeat, looks for none
+    /// (each look is a file's metadata in the home directory).
+    #[test]
+    fn only_the_tools_a_command_names_are_looked_up() {
+        let dir = Path::new("/run/user/1000/pila-tools");
+        let looked = std::cell::RefCell::new(Vec::new());
+        let configured = |files: &[&str]| {
+            looked
+                .borrow_mut()
+                .extend(files.iter().map(|f| f.to_string()));
+            false
+        };
+        with_configs(
+            "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+",
+            dir,
+            &colors(""),
+            configured,
+        );
+        assert!(looked.borrow().is_empty(), "{:?}", looked.borrow());
+        with_configs("fuzzel", dir, &colors(""), configured);
+        assert_eq!(*looked.borrow(), ["fuzzel/fuzzel.ini"]);
     }
 
     /// What floats over the windows (mako's notifications, fuzzel's window,
@@ -629,7 +686,8 @@ mod tests {
         for icon_font in [false, true] {
             prepare(&dir, icon_font, &colors("")).unwrap();
             for tool in TOOLS {
-                let args = tool.args.replace("{dir}", &dir.display().to_string());
+                let args: Vec<&str> = tool.args.iter().map(|(arg, _)| *arg).collect();
+                let args = args.join(" ").replace("{dir}", &dir.display().to_string());
                 for word in args.split([' ', '=']).filter(|w| w.starts_with('/')) {
                     assert!(Path::new(word).is_file(), "{word}");
                 }

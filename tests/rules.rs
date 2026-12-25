@@ -3,16 +3,12 @@
 
 mod common;
 
-use common::client::{states, Decorations};
+use common::client::{states, Decorations, KdeMode};
 use common::*;
 use wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, zwlr_output_power_v1::Mode,
 };
-
-const BAR: i64 = 28;
-/// pila's background where nothing is drawn.
-const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
 
 fn open(pila: &mut TestPila, client: &Client, app_id: &str, title: &str) -> Value {
     client.window(app_id).title(title).size(400, 300).create();
@@ -22,7 +18,7 @@ fn open(pila: &mut TestPila, client: &Client, app_id: &str, title: &str) -> Valu
 #[test]
 fn a_rule_sizes_and_places_a_window() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\napp-id = \"sized\"\nsize = [640, 400]\nposition = [50, 60]\n",
+        "[[window-rule]]\napp-id = \"sized\"\nopen-size = [640, 400]\nopen-position = [50, 60]\n",
     );
     let client = pila.client();
     let a = client.window("sized").size(400, 300).create();
@@ -138,7 +134,7 @@ fn title_bar_true_decorates_a_window_that_draws_its_own() {
     client.wait_configure(a, "wider", |c| c.size == (450, 300));
     pila.release("left");
     pila.wait("resized leftwards", |s| {
-        rect(&window_in(s, "own").unwrap()["geometry"]) == (x - 50, y, w + 50, h)
+        geometry_in(s, "own") == (x - 50, y, w + 50, h)
     });
     // Its maximize button maximizes it below the bar.
     pila.click_at((x - 50 + w + 50 - 26 - 13) as f64, (y - BAR / 2) as f64);
@@ -146,7 +142,7 @@ fn title_bar_true_decorates_a_window_that_draws_its_own() {
         c.has(states::MAXIMIZED) && c.size == (1280, 800 - BAR as i32)
     });
     pila.wait("maximized below the bar", |s| {
-        rect(&window_in(s, "own").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+        geometry_in(s, "own") == (0, BAR, 1280, 800 - BAR)
     });
 }
 
@@ -165,6 +161,54 @@ fn title_bar_true_overrides_a_request_for_client_side() {
     assert_eq!(w["title_bar"], true);
     client.wait("decoration mode", |s| s.windows[a.0].server_side.is_some());
     assert_eq!(client.with_window(a, |w| w.server_side), Some(true));
+}
+
+/// The same through KDE's protocol (GTK's), but answered with the mode it asked
+/// for: GTK 3 asks again on any other, and would without end.
+#[test]
+fn title_bar_true_overrides_kdes_protocol_but_answers_what_was_asked() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"ask\"\ntitle-bar = true\n");
+    let client = pila.client();
+    let a = client
+        .window("ask")
+        .size(400, 300)
+        .decorations(Decorations::Kde(KdeMode::Client))
+        .create();
+    let w = pila.wait_window("ask");
+    assert_eq!(w["title_bar"], true);
+    // As GTK 3 does, once the window is there.
+    client.with_window(a, |w| {
+        let decoration = w.kde_decoration.as_ref().expect("KDE's decoration object");
+        decoration.request_mode(KdeMode::Client);
+    });
+    client.flush();
+    // The base mode, then what was asked, twice.
+    let answered = [KdeMode::Server, KdeMode::Client, KdeMode::Client];
+    client.wait("an answer to each", |s| {
+        s.windows[a.0].kde_modes == answered
+    });
+    let w = pila.wait_window("ask");
+    assert_eq!(w["title_bar"], true, "the rule still holds");
+    pila.write_config("");
+    pila.wait("no title bar", |s| {
+        window_in(s, "ask").is_some_and(|w| w["title_bar"] == false && w["ssd"] == false)
+    });
+}
+
+/// `title-bar = false` on a GTK window that leaves the bar to Pila (Thunar,
+/// Xarchiver: issue #87): none at all.
+#[test]
+fn title_bar_false_hides_the_bar_asked_for_through_kdes_protocol() {
+    let mut pila = TestPila::with_config("[[window-rule]]\napp-id = \"gtk\"\ntitle-bar = false\n");
+    let client = pila.client();
+    client
+        .window("gtk")
+        .size(400, 300)
+        .decorations(Decorations::Kde(KdeMode::Server))
+        .create();
+    let w = pila.wait_window("gtk");
+    assert_eq!(w["ssd"], true, "told not to draw its own");
+    assert_eq!(w["title_bar"], false);
 }
 
 /// `title-bar = true` added by a reload decorates a window already open that
@@ -305,7 +349,7 @@ fn the_global_corner_radius_applies_and_a_rule_overrides_it() {
 #[test]
 fn all_matchers_must_match_and_wildcards_work() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\napp-id = \"term*\"\ntitle = \"*htop*\"\nsize = [300, 200]\n",
+        "[[window-rule]]\napp-id = \"term*\"\ntitle = \"*htop*\"\nopen-size = [300, 200]\n",
     );
     let client = pila.client();
     let w = open(&mut pila, &client, "terminal", "running htop here");
@@ -327,7 +371,7 @@ fn a_rule_without_matchers_matches_everything() {
 #[test]
 fn later_rules_win_field_by_field() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\napp-id = \"a\"\nsize = [300, 200]\nopacity = 0.5\n\n\
+        "[[window-rule]]\napp-id = \"a\"\nopen-size = [300, 200]\nopacity = 0.5\n\n\
          [[window-rule]]\napp-id = \"*\"\nopacity = 0.9\n",
     );
     let client = pila.client();
@@ -379,11 +423,11 @@ fn a_bar_hidden_by_reload_moves_a_maximized_window_up() {
     pila.wait_focus("a");
     pila.combo("Super+m");
     pila.wait("maximized", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR)
+        geometry_in(s, "a") == (0, BAR, 1280, 800 - BAR)
     });
     pila.write_config("[[window-rule]]\napp-id = \"a\"\ntitle-bar = false\n");
     pila.wait("refit without a bar", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 0, 1280, 800)
+        geometry_in(s, "a") == (0, 0, 1280, 800)
     });
 }
 
@@ -411,7 +455,7 @@ fn invalid_rules_are_refused() {
         "[[window-rule]]\nopen-on-workspace = 0\n",
         "[[window-rule]]\nopen-on-workspace = 9\n",
         "[[window-rule]]\ncorner-radius = 100\n",
-        "[[window-rule]]\nsize = [0, 100]\n",
+        "[[window-rule]]\nopen-size = [0, 100]\n",
         "[[window-rule]]\nfoo = 1\n",
         "[[layer-rule]]\nblur = \"yes\"\n",
     ] {
@@ -485,7 +529,7 @@ fn opacity_can_only_lower_what_a_window_draws() {
         .create();
     pila.wait_window("clear");
     let state = pila.settle();
-    let (x, y, ..) = rect(&window_in(&state, "clear").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "clear");
     assert_eq!(
         pila.pixel((x + 200) as f64, (y + 150) as f64),
         [31, 33, 38, 255]
@@ -495,8 +539,8 @@ fn opacity_can_only_lower_what_a_window_draws() {
 #[test]
 fn a_rule_matches_the_tag_a_window_set() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\ntag = \"settings\"\nsize = [640, 400]\n\
-         [[window-rule]]\ntag = \"pre*\"\nsize = [300, 200]\n",
+        "[[window-rule]]\ntag = \"settings\"\nopen-size = [640, 400]\n\
+         [[window-rule]]\ntag = \"pre*\"\nopen-size = [300, 200]\n",
     );
     let client = pila.client();
     let manager: XdgToplevelTagManagerV1 = client.bind("xdg_toplevel_tag_manager_v1", 1);
@@ -517,7 +561,7 @@ fn a_rule_matches_the_tag_a_window_set() {
 #[test]
 fn a_tag_rule_leaves_a_window_without_that_tag_alone() {
     let mut pila =
-        TestPila::with_config("[[window-rule]]\ntag = \"settings\"\nsize = [640, 400]\n");
+        TestPila::with_config("[[window-rule]]\ntag = \"settings\"\nopen-size = [640, 400]\n");
     let client = pila.client();
     client.window("plain").size(400, 300).create();
     let w = pila.wait_window("plain");
@@ -539,7 +583,7 @@ fn two_outputs(config: &str) -> TestPila {
 fn a_rule_opens_a_window_on_a_named_output() {
     let mut pila = two_outputs(
         "[[window-rule]]\napp-id = \"there\"\nopen-on-output = \"B\"\n\n\
-         [[window-rule]]\napp-id = \"placed\"\nopen-on-output = \"B\"\nposition = [50, 60]\n\n\
+         [[window-rule]]\napp-id = \"placed\"\nopen-on-output = \"B\"\nopen-position = [50, 60]\n\n\
          [[window-rule]]\napp-id = \"filled\"\nopen-on-output = \"B\"\nopen-maximized = true\n",
     );
     pila.move_to(100.0, 100.0);

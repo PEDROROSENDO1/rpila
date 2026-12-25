@@ -6,9 +6,6 @@ mod common;
 use common::client::Ev;
 use common::*;
 
-/// The accent, opaque: `[colors] snap-preview` ("#4477cc4d").
-const ACCENT: [u8; 4] = [0x44, 0x77, 0xcc, 255];
-
 /// The open menu (`window_menu` in the state), or Null.
 fn menu(state: &Value) -> &Value {
     &state["window_menu"]
@@ -31,7 +28,7 @@ fn one_window() -> (
     let client = pila.client();
     let a = client.window("a").size(400, 300).create();
     let state = pila.wait_focus("a");
-    let geometry = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let geometry = geometry_in(&state, "a");
     (pila, client, a, geometry)
 }
 
@@ -88,6 +85,23 @@ fn the_window_menu_runs_from_the_keyboard() {
     pila.wait("maximized", |s| {
         window_in(s, "a").unwrap()["maximized"] == true
     });
+}
+
+/// Behind one of Pila's modal panels, which takes every key and click, the
+/// menu doesn't open: it would cover the panel, and take nothing.
+#[test]
+fn the_window_menu_doesnt_open_over_a_modal_panel() {
+    let (mut pila, _client, _a, _) = one_window();
+    assert!(pila.msg(&["action", "confirm-quit"]).status.success());
+    pila.wait("the quit dialog", |s| !s["quit_dialog"]["shown"].is_null());
+    pila.msg(&["action", "window-menu"]);
+    pila.stays("no menu", std::time::Duration::from_millis(200), |s| {
+        menu(s).is_null()
+    });
+    pila.key("Escape");
+    pila.wait("the dialog closed", |s| s["quit_dialog"]["shown"].is_null());
+    pila.msg(&["action", "window-menu"]);
+    pila.wait("the menu", |s| !menu(s).is_null());
 }
 
 /// Up with nothing picked goes to the last item and wraps backwards;
@@ -154,7 +168,7 @@ fn a_click_outside_the_window_menu_closes_it_and_reaches_nothing() {
     let other = pila.client();
     other.window("b").size(300, 200).create();
     let state = pila.wait_focus("b");
-    let (bx, by, ..) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (bx, by, ..) = geometry_in(&state, "b");
     pila.click_at(geometry.0 as f64 + 10.0, geometry.1 as f64 + 10.0);
     pila.wait_focus("a");
     open_from_title_bar(&mut pila, geometry);
@@ -230,7 +244,7 @@ fn an_app_can_open_its_window_menu() {
         .decorations(common::client::Decorations::Client)
         .create();
     let state = pila.wait_focus("a");
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     // A right press on its own title bar; it asks with that press's serial.
     pila.move_to(x as f64 + 50.0, y as f64 + 10.0);
     pila.press("right");
@@ -288,7 +302,7 @@ fn a_right_click_elsewhere_closes_the_window_menu_and_counts() {
     let other = pila.client();
     other.window("b").size(300, 200).create();
     let state = pila.wait_focus("b");
-    let (bx, by, ..) = rect(&window_in(&state, "b").unwrap()["geometry"]);
+    let (bx, by, ..) = geometry_in(&state, "b");
     pila.move_to(bx as f64 + 10.0, by as f64 - 14.0);
     pila.click("right");
     pila.wait("b's menu", |s| menu(s)["window"] == "b");
@@ -334,7 +348,7 @@ fn an_app_can_open_its_window_menu_after_a_quick_click() {
         .decorations(common::client::Decorations::Client)
         .create();
     let state = pila.wait_focus("a");
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     pila.move_to(x as f64 + 50.0, y as f64 + 10.0);
     pila.click("right");
     client.wait("the release", |s| {
@@ -545,9 +559,7 @@ fn the_window_menu_of_a_window_partly_off_screen_stays_on_it() {
     pila.press("left");
     pila.wait("a move grab", |s| s["pointer"]["grab"] == "move");
     pila.move_to(100.0, (y + 100) as f64);
-    pila.wait("partly off the left", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]).0 < 0
-    });
+    pila.wait("partly off the left", |s| geometry_in(s, "a").0 < 0);
     pila.release("left");
     pila.key_release("Super");
     pila.wait("the grab to end", |s| s["pointer"]["grabbed"] == false);
@@ -638,7 +650,7 @@ fn a_window_menu_opened_again_replaces_the_open_one() {
         .decorations(common::client::Decorations::Client)
         .create();
     let state = pila.wait_focus("a");
-    let (x, y, w, _) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, w, _) = geometry_in(&state, "a");
     assert!(x + w <= 1280, "a is on A alone");
     // A right press on it; it asks for the menu on B first, where nothing
     // else of it shows, then again on A.
@@ -658,4 +670,176 @@ fn a_window_menu_opened_again_replaces_the_open_one() {
     });
     assert_eq!(menu(&state)["window"], "a");
     pila.settle();
+}
+
+/// From the keyboard, Enter with no row picked yet and a key the menu
+/// doesn't use do nothing: the menu stays open, no row runs, and the app
+/// sees none of those keys.
+#[test]
+fn enter_with_nothing_selected_and_other_keys_do_nothing() {
+    let (mut pila, client, _a, _) = one_window();
+    pila.combo("Alt+space");
+    let state = pila.wait("the menu", |s| !menu(s).is_null());
+    assert!(menu(&state)["hover"].is_null());
+    // Alt+space's own keys reach the app before the menu opens: let them
+    // arrive before clearing, or a slow run sees them after.
+    pila.settle();
+    client.roundtrip();
+    client.clear_events();
+    pila.key("Return");
+    pila.key("a");
+    pila.stays(
+        "still open, nothing picked",
+        std::time::Duration::from_millis(200),
+        |s| !menu(s).is_null() && menu(s)["hover"].is_null(),
+    );
+    let a = window_in(&pila.state(), "a").unwrap().clone();
+    assert_eq!(a["minimized"], false);
+    assert_eq!(a["maximized"], false);
+    assert_eq!(a["always_on_top"], false);
+    client.roundtrip();
+    assert!(
+        !client.events().iter().any(|e| matches!(e, Ev::Key { .. })),
+        "the app saw the menu's keys: {:?}",
+        client.events()
+    );
+    pila.key("Escape");
+    pila.wait("closed", |s| menu(s).is_null());
+}
+
+/// A right press outside the open menu, held, closes it and reaches the app
+/// under it as a press alone: its release comes when the button is let go,
+/// not with it (unlike a quick click).
+#[test]
+fn a_right_press_held_outside_the_menu_reaches_the_app_without_its_release() {
+    let (mut pila, client, _a, geometry) = one_window();
+    let (x, y, ..) = geometry;
+    open_from_title_bar(&mut pila, geometry);
+    client.clear_events();
+    pila.move_to(x as f64 + 350.0, y as f64 + 250.0);
+    pila.press("right");
+    pila.wait("closed", |s| menu(s).is_null());
+    let right_buttons = |s: &common::client::Shared| -> Vec<bool> {
+        s.events
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Button {
+                    button: 0x111,
+                    pressed,
+                    ..
+                } => Some(*pressed),
+                _ => None,
+            })
+            .collect()
+    };
+    client.wait("the app's right press", |s| right_buttons(s) == [true]);
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(right_buttons(&client.lock()), [true], "no release yet");
+    pila.release("right");
+    client.wait("then its release", |s| right_buttons(s) == [true, false]);
+    pila.wait("no grab left", |s| s["pointer"]["grabbed"] == false);
+}
+
+/// An app can't open its window menu while the session is locked, even
+/// with the serial of a press it got before.
+#[test]
+fn an_app_cant_open_its_window_menu_while_locked() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let a = client
+        .window("a")
+        .size(400, 300)
+        .decorations(common::client::Decorations::Client)
+        .create();
+    let state = pila.wait_focus("a");
+    let (x, y, ..) = geometry_in(&state, "a");
+    pila.move_to(x as f64 + 50.0, y as f64 + 10.0);
+    pila.press("right");
+    client.wait_pressed();
+    let serial = client.last_serial();
+    let locker = pila.client();
+    let lock = locker.lock_session();
+    locker.lock_surface(&lock, "HEADLESS-1", [0, 0, 0, 255]);
+    locker.wait_logged("lock", "Locked");
+    let seat = client.seat();
+    client.request(a, |t| t.show_window_menu(&seat, serial, 50, 10));
+    client.roundtrip();
+    pila.stays("no menu", std::time::Duration::from_millis(200), |s| {
+        menu(s).is_null()
+    });
+    pila.release("right");
+}
+
+/// Scrolling or a touchpad gesture while the window menu is open changes
+/// nothing: the menu stays open on the same row, and the app under it gets
+/// none of it.
+#[test]
+fn a_scroll_or_gesture_while_the_window_menu_is_open_changes_nothing() {
+    use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+    let (mut pila, client, _a, geometry) = one_window();
+    let gestures: ZwpPointerGesturesV1 = client.bind("zwp_pointer_gestures_v1", 3);
+    let pointer = client.pointer();
+    gestures.get_swipe_gesture(&pointer, &client.qh, "swipe".into());
+    gestures.get_pinch_gesture(&pointer, &client.qh, "pinch".into());
+    gestures.get_hold_gesture(&pointer, &client.qh, "hold".into());
+    client.flush();
+    client.roundtrip();
+    let state = open_from_title_bar(&mut pila, geometry);
+    let (mx, my) = row(&state, 1);
+    pila.move_to(mx, my);
+    pila.wait("Maximize hovered", |s| menu(s)["hover"] == 1);
+    client.clear_events();
+    pila.scroll("wheel", 0.0, 15.0);
+    for kind in ["swipe", "pinch", "hold"] {
+        pila.gesture(json!({ "kind": kind, "phase": "begin", "fingers": 2 }));
+        if kind == "swipe" {
+            pila.gesture(json!({ "kind": kind, "phase": "update", "dx": 0.0, "dy": 10.0 }));
+        } else if kind == "pinch" {
+            pila.gesture(json!({ "kind": kind, "phase": "update", "scale": 1.5, "rotation": 0.0 }));
+        }
+        pila.gesture(json!({ "kind": kind, "phase": "end" }));
+    }
+    pila.stays(
+        "still open on Maximize",
+        std::time::Duration::from_millis(200),
+        |s| menu(s)["hover"] == 1,
+    );
+    client.roundtrip();
+    assert!(
+        !client.events().iter().any(|e| matches!(e, Ev::Axis { .. })),
+        "the app got the scroll"
+    );
+    for kind in ["swipe", "pinch", "hold"] {
+        assert!(client.logged(kind).is_empty(), "the app got a {kind}");
+    }
+}
+
+/// Removing an output while the window menu is open closes the menu and
+/// releases its pointer grab so keys and clicks aren't swallowed off-screen.
+#[test]
+fn removing_an_output_closes_an_open_window_menu() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    pila.move_to(1500.0, 300.0);
+    let _a = client.window("a").size(400, 300).create();
+    let state = pila.wait_focus("a");
+    let geometry = geometry_in(&state, "a");
+    assert_eq!(window_in(&state, "a").unwrap()["output"], "B");
+    open_from_title_bar(&mut pila, geometry);
+
+    pila.request(json!({ "cmd": "output_remove", "name": "B" }));
+    pila.wait("menu closed and grab released", |s| {
+        s["outputs"].as_array().unwrap().len() == 1
+            && menu(s).is_null()
+            && s["pointer"]["grabbed"] == false
+    });
+    client.clear_events();
+    pila.key("a");
+    client.wait("key reached a", |s| {
+        s.events.iter().any(|e| matches!(e, Ev::Key { .. }))
+    });
 }

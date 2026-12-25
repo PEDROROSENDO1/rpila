@@ -16,13 +16,14 @@
 
 use std::{collections::VecDeque, sync::mpsc, thread::JoinHandle};
 
-use smithay::reexports::calloop::{
-    channel::{self, Event},
-    RegistrationToken,
-};
+use smithay::reexports::calloop::RegistrationToken;
 use tracing::{trace, warn};
 
-use crate::{capture::CopyError, Pila};
+use crate::{
+    capture::CopyError,
+    channel::{self, Event},
+    Pila,
+};
 
 /// The rest of a copy, for the copy thread.
 pub(crate) type Job = Box<dyn FnOnce() -> Result<(), CopyError> + Send>;
@@ -41,11 +42,16 @@ pub struct CopyThread {
     /// The continuations of the jobs sent, in their order: the thread
     /// answers in that order.
     waiting: VecDeque<Then>,
-    /// Jobs written on the thread, for the state (`copies_off_loop`).
+    /// Jobs written on the thread, for the state (`copies`).
     pub written: u64,
 }
 
 impl CopyThread {
+    /// Jobs sent and not done yet, for the state.
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
     /// Let the thread finish the jobs it has, and wait for it: they read
     /// GL mappings, which must not outlive the renderer. A job after it
     /// starts the thread again.
@@ -103,7 +109,7 @@ impl Pila {
 
     fn start_copy_thread(&mut self) -> Result<(), String> {
         let (jobs, received) = mpsc::channel::<Job>();
-        let (results, channel) = channel::channel();
+        let (results, channel) = channel::channel().map_err(|err| err.to_string())?;
         let token = self
             .loop_handle
             .insert_source(channel, |event, _, state| match event {

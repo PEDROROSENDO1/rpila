@@ -40,7 +40,7 @@ fn locking_shows_only_the_lock_surface_and_gives_it_the_keyboard() {
     let (mut pila, _apps, locker, _lock) = locked();
     let state = pila.settle();
     assert_eq!(state["keyboard_focus"], "lock");
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     assert_eq!(pila.pixel((x + 10) as f64, (y + 10) as f64), LOCK_RGBA);
     assert_eq!(pila.pixel(1.0, 1.0), LOCK_RGBA);
     pila.key("a");
@@ -94,8 +94,9 @@ fn a_lock_with_no_output_on_is_confirmed_at_once() {
 
 #[test]
 fn shaking_the_pointer_grows_the_cursor_on_the_lock_screen_too() {
-    let (mut pila, _apps, _locker, _lock) =
-        locked_with("[cursor]\nshake-to-find = true\n[animations]\nenabled = false\nspeed = 4\n");
+    let (mut pila, _apps, _locker, _lock) = locked_with(
+        "[cursor]\nshake-to-find = true\n[animations]\nenabled = false\nslowness = 4\n",
+    );
     pila.move_to(640.0, 400.0);
     pila.wait_pixel(650.0, 431.0, LOCK_RGBA);
     pila.shake_pointer(640.0, 400.0);
@@ -173,12 +174,14 @@ fn a_binding_starts_again_a_locker_that_died_and_nothing_else_runs() {
         "[bindings]\n\
          \"F6\" = \"spawn {exe} --list >/dev/null 2>&1 & echo ran >> $XDG_RUNTIME_DIR/relocked\"\n\
          \"F7\" = \"spawn touch $XDG_RUNTIME_DIR/other\"\n\
+         \"F9\" = \"spawn true; exec {exe} --list >/dev/null 2>$XDG_RUNTIME_DIR/again\"\n\
          \"F8\" = {{ action = \"spawn echo ran >> $XDG_RUNTIME_DIR/allowed\", allow-when-locked = true }}\n",
         exe = exe.display()
     );
     let (mut pila, apps, mut locker, _lock) = locked_with(&config);
     // Alive, the locker's binding is refused as any other.
     pila.key("F6");
+    pila.key("F9");
     pila.key("F8");
     assert_eq!(pila.wait_file("allowed"), "ran\n");
     pila.key("F8");
@@ -190,6 +193,8 @@ fn a_binding_starts_again_a_locker_that_died_and_nothing_else_runs() {
         !pila.dir.join("relocked").exists(),
         "ran with the locker alive"
     );
+    let again = pila.dir.join("again");
+    assert!(!again.exists(), "ran with the locker alive");
 
     locker.disconnect();
     pila.settle();
@@ -198,12 +203,49 @@ fn a_binding_starts_again_a_locker_that_died_and_nothing_else_runs() {
     pila.combo("Super+Shift+q");
     pila.key("F6");
     assert_eq!(pila.wait_file("relocked"), "ran\n");
+    // Also past what the command does before (pause the music, say).
+    pila.key("F9");
+    pila.wait("the other binding's locker", |_| again.exists());
     apps.roundtrip();
     let state = pila.settle();
     assert!(!pila.dir.join("other").exists(), "another spawn ran");
     assert_eq!(state["workspace"], 1);
     assert!(!apps.with_window(common::client::Window(0), |w| w.close_requested));
     assert_eq!(state["locked"], true);
+}
+
+/// `allow-when-locked` on a wheel notch or a modifier's tap, as on a key,
+/// and the actions that run while locked without it; the lock screen still
+/// gets the notches of the others.
+#[test]
+fn wheel_and_tap_bindings_allowed_while_locked_run() {
+    let ran = "action = \"spawn echo ran >> $XDG_RUNTIME_DIR";
+    let (mut pila, _apps, locker, _lock) = locked_with(&format!(
+        "[bindings]\n\
+         \"Mod+WheelScrollUp\" = {{ {ran}/wheel\", allow-when-locked = true }}\n\
+         \"Mod+WheelScrollDown\" = {{ {ran}/refused\" }}\n\
+         \"Ctrl\" = {{ {ran}/tap\", allow-when-locked = true }}\n\
+         \"Mod+WheelScrollLeft\" = \"power-off-monitors\"\n"
+    ));
+    pila.move_to(600.0, 400.0);
+    pila.key_press("Super_L");
+    pila.scroll("wheel", 0.0, 1.0);
+    locker.wait("the wheel, on the lock screen", |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e, common::client::Ev::Axis { .. }))
+    });
+    pila.scroll("wheel", 0.0, -1.0);
+    assert_eq!(pila.wait_file("wheel"), "ran\n");
+    pila.key_release("Super_L");
+    pila.key("Control_L");
+    assert_eq!(pila.wait_file("tap"), "ran\n");
+    assert!(!pila.dir.join("refused").exists(), "ran without the option");
+
+    pila.key_press("Super_L");
+    pila.scroll("wheel", -1.0, 0.0);
+    pila.key_release("Super_L");
+    pila.wait("the monitors off", |s| s["outputs"][0]["power"] == false);
 }
 
 #[test]
@@ -275,7 +317,7 @@ fn unlocking_gives_the_screen_and_keyboard_back() {
     } else {
         pila.wait_focus("a")
     };
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     pila.settle();
     assert_ne!(pila.pixel((x + 10) as f64, (y + 10) as f64), LOCK_RGBA);
 }
@@ -409,6 +451,41 @@ fn popup_grabs_and_moves_are_refused_while_locked() {
     pila.key_release("Super");
 }
 
+/// The locker dies with the pointer on a subsurface of its lock surface
+/// (swaylock's ring), a button held there or not: what the pointer does next
+/// reaches nothing, and no app (it was taken for one, the subsurface no longer
+/// being the lock's).
+#[test]
+fn the_pointer_on_a_dead_lockers_subsurface_reaches_nothing() {
+    for held in [false, true] {
+        let mut pila = TestPila::start();
+        let apps = pila.client();
+        apps.window("a").size(400, 300).create();
+        pila.wait_focus("a");
+        let mut locker = pila.client();
+        let lock = locker.lock_session();
+        let surface = locker.lock_surface(&lock, "HEADLESS-1", LOCK_COLOR);
+        locker.wait_logged("lock", "Locked");
+        let parent = locker.wl_surface_of(surface);
+        locker.subsurface(&parent, "ring", (600, 400), (100, 100), LOCK_COLOR);
+        parent.commit();
+        locker.roundtrip();
+        pila.move_to(650.0, 450.0);
+        pila.settle();
+        if held {
+            pila.press("left");
+        }
+        locker.disconnect();
+        pila.move_by(3.0, 3.0);
+        if held {
+            pila.release("left");
+        }
+        let state = pila.settle();
+        assert_eq!(state["locked"], true);
+        assert!(state["pointer"]["focus"].is_null(), "{}", state["pointer"]);
+    }
+}
+
 /// After unlocking, Qt destroys a lock surface's role object, then commits
 /// the bare surface with no buffer (a Qt locker does it on every unlock):
 /// that must not cost the locker its connection.
@@ -527,7 +604,7 @@ fn nothing_but_the_lock_gets_input_or_shows_while_locked() {
     });
     let a = apps.window("a").size(400, 300).create();
     let state = pila.wait_focus("a");
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     // A token and a press serial from before the lock.
     pila.move_to((x + 20) as f64, (y + 20) as f64);
     pila.click("left");
@@ -1024,4 +1101,34 @@ fn a_programs_modifier_held_before_the_lock_is_let_go_of_while_locked() {
             _ => None,
         }) == Some(0)
     });
+}
+
+/// A key held in a window as the session locks stops repeating for it; one
+/// held on the lock screen repeats there (Pila's repeat, wl_seat 10).
+#[test]
+fn locking_stops_a_key_repeating_and_the_lock_screen_gets_its_own() {
+    let mut pila = TestPila::with_config("[keyboard]\nrepeat-delay = 150\nrepeat-rate = 20\n");
+    let app = pila.client();
+    app.window("a").create();
+    pila.wait_focus("a");
+    app.keyboard_at_seat_version(10, "kb10");
+    app.wait_logged("kb10", "Enter");
+    pila.key_press("a");
+    app.wait("a repeating", |s| s.has_logged("kb10", "Repeated"));
+    let locker = pila.client();
+    locker.keyboard_at_seat_version(10, "kb10");
+    let lock = locker.lock_session();
+    let surf = locker.lock_surface(&lock, "HEADLESS-1", LOCK_COLOR);
+    locker.wait_surface_configured(surf);
+    locker.wait_logged("lock", "Locked");
+    locker.wait_logged("kb10", "Enter");
+    app.assert_repeats_stopped("kb10");
+    // a went down before the lock: the lock screen gets no repeat of it.
+    assert!(locker.repeats("kb10").is_empty());
+    pila.key_release("a");
+    pila.key_press("q");
+    locker.wait("q repeating", |s| s.has_logged("kb10", "Repeated"));
+    pila.key_release("q");
+    locker.assert_repeats_stopped("kb10");
+    assert!(locker.repeats("kb10").iter().all(|&k| k == KEY_Q));
 }

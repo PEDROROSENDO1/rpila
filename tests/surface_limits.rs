@@ -280,7 +280,7 @@ fn a_window_menu_asked_for_far_off_stays_on_the_output() {
         .decorations(common::client::Decorations::Client)
         .create();
     let state = pila.wait_focus("a");
-    let (x, y, ..) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "a");
     pila.move_to(x as f64 + 50.0, y as f64 + 10.0);
     pila.press("right");
     client.wait_pressed();
@@ -332,27 +332,19 @@ fn a_text_cursor_far_off_and_huge_places_the_candidate_window_without_overflow()
 /// far off, Pila goes on drawing (Smithay's point arithmetic saturates).
 #[test]
 fn a_drag_icon_offset_adding_up_far_off_is_drawn_without_overflow() {
-    use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+    use wayland_client::protocol::wl_data_device_manager::DndAction;
     let mut pila = TestPila::start();
     let client = pila.client();
     let window = client.window("source").size(400, 300).create();
     let state = pila.wait_focus("source");
-    let (x, y, ..) = rect(&window_in(&state, "source").unwrap()["geometry"]);
+    let (x, y, ..) = geometry_in(&state, "source");
     pila.move_to(x as f64 + 50.0, y as f64 + 50.0);
     pila.press("left");
     client.wait_pressed();
     let source = client.data_source("drag", "dragged text");
     source.set_actions(DndAction::Copy);
-    let manager: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
-    let device = manager.get_data_device(&client.seat(), &client.qh, "src".into());
     let icon = client.painted_surface(RED, (20, 20));
-    device.start_drag(
-        Some(&source),
-        &client.surface(window),
-        Some(&icon),
-        client.last_serial(),
-    );
-    client.flush();
+    client.start_drag(&source, window, Some(&icon));
     for i in 0..70_000 {
         icon.offset(32768, -32768);
         icon.commit();

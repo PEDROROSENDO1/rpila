@@ -16,8 +16,6 @@ const KEY_5: u32 = 6;
 const KEY_F5: u32 = 63;
 const KEY_RIGHT: u32 = 106;
 
-const BAR: i64 = 28;
-
 /// A pila with one focused 400x300 window "a"; returns its geometry.
 fn one_window(
     config: &str,
@@ -309,6 +307,173 @@ fn the_restore_action_undoes_a_snap() {
     assert_eq!(pila.geometry("a"), before);
 }
 
+/// A fullscreen window has no size for `restore` to bring back, nor does it
+/// bring back a minimized window over it: nothing happens.
+#[test]
+fn restore_on_a_fullscreen_window_brings_back_none() {
+    let mut pila = TestPila::with_config("[bindings]\n\"Mod+R\" = \"restore\"\n");
+    let client = pila.client();
+    client.window("a").size(400, 300).create();
+    pila.wait_focus("a");
+    pila.combo("Super+n");
+    pila.wait("a minimized", |s| {
+        window_in(s, "a").unwrap()["minimized"] == true
+    });
+    client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    pila.combo("Super+f");
+    pila.wait("fullscreen", |s| {
+        window_in(s, "game").unwrap()["fullscreen"] == true
+    });
+    pila.combo("Super+r");
+    pila.stays(
+        "a stays minimized, the game fullscreen and focused",
+        std::time::Duration::from_millis(100),
+        |s| {
+            window_in(s, "a").unwrap()["minimized"] == true
+                && window_in(s, "game").unwrap()["fullscreen"] == true
+        },
+    );
+    pila.wait_focus("game");
+}
+
+/// Nor does it bring one back onto an output a fullscreen window covers,
+/// with the focus on another output's window: the window minimized last
+/// would come back over the game.
+#[test]
+fn restore_brings_back_none_over_a_fullscreen_window_on_another_output() {
+    let mut pila = TestPila::start_with(Options {
+        config: "[bindings]\n\"Mod+R\" = \"restore\"\n".into(),
+        outputs: Some("A:1280x800,B:1280x800".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    // On B: away, minimized, then the game, fullscreen.
+    pila.move_to(1920.0, 400.0);
+    client.window("away").size(400, 300).create();
+    pila.wait_focus("away");
+    pila.combo("Super+n");
+    pila.wait("away minimized", |s| {
+        window_in(s, "away").unwrap()["minimized"] == true
+    });
+    client.window("game").size(400, 300).create();
+    pila.wait_focus("game");
+    pila.combo("Super+f");
+    pila.wait("fullscreen", |s| {
+        window_in(s, "game").unwrap()["fullscreen"] == true
+    });
+    // On A: the focused window.
+    pila.move_to(640.0, 400.0);
+    client.window("work").size(400, 300).create();
+    pila.wait_focus("work");
+    pila.combo("Super+r");
+    pila.stays(
+        "away stays minimized, the game fullscreen",
+        std::time::Duration::from_millis(100),
+        |s| {
+            window_in(s, "away").unwrap()["minimized"] == true
+                && window_in(s, "game").unwrap()["fullscreen"] == true
+        },
+    );
+    pila.wait_focus("work");
+}
+
+/// With no snap or maximize to undo, `restore` brings back the window
+/// minimized last on this workspace, focused; one with something to undo
+/// has it undone first, and one minimized on another workspace stays.
+#[test]
+fn the_restore_action_brings_back_the_window_minimized_last() {
+    let mut pila = TestPila::with_config("workspaces = 2\n[bindings]\n\"Mod+R\" = \"restore\"\n");
+    let client = pila.client();
+    // Each minimized as it opens, but c; elsewhere on workspace 2.
+    for name in ["elsewhere", "a", "b", "c"] {
+        client.window(name).size(400, 300).create();
+        pila.wait_focus(name);
+        if name == "c" {
+            break;
+        }
+        if name == "elsewhere" {
+            pila.combo("Super+Shift+2");
+            pila.combo("Super+2");
+            pila.wait("on workspace 2", |s| s["workspace"] == 2);
+            pila.wait_focus(name);
+        }
+        pila.combo("Super+n");
+        pila.wait("minimized", |s| {
+            window_in(s, name).unwrap()["minimized"] == true
+        });
+        if name == "elsewhere" {
+            pila.combo("Super+1");
+            pila.wait("on workspace 1", |s| s["workspace"] == 1);
+        }
+    }
+    // c, maximized: restored first.
+    pila.combo("Super+m");
+    pila.wait("maximized", |s| {
+        window_in(s, "c").unwrap()["maximized"] == true
+    });
+    pila.combo("Super+r");
+    pila.wait("c restored", |s| {
+        window_in(s, "c").unwrap()["maximized"] == false
+    });
+    assert_eq!(pila.window("b")["minimized"], true);
+    for name in ["b", "a"] {
+        pila.combo("Super+r");
+        pila.wait_focus(name);
+        assert_eq!(pila.window(name)["minimized"], false);
+    }
+    pila.combo("Super+r");
+    pila.stays(
+        "elsewhere stays minimized",
+        std::time::Duration::from_millis(100),
+        |s| window_in(s, "elsewhere").unwrap()["minimized"] == true && s["workspace"] == 1,
+    );
+}
+
+/// Mod+Tab passing over minimized windows (each shown while picked, then
+/// minimized again), or Escape on one, leaves the window minimized last as
+/// it was: `restore` brings back the one the user minimized last, not the
+/// one the switcher passed over last.
+#[test]
+fn a_switch_over_minimized_windows_leaves_the_one_minimized_last() {
+    for cancel in [false, true] {
+        let mut pila = TestPila::with_config("[bindings]\n\"Mod+R\" = \"restore\"\n");
+        let client = pila.client();
+        // a minimized, then b; c on screen.
+        for name in ["a", "b", "c"] {
+            client.window(name).size(400, 300).create();
+            pila.wait_focus(name);
+            if name != "c" {
+                pila.combo("Super+n");
+                pila.wait("minimized", |s| {
+                    window_in(s, name).unwrap()["minimized"] == true
+                });
+            }
+        }
+        // Over b and a (most recent first) and, without Escape, around to c.
+        pila.key_press("Super");
+        pila.key("Tab");
+        pila.wait_focus("b");
+        pila.key("Tab");
+        pila.wait_focus("a");
+        if cancel {
+            pila.key("Escape");
+        } else {
+            pila.key("Tab");
+        }
+        pila.wait_focus("c");
+        pila.key_release("Super");
+        pila.wait("a and b minimized again", |s| {
+            window_in(s, "a").unwrap()["minimized"] == true
+                && window_in(s, "b").unwrap()["minimized"] == true
+                && s["switch"].is_null()
+        });
+        pila.combo("Super+r");
+        pila.wait_focus("b");
+        assert_eq!(pila.window("a")["minimized"], true, "cancel: {cancel}");
+    }
+}
+
 /// Waits for window "a" to be snapped to `side` (`None`: not snapped) with
 /// `geometry`.
 fn wait_snapped(pila: &mut TestPila, side: Option<&str>, geometry: (i64, i64, i64, i64)) {
@@ -377,7 +542,7 @@ fn mod_up_from_a_top_quarter_maximizes() {
     pila.stays(
         "still maximized",
         std::time::Duration::from_millis(200),
-        |s| rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR),
+        |s| geometry_in(s, "a") == (0, BAR, 1280, 800 - BAR),
     );
     pila.combo("Super+Down");
     wait_snapped(&mut pila, None, before);
@@ -404,8 +569,9 @@ fn mod_arrow_toward_the_side_a_quarter_is_against_restores() {
 /// The other bindings may name the action too.
 #[test]
 fn snap_takes_a_direction() {
-    let (mut pila, _client, _, _) =
-        one_window("[bindings]\n\"Mod+h\" = \"snap left\"\n\"Mod+k\" = \"snap up\"\n");
+    let (mut pila, _client, _, _) = one_window(
+        "[bindings]\n\"Mod+h\" = \"snap-toward left\"\n\"Mod+k\" = \"snap-toward up\"\n",
+    );
     pila.combo("Super+h");
     wait_snapped(&mut pila, Some("left"), (0, BAR, 640, 800 - BAR));
     pila.combo("Super+k");
@@ -441,9 +607,7 @@ fn mod_shift_arrows_move_by_40() {
         ("Super+Shift+Down", 0, 0),
     ] {
         pila.combo(keys);
-        pila.wait(keys, |s| {
-            rect(&window_in(s, "a").unwrap()["geometry"]) == (x + dx, y + dy, w, h)
-        });
+        pila.wait(keys, |s| geometry_in(s, "a") == (x + dx, y + dy, w, h));
     }
 }
 
@@ -484,9 +648,7 @@ fn mod_ctrl_arrows_resize_by_40() {
         ("Super+Ctrl+Up", 0, 0),
     ] {
         pila.combo(keys);
-        pila.wait(keys, |s| {
-            rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, w + dw, h + dh)
-        });
+        pila.wait(keys, |s| geometry_in(s, "a") == (x, y, w + dw, h + dh));
     }
 }
 
@@ -506,9 +668,7 @@ fn keyboard_resizes_stop_at_40() {
     for _ in 0..12 {
         pila.combo("Super+Ctrl+Left");
     }
-    pila.wait("40 wide", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 40, 300)
-    });
+    pila.wait("40 wide", |s| geometry_in(s, "a") == (x, y, 40, 300));
 }
 
 /// Keyboard resizes keep within the window's minimum and maximum size, as
@@ -530,7 +690,7 @@ fn keyboard_resizes_keep_within_the_size_limits() {
         pila.combo("Super+Ctrl+Left");
     }
     pila.wait("at its minimum width", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 300, 300)
+        geometry_in(s, "a") == (x, y, 300, 300)
     });
     pila.settle();
     client.roundtrip();
@@ -543,13 +703,13 @@ fn keyboard_resizes_keep_within_the_size_limits() {
     assert_eq!(narrowest, Some(300), "{:?}", client.configures(window));
     pila.combo("Super+Ctrl+Right");
     pila.wait("40 wider at once", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 300)
+        geometry_in(s, "a") == (x, y, 340, 300)
     });
     for _ in 0..5 {
         pila.combo("Super+Ctrl+Down");
     }
     pila.wait("at its maximum height", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (x, y, 340, 400)
+        geometry_in(s, "a") == (x, y, 340, 400)
     });
     pila.settle();
     client.roundtrip();
@@ -579,7 +739,7 @@ fn keyboard_resizes_leave_a_fixed_size_window_alone() {
     pila.stays(
         "the same size",
         std::time::Duration::from_millis(200),
-        |s| rect(&window_in(s, "a").unwrap()["geometry"]) == before,
+        |s| geometry_in(s, "a") == before,
     );
     client.roundtrip();
     assert_eq!(client.configures(window).len(), configures);
@@ -618,7 +778,7 @@ fn moving_or_resizing_a_filled_window_does_nothing() {
     pila.stays(
         "still maximized",
         std::time::Duration::from_millis(200),
-        |s| rect(&window_in(s, "a").unwrap()["geometry"]) == (0, BAR, 1280, 800 - BAR),
+        |s| geometry_in(s, "a") == (0, BAR, 1280, 800 - BAR),
     );
 }
 
@@ -631,9 +791,7 @@ fn mod_c_centers() {
         window_in(s, "a").unwrap()["geometry"]["x"] == before.0 - 40
     });
     pila.combo("Super+c");
-    pila.wait("centered", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == before
-    });
+    pila.wait("centered", |s| geometry_in(s, "a") == before);
 }
 
 #[test]
@@ -951,6 +1109,40 @@ fn spawned_commands_get_the_session_environment() {
     }
 }
 
+/// With no output left, a command gets no `PILA_OUTPUT`: not one Pila was
+/// started with, nor an output that's gone.
+#[test]
+fn a_command_spawned_with_no_output_gets_no_pila_output() {
+    let mut pila = TestPila::start_with(Options {
+        config: "[bindings]\n\"Mod+x\" = \"spawn echo \\\"${PILA_OUTPUT-unset}\\\" > $XDG_RUNTIME_DIR/out\"\n"
+            .into(),
+        env: vec![("PILA_OUTPUT".into(), "stale".into())],
+        ..Options::default()
+    });
+    pila.request(json!({ "cmd": "output_remove", "name": "HEADLESS-1" }));
+    pila.wait("no output", |s| {
+        s["outputs"].as_array().is_some_and(|o| o.is_empty())
+    });
+    pila.combo("Super+x");
+    assert_eq!(pila.wait_file("out"), "unset\n");
+}
+
+/// A command whose shell can't start is logged, and Pila goes on.
+#[test]
+fn a_command_that_cant_start_leaves_pila_running() {
+    let mut pila = TestPila::start_with(Options {
+        config: "[bindings]\n\"Mod+x\" = \"spawn true\"\n".into(),
+        env: vec![("PILA_HEADLESS_SHELL".into(), "/nonexistent/sh".into())],
+        ..Options::default()
+    });
+    pila.combo("Super+x");
+    pila.wait_log("failed to spawn");
+    let client = pila.client();
+    client.window("a").create();
+    pila.wait_window("a");
+    assert!(pila.alive());
+}
+
 /// `[environment]` reaches what Pila starts, a reload changes it for what
 /// starts next, and Pila's own variables stay Pila's.
 #[test]
@@ -1155,6 +1347,49 @@ fn the_screenshot_bindings_run_grim() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A keypad's digit is bound by the name of what it types with Num Lock on,
+/// and by its other name with it off (either way, if only that is bound).
+#[test]
+fn a_keypad_digit_is_bound_by_its_name() {
+    let mut pila = TestPila::with_config(
+        "[bindings]\n\"Mod+KP_1\" = \"workspace 2\"\n\"Mod+KP_End\" = \"workspace 3\"\n\
+         \"Mod+KP_Home\" = \"workspace 4\"\n",
+    );
+    let combo = |pila: &mut TestPila, key: &str, workspace: i64| {
+        pila.key_press("Super_L");
+        pila.key(key);
+        pila.key_release("Super_L");
+        pila.wait(&format!("{key}: workspace {workspace}"), |s| {
+            s["workspace"] == workspace
+        });
+    };
+    combo(&mut pila, "KP_End", 3);
+    pila.key("Num_Lock");
+    combo(&mut pila, "KP_End", 2);
+    combo(&mut pila, "KP_Home", 4);
+}
+
+/// However far one event turns the wheel (a device or a nested host's
+/// scroll reporting a huge value), it runs a bounded number of steps: Pila
+/// doesn't spin through them, and keeps answering.
+#[test]
+fn a_huge_wheel_turn_runs_a_bounded_number_of_steps() {
+    let (mut pila, client, _, (x, y, ..)) = one_window(
+        r#"
+[bindings]
+"Ctrl+WheelScrollRight" = "maximize"
+"#,
+    );
+    pila.move_to((x + 50) as f64, (y + 50) as f64);
+    client.wait("pointer enter", |s| s.pointer_name.is_some());
+    pila.key_press("Control_L");
+    pila.scroll("wheel", 1e12, 0.0);
+    pila.key_release("Control_L");
+    pila.wait("maximized", |s| {
+        window_in(s, "a").unwrap()["maximized"] == true
+    });
+}
+
 /// Wheel steps are bound like keys: other modifiers and directions, and
 /// "none" gives a default back to the apps. A touchpad's scrolling is never
 /// a wheel step.
@@ -1222,7 +1457,7 @@ fn hold_mod_shift_right(pila: &mut TestPila) {
 }
 
 fn x_of(state: &Value) -> i64 {
-    rect(&window_in(state, "a").unwrap()["geometry"]).0
+    geometry_in(state, "a").0
 }
 
 /// `repeat = true`: held, the binding runs again at the keyboard's repeat
@@ -1285,6 +1520,22 @@ fn another_key_stops_a_repeating_binding() {
         |s| x_of(s) == stopped,
     );
     pila.key_release("F9");
+    pila.key_release("Right");
+    pila.key_release("Shift");
+    pila.key_release("Super");
+}
+
+/// A modifier pressed while a binding repeats doesn't stop it: xkb repeats
+/// the last key pressed that repeats, and modifiers don't.
+#[test]
+fn a_modifier_pressed_doesnt_stop_a_repeating_binding() {
+    let (mut pila, _client, _, (x, ..)) = one_window(REPEATING);
+    hold_mod_shift_right(&mut pila);
+    pila.wait("a move or more", |s| x_of(s) >= x + 40);
+    pila.key_press("Control");
+    let moved = x_of(&pila.state());
+    pila.wait("two more moves", |s| x_of(s) >= moved + 2 * 40);
+    pila.key_release("Control");
     pila.key_release("Right");
     pila.key_release("Shift");
     pila.key_release("Super");

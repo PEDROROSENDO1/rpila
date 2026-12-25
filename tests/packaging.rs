@@ -1,7 +1,9 @@
 //! The packages agree with each other: `pila-desktop`'s tools are written in
 //! the AUR's `PKGBUILD`, nfpm's `.deb` and `.rpm`, `flake.nix` and the
 //! commands of `docs/INSTALL.md` (the `release` skill: "update all four
-//! places together").
+//! places together"); `pila-settings`' files are `scripts/install`'s in each
+//! of its packages, and its version is Pila's; the AUR packages share one;
+//! the third-party license files they install list the crates built in.
 
 use std::collections::BTreeSet;
 
@@ -31,11 +33,14 @@ fn arch_name(name: &str) -> &str {
     }
 }
 
-/// The tools of a list, by their Arch names, without `pila` itself.
+/// Pila's own packages, which no distro has: the desktop's tools are the rest.
+const OWN: [&str; 2] = ["pila", "pila-settings"];
+
+/// The tools of a list, by their Arch names, without Pila's own packages.
 fn tools<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     names
         .into_iter()
-        .filter(|name| *name != "pila")
+        .filter(|name| !OWN.contains(name))
         .map(|name| arch_name(name).to_string())
         .collect()
 }
@@ -46,7 +51,9 @@ fn tools<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 #[test]
 fn the_desktop_packages_pull_in_the_same_tools() {
     let pkgbuild = read("packaging/aur/pila-desktop/PKGBUILD");
-    let arch = tools(lines_after(&pkgbuild, "depends=(", |l| l == ")"));
+    let depends = lines_after(&pkgbuild, "depends=(", |l| l == ")");
+    assert!(depends.contains(&"pila-settings"), "{depends:?}");
+    let arch = tools(depends);
 
     let nfpm = read("packaging/nfpm-desktop.yaml");
     let nfpm_list = |section: &str| {
@@ -54,21 +61,24 @@ fn the_desktop_packages_pull_in_the_same_tools() {
             .split(&format!("\n  {section}:\n    depends:\n"))
             .nth(1);
         let after = after.unwrap_or_else(|| panic!("no {section} depends in nfpm-desktop.yaml"));
-        tools(
-            after
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.starts_with('#'))
-                .map_while(|l| l.strip_prefix("- ")),
-        )
+        let names: Vec<&str> = after
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .map_while(|l| l.strip_prefix("- "))
+            .collect();
+        assert!(names.contains(&"pila-settings"), "{section}: {names:?}");
+        tools(names)
     };
     let deb = nfpm_list("deb");
     let rpm = nfpm_list("rpm");
 
     let flake = read("flake.nix");
     let flake = flake.split("pila-desktop = pkgs.buildEnv").nth(1).unwrap();
+    let paths = lines_after(flake, "paths = [", |l| l == "];");
+    assert!(paths.contains(&"pila-settings"), "flake.nix: {paths:?}");
     let flake = tools(
-        lines_after(flake, "paths = [", |l| l == "];")
+        paths
             .into_iter()
             .map(|l| l.strip_prefix("pkgs.").unwrap_or(l)),
     );
@@ -94,5 +104,272 @@ fn the_desktop_packages_pull_in_the_same_tools() {
         let mut expected = sorted(&arch);
         expected.extend(recommended.map(String::from));
         assert_eq!(listed, expected, "docs/INSTALL.md's {command:?}");
+    }
+}
+
+/// `scripts/install-paths`' `settings_files`: each one's source in the tree
+/// and where it goes, with `PREFIX=/usr`.
+fn settings_files() -> Vec<(String, String)> {
+    let paths = read("scripts/install-paths");
+    lines_after(&paths, "settings_files=(", |l| l == ")")
+        .into_iter()
+        .map(|line| {
+            let entry = line.trim_matches('"');
+            let mut parts = entry.split(':');
+            let (source, target) = (parts.next().unwrap(), parts.next().unwrap());
+            let target = target
+                .replace("$BINDIR", "/usr/bin")
+                .replace("$DATADIR", "/usr/share");
+            (source.to_string(), target)
+        })
+        .collect()
+}
+
+/// pila-settings' packages install what scripts/install does, where it does.
+#[test]
+fn the_settings_packages_install_the_files_scripts_install_does() {
+    let files = settings_files();
+    assert_eq!(files.len(), 4, "{files:?}");
+    let nfpm = read("packaging/nfpm-settings.yaml");
+    let pkgbuild = read("packaging/aur/pila-settings-git/PKGBUILD");
+    let nix = read("package-settings.nix");
+    let srcinfo = read("packaging/aur/pila-settings-git/.SRCINFO");
+    assert!(srcinfo.contains("pkgbase = pila-settings-git"));
+    for (source, target) in &files {
+        assert!(
+            nfpm.contains(&format!("- src: {source}\n    dst: {target}\n")),
+            "nfpm-settings.yaml: {source} → {target}"
+        );
+        let dir = target.rsplit_once('/').unwrap().0;
+        let name = target.rsplit_once('/').unwrap().1;
+        assert!(
+            pkgbuild.contains(source.as_str())
+                && (pkgbuild.contains(&format!("$pkgdir{target}"))
+                    || pkgbuild.contains(&format!("$pkgdir{dir}\""))),
+            "PKGBUILD: {source} → {target}"
+        );
+        if !source.starts_with("settings/target/") {
+            assert!(
+                nix.contains(&format!("./{}", source.rsplit_once('/').unwrap().0))
+                    || nix.contains(&format!("./{source}")),
+                "package-settings.nix's sources: {source}"
+            );
+            let nix_dir = dir.replace("/usr", "$out");
+            assert!(
+                nix.contains(source.as_str()) && nix.contains(&nix_dir),
+                "package-settings.nix: {source} → {nix_dir}/{name}"
+            );
+        }
+    }
+}
+
+/// A file of Pila's that pila-settings' code includes (`#[path]`, outside its
+/// tests) is in the sources package-settings.nix builds from, which are
+/// `settings/` and the few files named there.
+#[test]
+fn the_settings_nix_package_has_the_files_the_app_includes() {
+    let nix = read("package-settings.nix");
+    let mut included = Vec::new();
+    for entry in
+        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/settings/app/src")).unwrap()
+    {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(relative) = line
+                .strip_prefix("#[path = \"")
+                .and_then(|rest| rest.strip_suffix("\"]"))
+            else {
+                continue;
+            };
+            if index > 0 && lines[index - 1] == "#[cfg(test)]" {
+                continue;
+            }
+            let file = path.parent().unwrap().join(relative);
+            let file = file.canonicalize().unwrap();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap();
+            included.push(file.strip_prefix(root).unwrap().display().to_string());
+        }
+    }
+    assert!(
+        included.contains(&"src/i18n/locale.rs".to_string()),
+        "{included:?}"
+    );
+    for file in included {
+        assert!(
+            nix.contains(&format!("./{file}\n")),
+            "package-settings.nix's sources lack {file}, which pila-settings includes"
+        );
+    }
+}
+
+/// Pila's .deb/.rpm (nfpm, from a staged scripts/install) and Nix package
+/// install every file of `scripts/install-paths`' `install_files` (the AUR
+/// package runs scripts/install itself): one added there, and not to them,
+/// fails here.
+#[test]
+fn the_packages_install_the_files_scripts_install_does() {
+    let paths = read("scripts/install-paths");
+    let files: Vec<(String, String)> = lines_after(&paths, "install_files=(", |l| l == ")")
+        .into_iter()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let entry = line.trim_matches('"');
+            let mut parts = entry.split(':');
+            let (source, target) = (parts.next().unwrap(), parts.next().unwrap());
+            let target = target
+                .replace("$BINDIR", "/usr/bin")
+                .replace("$CHECKDIR", "/usr/share/pila/check")
+                .replace("$DATADIR", "/usr/share")
+                .replace("$SYSTEMDUSERUNITDIR", "/usr/lib/systemd/user")
+                .replace("$SYSCONFDIR", "/etc");
+            (source.to_string(), target)
+        })
+        .collect();
+    assert!(files.len() >= 15, "{files:?}");
+    let nfpm = read("packaging/nfpm.yaml");
+    let destinations: Vec<&str> = nfpm
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("dst: "))
+        .collect();
+    let nix = read("package.nix");
+    let pkgbuild = read("packaging/aur/pila-git/PKGBUILD");
+    assert!(pkgbuild.contains("scripts/install --no-build"));
+    for (source, target) in &files {
+        assert!(
+            !target.contains('$'),
+            "{target}: a directory this test doesn't know"
+        );
+        assert!(
+            destinations.iter().any(|d| target.starts_with(d)),
+            "nfpm.yaml installs nothing at {target}"
+        );
+        // The binary is the build's own there.
+        if source != "target/release/pila" {
+            assert!(nix.contains(source.as_str()), "package.nix: no {source}");
+        }
+    }
+}
+
+/// pila-settings is released with Pila, at its version: the packages take
+/// Pila's, the app says its own (`pila-settings --version`).
+#[test]
+fn the_settings_app_has_pilas_version() {
+    let version = |path: &str| {
+        let text = read(path);
+        text.lines()
+            .find_map(|l| l.strip_prefix("version = \""))
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("no version in {path}"))
+            .to_string()
+    };
+    assert_eq!(version("settings/Cargo.toml"), version("Cargo.toml"));
+}
+
+/// The AUR packages carry one version, `pila-git`'s, set at each release,
+/// with epoch 1 (`pila-desktop` needs it, as its versions were 1 to 3 before,
+/// which pacman takes as newer than 0.x; the others have it to show the same
+/// version), in the `PKGBUILD` and the `.SRCINFO` alike.
+#[test]
+fn the_aur_packages_have_one_version() {
+    let field = |text: &str, name: &str| {
+        text.lines()
+            .find_map(|line| {
+                let (key, value) = line.trim().split_once('=')?;
+                (key.trim() == name).then(|| value.trim().to_string())
+            })
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let version = |dir: &str| {
+        let pkgbuild = read(&format!("packaging/aur/{dir}/PKGBUILD"));
+        let srcinfo = read(&format!("packaging/aur/{dir}/.SRCINFO"));
+        let version = format!(
+            "{}:{}",
+            field(&pkgbuild, "epoch"),
+            field(&pkgbuild, "pkgver")
+        );
+        let listed = format!("{}:{}", field(&srcinfo, "epoch"), field(&srcinfo, "pkgver"));
+        assert_eq!(listed, version, "{dir}: .SRCINFO");
+        version
+    };
+    let pila = version("pila-git");
+    assert_eq!(version("pila-settings-git"), pila, "pila-settings-git");
+    assert_eq!(version("pila-desktop"), pila, "pila-desktop");
+    assert!(pila.starts_with("1:"), "epoch 1: {pila}");
+}
+
+/// The dev container installs the cargo-about `scripts/third-party-licenses`
+/// asks for: another version writes other files.
+#[test]
+fn the_dev_container_has_the_cargo_about_the_license_script_asks_for() {
+    let script = read("scripts/third-party-licenses");
+    let version = script
+        .lines()
+        .find_map(|l| l.strip_prefix("about_version="))
+        .expect("about_version= in scripts/third-party-licenses");
+    let dockerfile = read(".devcontainer/Dockerfile");
+    assert!(
+        dockerfile.contains(&format!(
+            "cargo install cargo-about --locked --features cli --version {version} "
+        )),
+        "the Dockerfile doesn't install cargo-about {version}"
+    );
+}
+
+/// The third-party license files (`resources/licenses/`, which the packages
+/// install) list the crates each lock file builds into its program, for the
+/// architectures packaged: a lock file changed without
+/// `scripts/third-party-licenses` fails here.
+#[test]
+fn the_license_files_list_the_crates_built_in() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    for (manifest, file) in [
+        ("Cargo.toml", "resources/licenses/pila.txt"),
+        (
+            "settings/Cargo.toml",
+            "resources/licenses/pila-settings.txt",
+        ),
+    ] {
+        let text = read(file);
+        let listed: BTreeSet<&str> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("Crates ("))
+            .skip(2)
+            .take_while(|l| !l.is_empty())
+            .map(|l| l.split_once(':').unwrap().0)
+            .collect();
+        let tree = std::process::Command::new(&cargo)
+            .args(["tree", "--locked", "--manifest-path", manifest])
+            .args(["-e", "normal,build", "--prefix", "none", "--format", "{p}"])
+            .args(["--target", "x86_64-unknown-linux-gnu"])
+            .args(["--target", "aarch64-unknown-linux-gnu"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(tree.stdout).unwrap();
+        assert!(
+            tree.status.success(),
+            "cargo tree: {}",
+            String::from_utf8_lossy(&tree.stderr)
+        );
+        // `name vVERSION (source)`; the workspace's own crates are paths.
+        let built: BTreeSet<String> = stdout
+            .lines()
+            .filter(|l| !l.is_empty() && !l.contains(" (/"))
+            .map(|l| {
+                let mut words = l.split(' ');
+                let (name, version) = (words.next().unwrap(), words.next().unwrap());
+                format!("{name} {}", version.trim_start_matches('v'))
+            })
+            .collect();
+        let built: BTreeSet<&str> = built.iter().map(String::as_str).collect();
+        assert_eq!(
+            listed, built,
+            "{file} lists other crates than {manifest}'s lock builds: run scripts/third-party-licenses"
+        );
     }
 }

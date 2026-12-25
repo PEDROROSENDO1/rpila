@@ -78,7 +78,7 @@ use crate::{
     backend::Backend,
     config::{ModeSpec, OutputConfig},
     frame,
-    output_management::{HeadInfo, ModeInfo},
+    output_management::{placing_order, HeadInfo, ModeInfo},
     render, Pila,
 };
 
@@ -210,6 +210,9 @@ pub struct HeadlessData {
     loop_handle: LoopHandle<'static, Pila>,
     /// The next `apply_output_config` fails, as a modeset can (`output_fail_next`).
     pub fail_next_apply: bool,
+    /// The next output powered on fails, as a modeset the kernel refuses (the
+    /// control socket's `power_fail_next`).
+    pub fail_next_power_on: bool,
     /// The timer of the next frame, and when it fires, while one is scheduled.
     timer: Option<(RegistrationToken, Instant)>,
     /// `PILA_HEADLESS_CHECK_REDRAWS` is set (see the module docs).
@@ -336,6 +339,9 @@ impl HeadlessData {
     }
 
     pub fn set_output_power(&mut self, output: &Output, on: bool) -> bool {
+        if on && std::mem::take(&mut self.fail_next_power_on) {
+            return false;
+        }
         match self.find_mut(output) {
             Some(o) => {
                 o.set_power(on);
@@ -534,6 +540,7 @@ pub fn init_headless(
         outputs: Vec::new(),
         loop_handle: state.loop_handle.clone(),
         fail_next_apply: false,
+        fail_next_power_on: false,
         timer: None,
         check_redraws: checking,
         feedbacks,
@@ -599,13 +606,12 @@ pub fn add_output(state: &mut Pila, spec: &OutputSpec) -> bool {
                 .monitor
                 .as_ref()
                 .map_or("headless".into(), |m| m.model.clone()),
-            serial_number: spec
-                .monitor
-                .as_ref()
-                .and_then(|m| m.serial.clone())
-                .unwrap_or_default(),
+            // Not told, as on bare metal: Smithay would log it.
+            serial_number: String::new(),
         },
     );
+    // Right of the others, once `apply_output_config` places them.
+    output.change_current_state(None, None, None, Some((i32::MAX, 0).into()));
     if let Some(monitor) = &spec.monitor {
         state
             .outputs
@@ -692,6 +698,30 @@ pub fn remove_output(state: &mut Pila, name: &str) -> bool {
     true
 }
 
+/// Replace a virtual output's modes (as a monitor rescan or nested resize can)
+/// and notify wlr-output-management clients.
+pub fn set_output_modes(state: &mut Pila, name: &str, modes: Vec<Mode>) -> bool {
+    let Some(Backend::Headless(data)) = &mut state.backend else {
+        return false;
+    };
+    let Some(o) = data.outputs.iter_mut().find(|o| o.output.name() == name) else {
+        return false;
+    };
+    let Some(&first) = modes.first() else {
+        return false;
+    };
+    o.modes = modes;
+    if o.output
+        .current_mode()
+        .is_none_or(|cur| !o.modes.contains(&cur))
+    {
+        o.output.change_current_state(Some(first), None, None, None);
+    }
+    state.refresh_output_heads();
+    state.queue_redraw();
+    true
+}
+
 /// The mode `spec` asks for, as bare metal picks it (`ModeSpec::pick`), else
 /// the output's own (the first, its preferred one).
 fn pick_mode(modes: &[Mode], spec: Option<ModeSpec>) -> Mode {
@@ -736,8 +766,15 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
     };
     let mut right_edge = 0;
     let mut placed = Vec::new();
+    let mut off = Vec::new();
     let mut disabled = Vec::new();
-    for (i, (o, config)) in data.outputs.iter_mut().zip(&configs).enumerate() {
+    let mut order: Vec<_> = data.outputs.iter_mut().zip(&configs).enumerate().collect();
+    // Else as they were plugged in.
+    order.sort_by_key(|(_, (o, config))| {
+        let x = o.output.current_location().x;
+        placing_order(x, config.position.is_some(), o.enabled())
+    });
+    for (i, (o, config)) in order {
         // Never zero outputs: one stays on.
         let enabled = config.enabled() || kept == Some(i);
         let mode = pick_mode(&o.modes, config.mode);
@@ -769,6 +806,7 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
                 info!(name = o.output.name(), "output disabled");
                 disabled.push(o.output.clone());
             }
+            off.push((o.output.clone(), loc));
             continue;
         }
         if !o.enabled() {
@@ -781,13 +819,24 @@ pub fn apply_output_config(state: &mut Pila) -> bool {
         right_edge = right_edge.max(loc.x + width);
         placed.push((o.output.clone(), loc));
     }
-    for (output, loc) in placed {
-        state.space.map_output(&output, loc);
-        layer_map_for_output(&output).arrange();
+    // As bare metal does: those turned on first, then the ones off gone, each
+    // with the others where they were, then every place (again: the layout
+    // may have shifted as one went, `Pila::fixup_windows`).
+    for (output, loc) in &placed {
+        if !state.space.outputs().any(|o| o == output) {
+            state.space.map_output(output, *loc);
+        }
     }
     for output in disabled {
         state.space.unmap_output(&output);
         state.output_removed(&output);
+    }
+    for (output, loc) in off.iter().chain(&placed) {
+        output.change_current_state(None, None, None, Some(*loc));
+    }
+    for (output, loc) in placed {
+        state.space.map_output(&output, loc);
+        layer_map_for_output(&output).arrange();
     }
     if let Some((name, _)) = kept.and_then(|i| places.get(i)) {
         state.no_output_left_on(name);
@@ -1488,6 +1537,9 @@ impl InputBackend for TestInput {
     type TabletToolAxisEvent = UnusedEvent;
     type TabletToolProximityEvent = UnusedEvent;
     type TabletToolTipEvent = UnusedEvent;
+    type TabletPadButtonEvent = UnusedEvent;
+    type TabletPadRingEvent = UnusedEvent;
+    type TabletPadStripEvent = UnusedEvent;
     type TabletToolButtonEvent = UnusedEvent;
     type SwitchToggleEvent = SwitchEvent;
     type SpecialEvent = ();

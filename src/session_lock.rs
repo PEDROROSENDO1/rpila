@@ -3,8 +3,10 @@
 //! While locked, only lock surfaces are drawn (on black) and only they get
 //! input: `surface_under` returns the lock surface of the output under the
 //! pointer, keyboard focus stays on a lock surface, popup and move/resize
-//! grabs are refused, and keybindings don't run (except Quit in debug builds,
-//! so a nested session can always be escaped). If the locker dies, the session
+//! grabs are refused, and keybindings don't run, except the actions that get
+//! past nothing (`Action::runs_while_locked`), spawns with
+//! `allow-when-locked`, and Quit in debug builds, so a nested session can
+//! always be escaped. If the locker dies, the session
 //! stays locked; another locker may then take over the lock, and a spawn
 //! binding of the program that held it may start one (`restarts_dead_locker`).
 //!
@@ -67,7 +69,8 @@ impl Pila {
 
     /// Whether `action` starts again the program whose lock is left with no
     /// client (a locker that crashed): a spawn binding whose command runs that
-    /// program, by its executable's name (`swaylock -f` for swaylock). Only
+    /// program (`missing_program::programs`), by its executable's name
+    /// (`playerctl pause; swaylock -f` for swaylock). Only
     /// this one runs then, besides `allow-when-locked`; with the locker
     /// alive, it's refused as any other (a second lock would be anyway).
     pub fn restarts_dead_locker(&self, action: &crate::config::Action) -> bool {
@@ -92,11 +95,9 @@ impl Pila {
             return false;
         };
         let program = crate::permissions::program_name(&executable);
-        command
-            .split_whitespace()
-            .next()
-            .and_then(|first| std::path::Path::new(first).file_name())
-            .is_some_and(|name| name == program)
+        crate::missing_program::programs(command)
+            .iter()
+            .any(|run| std::path::Path::new(run).file_name() == Some(program.as_ref()))
     }
 
     /// Locking, but not confirmed yet: the next frame must be drawn in full.
@@ -123,6 +124,12 @@ impl Pila {
     pub fn refused_while_locked(&mut self, surface: Option<&WlSurface>, what: &str) -> bool {
         if !self.is_locked() || surface.is_some_and(|s| self.is_lock_surface(s)) {
             return false;
+        }
+        // Gone with its client (a subsurface of a locker that died, still
+        // the pointer's until the next motion or, held by a button, its
+        // release): nothing reaches it, and it's no app's.
+        if surface.is_some_and(|s| !s.is_alive()) {
+            return true;
         }
         self.log_refusal(what);
         debug_assert!(

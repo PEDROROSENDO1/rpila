@@ -4,7 +4,8 @@
 # (blur, animations). Run it from a TTY, like scripts/tty: it starts pila
 # there with what it says about layer rules in the log. Open what you want
 # a rule for (the bar, the launcher, a panel, a notification), quit pila with
-# Mod+Shift+E (then Enter), and the namespaces are listed.
+# Mod+Shift+E (then Enter), and the namespaces are listed. In a session
+# that's running, `pila msg layers` lists those shown now.
 #
 #   scripts/layer-namespaces [config.toml]
 #
@@ -12,12 +13,15 @@
 # pila-tty.log, as scripts/tty leaves it.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+scripts=$(cd "$(dirname "$0")" && pwd)
 
-# What scripts/tty runs pila with, plus the rules' debug log.
+# What scripts/tty runs pila with, plus the rules' debug log. Run from here:
+# a config given is where this is run from.
 export RUST_LOG="${RUST_LOG:-info},pila::rules=debug"
 status=0
-scripts/tty "$@" || status=$?
+"$scripts/tty" "$@" || status=$?
+
+cd "$scripts/.."
 
 if [ ! -f pila-tty.log ]; then
     exit "$status"

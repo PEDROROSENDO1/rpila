@@ -8,26 +8,17 @@
 //! Told when Xwayland starts, when an exclusive zone changes
 //! (`refit_to_usable_area`) and when the outputs do (`refresh_output_heads`),
 //! from an X client of Pila's own on a thread, as `x11_primary.rs` does.
-//! A newer area supersedes a thread that hasn't written yet (`Ask`).
-
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
-};
+//! A newer area supersedes a thread that hasn't written yet
+//! (`xwayland::LatestAsk`).
 
 use smithay::utils::{Logical, Rectangle};
 use tracing::debug;
 use x11rb::{
-    connection::Connection as _,
     protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
     wrapper::ConnectionExt as _,
 };
 
 use crate::state::Pila;
-
-/// Which area a thread writes: the latest one asked for, else it gives up.
-#[derive(Debug, Default)]
-pub struct Ask(Arc<AtomicU64>);
 
 type Rect = Rectangle<i32, Logical>;
 
@@ -95,15 +86,11 @@ impl Pila {
             return;
         }
         self.xwayland.workarea = Some(area);
-        let asks = self.xwayland.workarea_ask.0.clone();
-        let ask = asks.fetch_add(1, Ordering::Relaxed) + 1;
+        let still_asked = self.xwayland.workarea_ask.ask();
         debug!(?area, "telling X11 apps the work area");
         self.off_loop(
             "pila-x11-workarea",
-            move || {
-                let still_asked = || asks.load(Ordering::Relaxed) == ask;
-                set_workarea(display, &cookie, area, still_asked)
-            },
+            move || set_workarea(display, &cookie, area, still_asked),
             |_, result| {
                 if let Err(err) = result {
                     debug!(%err, "couldn't set the work area for X11 apps");
@@ -123,8 +110,7 @@ fn set_workarea(
     still_asked: impl Fn() -> bool,
 ) -> Result<(), String> {
     let error = |err: &dyn std::fmt::Display| err.to_string();
-    let (conn, screen) = crate::xauth::connect(display, cookie)?;
-    let root = conn.setup().roots[screen].root;
+    let (conn, root) = crate::xauth::connect_root(display, cookie)?;
     let atom = |name: &str| -> Result<u32, String> {
         Ok(conn
             .intern_atom(false, name.as_bytes())

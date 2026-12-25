@@ -2,7 +2,8 @@
 //! the Screenshot interface: GTK's color chooser, GIMP, Inkscape): the
 //! pointer becomes a crosshair, a panel at the top of the output under it
 //! says what to do, and a click answers with the color of the pixel under
-//! it, as the screen shows it; Escape answers cancelled. Modal while it's
+//! it, as the screen shows it; Escape answers cancelled. From the keyboard,
+//! the arrows move the pointer and Enter (or Space) picks under it. Modal while it's
 //! on: every key and press is its (`input.rs`), `Pila::under` hits nothing,
 //! so no app gets the click. Locking cancels it; one at a time.
 //!
@@ -12,12 +13,13 @@
 //! Pila's other panels (`panel.rs`), its text on a thread.
 
 use crate::i18n::tr;
+use crate::render::Canvas;
 use std::{cell::RefCell, rc::Rc};
 
 use smithay::{
     backend::{allocator::Fourcc, renderer::gles::GlesRenderer},
     input::{keyboard::Keysym, pointer::CursorIcon, pointer::CursorImageStatus},
-    utils::{Logical, Point, Rectangle, Scale, Size},
+    utils::{Logical, Point, Rectangle, Size},
 };
 use tracing::{info, warn};
 
@@ -65,7 +67,7 @@ pub struct ScenePick {
 
 /// The panel's line.
 fn line() -> &'static str {
-    tr("Click to pick a color")
+    tr("Click, or move with the arrows and press Enter, to pick a color")
 }
 
 /// The panel's width: `WIDTH`, or what its line needs.
@@ -94,6 +96,8 @@ impl Pila {
         self.color_pick.reply = Some(reply);
         self.color_pick.pending = None;
         *self.color_pick.buffers.borrow_mut() = Buffers::default();
+        // Shown though it was hidden (typing, at rest): it's what picks.
+        self.cursor_pointer_input();
         self.set_cursor(CursorImageStatus::Named(CursorIcon::Crosshair));
         self.redraw_color_pick();
         self.draw_color_pick_text();
@@ -101,6 +105,14 @@ impl Pila {
 
     pub fn color_pick_open(&self) -> bool {
         self.color_pick.reply.is_some()
+    }
+
+    /// Whether the app that asked gave up (`portal::Request::GivenUp`).
+    pub(crate) fn color_pick_given_up(&self) -> bool {
+        self.color_pick
+            .reply
+            .as_ref()
+            .is_some_and(|reply| reply.given_up())
     }
 
     /// End it: its panel goes, the pointer is the default again (the app
@@ -124,10 +136,20 @@ impl Pila {
         }
     }
 
-    /// A key while it's on (it takes them all): Escape cancels.
-    pub fn color_pick_key(&mut self, sym: Keysym) {
-        if sym == Keysym::Escape {
-            self.cancel_color_pick();
+    /// A key while it's on (it takes them all): Escape cancels, Enter (or
+    /// Space) picks the color under the pointer, and the arrows move it
+    /// (`input::arrow_step`).
+    pub fn color_pick_key(&mut self, sym: Keysym, mods: &smithay::input::keyboard::ModifiersState) {
+        match sym {
+            Keysym::Escape => self.cancel_color_pick(),
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                self.color_pick_press(self.pointer_location())
+            }
+            sym => {
+                if let Some(step) = crate::input::arrow_step(sym, mods) {
+                    self.nudge_pointer(step.to_f64());
+                }
+            }
         }
     }
 
@@ -156,8 +178,13 @@ impl Pila {
             return reply.send(Err(Refused::Cancelled));
         };
         let scale = output_scale(&output);
-        // The pixel under the pointer, its top-left the texture's.
+        // The logical pixel under the pointer, whole: at a scale above 1
+        // it's several of the output's, one of them under the pointer.
         let origin = location.to_i32_floor();
+        let side = scale.x.max(scale.y).ceil().max(1.0) as i32;
+        let within = (location - origin.to_f64()).to_physical(scale);
+        let at = |v: f64| (v as i32).clamp(0, side - 1) as usize;
+        let first = (at(within.y) * side as usize + at(within.x)) * 4;
         let input = self.capture_input();
         let clear = render::clear_color(&input.scene);
         let Pila {
@@ -179,35 +206,34 @@ impl Pila {
             &input.scene,
             &output.name(),
             geo,
-            origin,
-            scale,
+            Canvas { origin, scale },
         );
-        let color = Rc::new(RefCell::new([0u8; 4]));
-        let read = color.clone();
+        let pixels = Rc::new(RefCell::new(vec![0u8; (side * side * 4) as usize]));
+        let read = pixels.clone();
         let copied = capture.read_back(
             renderer,
-            Size::from((1, 1)),
+            Size::from((side, side)),
             scale,
             Source::Elements {
                 elements: &elements,
                 clear,
+                transform: smithay::utils::Transform::Normal,
             },
             Fourcc::Abgr8888,
-            // One pixel: on the event loop.
+            // A few pixels: on the event loop.
             Write::OnLoop(Box::new(move |pixels| {
-                pixels.write_into(&mut read.borrow_mut()[..], 0, 4)
+                pixels.write_into(&mut read.borrow_mut()[..], 0, side as usize * 4)
             })),
         );
         self.when_copied_or(
             copied,
             || true,
             move |_, result| {
-                if result.is_err() {
-                    warn!("portal: can't read the color");
+                if let Err(err) = result {
+                    warn!(%err, "portal: can't read the color");
                     return reply.send(Err(Refused::Failed));
                 }
-                let [r, g, b, _] = *color.borrow();
-                let color = [r, g, b].map(|c| f64::from(c) / 255.0);
+                let color = [0, 1, 2].map(|c| f64::from(pixels.borrow()[first + c]) / 255.0);
                 info!(?color, "portal: color picked");
                 reply.send(Ok(color));
             },
@@ -301,8 +327,7 @@ pub fn elements(
     renderer: &mut GlesRenderer,
     view: &ScenePick,
     colors: &Colors,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
@@ -316,7 +341,6 @@ pub fn elements(
         &mut buffers.frame,
         (view.rect, view.rounding),
         colors,
-        origin,
-        scale,
+        canvas,
     )
 }

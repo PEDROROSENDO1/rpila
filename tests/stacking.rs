@@ -6,12 +6,12 @@ mod common;
 use common::client::{states, Decorations};
 use common::protocols::LayerSpec;
 use common::*;
+use wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
 };
 
-const BAR: i64 = 28;
-const SLOW: &str = "[animations]\nenabled = true\nspeed = 4\n";
+const SLOW: &str = "[animations]\nenabled = true\nslowness = 4\n";
 
 fn top(state: &Value) -> String {
     stacking(state).last().cloned().unwrap_or_default()
@@ -84,6 +84,34 @@ fn windows_kept_on_top_go_back_above_a_fullscreen_one_left_with_no_output() {
     pila.wait_focus("full");
     pila.request(json!({ "cmd": "output_remove", "name": "B" }));
     pila.wait("no output", |s| s["outputs"].as_array().unwrap().is_empty());
+    pila.wait("pin on top", |s| top(s) == "pin");
+}
+
+/// A fullscreen window sent to a smaller output goes above only the windows
+/// kept on top of that one, once it has its new size: those of the output
+/// it left go back above it (found by `random_sequences`).
+#[test]
+fn windows_kept_on_top_go_back_above_a_fullscreen_one_sent_to_a_smaller_output() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1024x768,B:1920x1080".into()),
+        ..Options::default()
+    });
+    pila.combo("Super+o");
+    let client = pila.client();
+    client.window("pin").size(300, 200).create();
+    pila.wait_focus("pin");
+    assert_eq!(window_in(&pila.state(), "pin").unwrap()["output"], "B");
+    pila.combo("Super+t");
+    pila.wait("marked", |s| {
+        window_in(s, "pin").unwrap()["always_on_top"] == true
+    });
+    client.window("full").fullscreen().create();
+    pila.wait_focus("full");
+    pila.wait("full on top", |s| top(s) == "full");
+    pila.combo("Super+Shift+o");
+    pila.wait("full on A", |s| {
+        window_in(s, "full").unwrap()["output"] == "A"
+    });
     pila.wait("pin on top", |s| top(s) == "pin");
 }
 
@@ -296,9 +324,9 @@ fn a_dialog_of_a_window_on_top_comes_with_it_and_one_of_another_stays_below() {
 #[test]
 fn a_click_on_a_window_on_top_goes_to_it() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\napp-id = \"pin\"\nalways-on-top = true\nsize = [200, 200]\n\
-         position = [100, 100]\ntitle-bar = false\n\
-         [[window-rule]]\napp-id = \"other\"\nsize = [600, 400]\nposition = [50, 50]\n\
+        "[[window-rule]]\napp-id = \"pin\"\nopen-always-on-top = true\nopen-size = [200, 200]\n\
+         open-position = [100, 100]\ntitle-bar = false\n\
+         [[window-rule]]\napp-id = \"other\"\nopen-size = [600, 400]\nopen-position = [50, 50]\n\
          title-bar = false\n",
     );
     let client = pila.client();
@@ -399,7 +427,7 @@ fn a_window_on_top_stays_below_a_focused_fullscreen_window() {
 
 #[test]
 fn a_rule_keeps_a_window_on_top_from_the_start_and_a_reload_leaves_it() {
-    let config = "[[window-rule]]\napp-id = \"pin\"\nalways-on-top = true\n";
+    let config = "[[window-rule]]\napp-id = \"pin\"\nopen-always-on-top = true\n";
     let mut pila = TestPila::with_config(config);
     let client = pila.client();
     client.window("pin").create();
@@ -437,7 +465,7 @@ fn a_window_on_all_workspaces_goes_along_above_what_comes_in() {
     assert_eq!(stacking(&state), ["two", "pin"]);
     assert_eq!(window_in(&state, "pin").unwrap()["mapped"], true);
     assert_eq!(window_in(&state, "pin").unwrap()["workspace"], 2);
-    assert_eq!(rect(&window_in(&state, "pin").unwrap()["geometry"]), before);
+    assert_eq!(geometry_in(&state, "pin"), before);
     // The focus goes to the workspace's own window.
     assert_eq!(state["focused"], "two");
     assert_eq!(window_in(&state, "two").unwrap()["mapped"], true);
@@ -451,7 +479,7 @@ fn a_window_on_all_workspaces_goes_along_above_what_comes_in() {
 #[test]
 fn a_rule_puts_a_window_on_all_workspaces_whatever_else_it_says() {
     let mut pila = TestPila::with_config(
-        "[[window-rule]]\napp-id = \"pin\"\nall-workspaces = true\nopen-on-workspace = 3\n",
+        "[[window-rule]]\napp-id = \"pin\"\nopen-on-all-workspaces = true\nopen-on-workspace = 3\n",
     );
     let client = pila.client();
     client.window("pin").create();
@@ -478,6 +506,45 @@ fn sending_a_window_on_all_workspaces_to_one_leaves_it_there() {
     assert_eq!(pin["workspace"], 3);
 }
 
+/// The workspace shown is one as any other to be sent to; a dialog minimized
+/// on another comes along.
+#[test]
+fn sending_a_window_on_all_workspaces_to_the_one_shown_leaves_it_there() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let pin = client.window("pin").create();
+    pila.wait_focus("pin");
+    let parent = client.toplevel(pin);
+    client
+        .window("dialog")
+        .before_commit(|t| t.set_parent(Some(&parent)))
+        .create();
+    pila.wait_focus("dialog");
+    pila.combo("Super+p");
+    pila.wait("marked", |s| {
+        window_in(s, "pin").unwrap()["all_workspaces"] == true
+    });
+    pila.combo("Super+n");
+    pila.wait_focus("pin");
+    pila.combo("Super+2");
+    pila.wait("workspace 2", |s| s["workspace"] == 2);
+    pila.wait_focus("pin");
+
+    pila.combo("Super+Shift+2");
+    let state = pila.wait("on this one alone", |s| {
+        window_in(s, "pin").unwrap()["all_workspaces"] == false
+    });
+    assert_eq!(state["focused"], "pin");
+    assert_eq!(window_in(&state, "pin").unwrap()["mapped"], true);
+    for window in ["pin", "dialog"] {
+        assert_eq!(window_in(&state, window).unwrap()["workspace"], 2);
+    }
+    pila.combo("Super+1");
+    let state = pila.wait("workspace 1", |s| s["workspace"] == 1);
+    assert_eq!(window_in(&state, "pin").unwrap()["mapped"], false);
+    assert_eq!(window_in(&state, "pin").unwrap()["workspace"], 2);
+}
+
 #[test]
 fn a_minimized_window_on_all_workspaces_comes_back_where_you_are() {
     let mut pila = TestPila::start();
@@ -498,6 +565,35 @@ fn a_minimized_window_on_all_workspaces_comes_back_where_you_are() {
     let state = pila.wait_focus("pin");
     assert_eq!(state["workspace"], 2);
     assert_eq!(window_in(&state, "pin").unwrap()["mapped"], true);
+}
+
+/// A window taken off all workspaces stays on the one shown with its
+/// minimized dialog, wherever that was minimized.
+#[test]
+fn a_minimized_dialog_stays_with_its_window_taken_off_all_workspaces() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let pin = client.window("pin").size(300, 200).create();
+    pila.wait_focus("pin");
+    pila.combo("Super+p");
+    let parent = client.toplevel(pin);
+    client
+        .window("dialog")
+        .size(200, 150)
+        .before_commit(|t| t.set_parent(Some(&parent)))
+        .create();
+    pila.wait_focus("dialog");
+    pila.combo("Super+n");
+    pila.wait_focus("pin");
+    pila.combo("Super+2");
+    pila.wait("workspace 2", |s| s["workspace"] == 2);
+    pila.combo("Super+p");
+    let state = pila.wait("off all of them", |s| {
+        window_in(s, "pin").unwrap()["all_workspaces"] == false
+    });
+    for app in ["pin", "dialog"] {
+        assert_eq!(window_in(&state, app).unwrap()["workspace"], 2, "{app}");
+    }
 }
 
 #[test]
@@ -543,9 +639,9 @@ fn fewer_workspaces_leave_a_window_on_all_of_them_alone() {
 fn a_window_on_all_workspaces_stays_put_during_a_slide() {
     let mut pila = TestPila::with_config(&format!(
         "{SLOW}[colors]\nbackground = \"#ffffff\"\n\
-         [[window-rule]]\napp-id = \"pin\"\nsize = [200, 200]\nposition = [540, 300]\n\
-         title-bar = false\nall-workspaces = true\n\
-         [[window-rule]]\napp-id = \"gone\"\nsize = [200, 200]\nposition = [100, 300]\n\
+         [[window-rule]]\napp-id = \"pin\"\nopen-size = [200, 200]\nopen-position = [540, 300]\n\
+         title-bar = false\nopen-on-all-workspaces = true\n\
+         [[window-rule]]\napp-id = \"gone\"\nopen-size = [200, 200]\nopen-position = [100, 300]\n\
          title-bar = false\n",
     ));
     let client = pila.client();
@@ -583,17 +679,14 @@ fn a_window_moves_to_the_next_output_and_back_around() {
     pila.combo("Super+Shift+o");
     let state = pila.wait("on B", |s| window_in(s, "a").unwrap()["output"] == "B");
     assert_eq!(
-        rect(&window_in(&state, "a").unwrap()["geometry"]),
+        geometry_in(&state, "a"),
         (x + 1280, y, w, h),
         "the same place on the other output"
     );
     assert_eq!(state["focused"], "a");
     pila.combo("Super+Shift+o");
     let state = pila.wait("on A", |s| window_in(s, "a").unwrap()["output"] == "A");
-    assert_eq!(
-        rect(&window_in(&state, "a").unwrap()["geometry"]),
-        (x, y, w, h)
-    );
+    assert_eq!(geometry_in(&state, "a"), (x, y, w, h));
 }
 
 #[test]
@@ -615,8 +708,9 @@ fn a_bound_action_moves_a_window_to_the_previous_output() {
 #[test]
 fn a_window_too_big_for_the_next_output_stays_on_it() {
     let mut pila = TestPila::start_with(Options {
-        config: "[[window-rule]]\napp-id = \"a\"\nposition = [600, 300]\nsize = [600, 400]\n"
-            .into(),
+        config:
+            "[[window-rule]]\napp-id = \"a\"\nopen-position = [600, 300]\nopen-size = [600, 400]\n"
+                .into(),
         outputs: Some("A:1280x800,B:800x600".into()),
         ..Options::default()
     });
@@ -625,7 +719,7 @@ fn a_window_too_big_for_the_next_output_stays_on_it() {
     pila.wait_focus("a");
     pila.combo("Super+Shift+o");
     let state = pila.wait("on B", |s| window_in(s, "a").unwrap()["output"] == "B");
-    let (x, y, w, h) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, y, w, h) = geometry_in(&state, "a");
     assert!(x >= 1280 && x + w <= 1280 + 800, "{x} {w}");
     assert!(y >= BAR && y + h <= 600, "{y} {h}");
 }
@@ -651,11 +745,7 @@ fn a_filled_window_fills_the_next_output_and_comes_back_there() {
             let a = window_in(s, "a").unwrap();
             a[field] == false && a["geometry"]["w"] == w
         });
-        assert_eq!(
-            rect(&window_in(&state, "a").unwrap()["geometry"]),
-            (x + 1280, y, w, h),
-            "{field}"
-        );
+        assert_eq!(geometry_in(&state, "a"), (x + 1280, y, w, h), "{field}");
     }
 }
 
@@ -698,15 +788,74 @@ fn a_dialog_goes_to_the_next_output_with_its_window() {
     pila.wait_focus("dialog");
     pila.combo("Super+Tab");
     let state = pila.state();
-    let before = rect(&window_in(&state, "dialog").unwrap()["geometry"]);
+    let before = geometry_in(&state, "dialog");
     pila.combo("Super+Shift+o");
     let state = pila.wait("on B", |s| {
         window_in(s, "dialog").unwrap()["output"] == "B"
             && window_in(s, "parent").unwrap()["output"] == "B"
     });
-    let after = rect(&window_in(&state, "dialog").unwrap()["geometry"]);
+    let after = geometry_in(&state, "dialog");
     assert_eq!(after.0, before.0 + 1280);
     assert_eq!(after.1, before.1);
+}
+
+/// Its minimized dialog too, filled or snapped or not: it comes back on
+/// that output, fitted to it, and so do its size and place from before.
+#[test]
+fn a_minimized_dialog_goes_to_the_next_output_with_its_window() {
+    let bar = BAR;
+    for (combo, on_b) in [
+        (None, None),
+        (Some("Super+Right"), Some((1280 + 512, bar, 512, 768 - bar))),
+        (Some("Super+m"), Some((1280, bar, 1024, 768 - bar))),
+        (Some("Super+f"), Some((1280, 0, 1024, 768))),
+    ] {
+        let mut pila = TestPila::start_with(Options {
+            outputs: Some("A:1280x800,B:1024x768".into()),
+            ..Options::default()
+        });
+        let client = pila.client();
+        let parent = client.window("parent").size(400, 300).create();
+        pila.wait_focus("parent");
+        let toplevel = client.toplevel(parent);
+        client
+            .window("dialog")
+            .size(200, 150)
+            .before_commit(|t| t.set_parent(Some(&toplevel)))
+            .create();
+        pila.wait_focus("dialog");
+        let (x, y, w, h) = pila.geometry("dialog");
+        if let Some(combo) = combo {
+            pila.combo(combo);
+            pila.wait("filled or snapped", |s| {
+                geometry_in(s, "dialog") != (x, y, w, h)
+            });
+        }
+        pila.combo("Super+n");
+        pila.wait_focus("parent");
+        pila.combo("Super+Shift+o");
+        let state = pila.wait("the window on B", |s| {
+            window_in(s, "parent").unwrap()["output"] == "B"
+        });
+        let dialog = window_in(&state, "dialog").unwrap();
+        assert_eq!(dialog["minimized"], true, "{combo:?}: still minimized");
+        assert_eq!(dialog["mapped"], false, "{combo:?}: still minimized");
+
+        pila.combo("Super+Tab");
+        pila.wait_focus("dialog");
+        let floating = (x + 1280, y, w, h);
+        let what = format!("{combo:?}: on B");
+        pila.wait(&what, |s| {
+            window_in(s, "dialog").unwrap()["output"] == "B"
+                && geometry_in(s, "dialog") == on_b.unwrap_or(floating)
+        });
+        if let Some(combo) = combo {
+            pila.combo(combo);
+            pila.wait(&format!("{combo}: back at its size on B"), |s| {
+                geometry_in(s, "dialog") == floating
+            });
+        }
+    }
 }
 
 #[test]
@@ -717,7 +866,7 @@ fn outputs_of_other_scales_take_a_moved_window() {
     pila.wait_focus("a");
     pila.combo("Super+Shift+o");
     let state = pila.wait("on B", |s| window_in(s, "a").unwrap()["output"] == "B");
-    let (x, _, w, _) = rect(&window_in(&state, "a").unwrap()["geometry"]);
+    let (x, _, w, _) = geometry_in(&state, "a");
     assert!(x >= 1280 && x + w <= 1280 + 640, "{x} {w}");
 }
 
@@ -734,10 +883,7 @@ fn with_one_output_nothing_moves() {
     let after = pila.state();
     assert_eq!(after["focused"], "a");
     assert_eq!(after["pointer"]["x"], before["pointer"]["x"]);
-    assert_eq!(
-        pila.geometry("a"),
-        rect(&window_in(&before, "a").unwrap()["geometry"])
-    );
+    assert_eq!(pila.geometry("a"), geometry_in(&before, "a"));
 }
 
 #[test]
@@ -825,9 +971,7 @@ fn the_quarters_take_a_quarter_of_the_output() {
             has.iter().all(|s| c.has(*s)) && !hasnt.iter().any(|s| c.has(*s))
         });
         let _ = state;
-        let state = pila.wait("its size", |s| {
-            rect(&window_in(s, "a").unwrap()["geometry"]) == geometry
-        });
+        let state = pila.wait("its size", |s| geometry_in(s, "a") == geometry);
         assert_eq!(window_in(&state, "a").unwrap()["snapped"], side);
     }
     // Again: restored to where it was before the first.
@@ -906,9 +1050,7 @@ fn the_top_and_bottom_halves_take_half_of_the_output() {
         client.wait_configure(window, side, |c| {
             has.iter().all(|s| c.has(*s)) && !c.has(hasnt)
         });
-        pila.wait("its size", |s| {
-            rect(&window_in(s, "a").unwrap()["geometry"]) == geometry
-        });
+        pila.wait("its size", |s| geometry_in(s, "a") == geometry);
     }
     // Again: restored to where it was before the first.
     pila.combo("Super+2");
@@ -931,9 +1073,7 @@ fn a_quarter_without_a_title_bar_takes_all_of_it() {
         .create();
     pila.wait_focus("a");
     pila.combo("Super+y");
-    pila.wait("its size", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (640, 400, 640, 400)
-    });
+    pila.wait("its size", |s| geometry_in(s, "a") == (640, 400, 640, 400));
 }
 
 #[test]
@@ -957,7 +1097,7 @@ fn dragging_to_a_corner_snaps_to_a_quarter_with_a_preview() {
     });
     assert!(state["snap_preview"].is_null());
     pila.wait("its size", |s| {
-        rect(&window_in(s, "a").unwrap()["geometry"]) == (0, 400 + BAR, 640, 400 - BAR)
+        geometry_in(s, "a") == (0, 400 + BAR, 640, 400 - BAR)
     });
 }
 
@@ -985,7 +1125,9 @@ fn showing_the_desktop_minimizes_the_windows_and_again_brings_them_back() {
 
 /// The window focused when the desktop was shown unmaps itself meanwhile
 /// (its client still there): showing the windows again gives the keyboard
-/// to one of those shown, not to it.
+/// to one of those shown, not to it. The configure showing the desktop sent
+/// it is acked only after it unmapped (as it came on a slow CI runner): an
+/// app that unmapped doesn't draw again before it maps anew.
 #[test]
 fn the_desktop_shown_again_doesnt_focus_a_window_unmapped_meanwhile() {
     let mut pila = TestPila::start();
@@ -994,9 +1136,15 @@ fn the_desktop_shown_again_doesnt_focus_a_window_unmapped_meanwhile() {
     pila.wait_focus("a");
     let b = client.window("b").size(300, 200).create();
     pila.wait_focus("b");
+    client.set_auto_ack(b, false);
     pila.combo("Super+h");
     pila.wait("nothing shown", |s| stacking(s).is_empty());
+    client.wait("b's configure", |s| s.windows[b.0].unacked.is_some());
     client.unmap(b);
+    client.set_auto_ack(b, true);
+    client.ack(b);
+    pila.settle();
+    client.roundtrip();
     pila.wait("b unmapped", |s| {
         window_in(s, "b").is_none_or(|w| w["mapped"] == false)
     });
@@ -1026,6 +1174,44 @@ fn showing_the_desktop_takes_a_window_whose_parent_is_minimized() {
     client.roundtrip();
     pila.combo("Super+h");
     pila.wait("nothing shown", |s| stacking(s).is_empty());
+}
+
+/// A modal dialog of a minimized window, minimized by showing the desktop,
+/// comes back with that window, which could do nothing without it; the
+/// desktop left, it's the dialog alone, as before.
+#[test]
+fn a_modal_dialog_taken_by_the_desktop_comes_back_with_its_window() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    let main = client.window("main").size(300, 200).create();
+    pila.wait_focus("main");
+    pila.combo("Super+n");
+    pila.wait("main minimized", |s| s["focused"].is_null());
+    let parent = client.toplevel(main);
+    let manager: XdgWmDialogV1 = client.bind("xdg_wm_dialog_v1", 1);
+    client
+        .window("dialog")
+        .size(200, 150)
+        .before_commit(|t| {
+            t.set_parent(Some(&parent));
+            manager
+                .get_xdg_dialog(t, &client.qh, "dialog".to_string())
+                .set_modal();
+        })
+        .create();
+    pila.wait_focus("dialog");
+    let minimized = |s: &Value, app: &str| window_in(s, app).unwrap()["minimized"] == true;
+    pila.combo("Super+h");
+    pila.wait("the desktop", |s| minimized(s, "dialog"));
+    pila.combo("Super+h");
+    let state = pila.wait("back", |s| !minimized(s, "dialog"));
+    assert!(minimized(&state, "main"), "as it was");
+    pila.combo("Super+h");
+    pila.wait("the desktop again", |s| minimized(s, "dialog"));
+    pila.combo("Super+Tab");
+    pila.wait("both back", |s| {
+        !minimized(s, "main") && !minimized(s, "dialog")
+    });
 }
 
 #[test]
@@ -1113,6 +1299,31 @@ fn bringing_one_window_back_ends_a_shown_desktop() {
     assert_eq!(window_in(&state, &back).unwrap()["minimized"], true);
 }
 
+/// Mod+Tab with the desktop shown, given up with Escape, leaves no trace:
+/// `show-desktop` again still brings every window back.
+#[test]
+fn a_cancelled_switch_keeps_the_desktop_shown() {
+    let mut pila = TestPila::start();
+    let client = pila.client();
+    for name in ["a", "b"] {
+        client.window(name).create();
+        pila.wait_focus(name);
+    }
+    pila.combo("Super+h");
+    pila.wait("hidden", |s| stacking(s).is_empty());
+    pila.key_press("Super");
+    pila.key("Tab");
+    pila.wait("a pick shown", |s| stacking(s).len() == 1);
+    pila.key("Tab");
+    pila.wait("the other pick shown", |s| stacking(s).len() == 1);
+    pila.key("Escape");
+    pila.wait("hidden again", |s| stacking(s).is_empty());
+    pila.key_release("Super");
+    pila.combo("Super+h");
+    let state = pila.wait("both back", |s| stacking(s).len() == 2);
+    assert_eq!(stacking(&state), ["a", "b"]);
+}
+
 #[test]
 fn a_dialog_goes_and_comes_back_with_a_shown_desktop() {
     let mut pila = TestPila::start();
@@ -1178,4 +1389,79 @@ fn a_window_opened_while_locked_stays_below_one_kept_on_top() {
     client.window("late").size(200, 200).create();
     pila.wait_window("late");
     assert_eq!(stacking(&pila.state()), ["other", "late", "pin"]);
+}
+
+/// Moving a focused transient child to another output keeps the child above
+/// its parent in the stacking order and refits a filled (maximized) parent
+/// to the target output instead of shifting it raw.
+#[test]
+fn moving_a_transient_child_to_another_output_keeps_it_above_its_filled_parent() {
+    let mut pila = TestPila::start_with(Options {
+        outputs: Some("A:1280x800,B:1024x768".into()),
+        ..Options::default()
+    });
+    let client = pila.client();
+    let parent = client.window("parent").size(400, 300).create();
+    pila.wait_focus("parent");
+    pila.combo("Super+m");
+    pila.wait("parent maximized on A", |s| {
+        geometry_in(s, "parent") == (0, BAR, 1280, 800 - BAR)
+    });
+    let toplevel = client.toplevel(parent);
+    client
+        .window("dialog")
+        .size(200, 150)
+        .before_commit(|t| t.set_parent(Some(&toplevel)))
+        .create();
+    pila.wait_focus("dialog");
+    pila.combo("Super+Shift+o");
+    let state = pila.wait("both on B", |s| {
+        window_in(s, "dialog").is_some_and(|w| w["output"] == "B")
+            && window_in(s, "parent").is_some_and(|w| w["output"] == "B")
+    });
+    assert_eq!(
+        stacking(&state),
+        ["parent", "dialog"],
+        "dialog stays above parent"
+    );
+    pila.wait("parent refit to B", |s| {
+        geometry_in(s, "parent") == (1280, BAR, 1024, 768 - BAR)
+    });
+}
+
+/// A window that opens on another workspace doesn't deactivate the active
+/// fullscreen window on this workspace or drop it below an always-on-top
+/// window.
+#[test]
+fn opening_a_window_on_another_workspace_keeps_an_active_fullscreen_window_on_top() {
+    let mut pila =
+        TestPila::with_config("[[window-rule]]\napp-id = \"bg\"\nopen-on-workspace = 2\n");
+    let client = pila.client();
+    client.window("pin").size(300, 200).create();
+    pila.wait_focus("pin");
+    pila.combo("Super+t");
+    pila.wait("pin marked", |s| {
+        window_in(s, "pin").unwrap()["always_on_top"] == true
+    });
+    let fs = client.window("fs").size(400, 300).create();
+    pila.wait_focus("fs");
+    pila.combo("Super+f");
+    pila.wait("fs fullscreen above pin", |s| {
+        geometry_in(s, "fs") == (0, 0, 1280, 800) && top(s) == "fs"
+    });
+    client.wait_configure(fs, "fs active", |c| {
+        c.has(states::FULLSCREEN) && c.has(states::ACTIVATED)
+    });
+
+    client.window("bg").size(300, 200).create();
+    pila.wait("bg parked on workspace 2", |s| {
+        window_in(s, "bg").is_some_and(|w| w["workspace"] == 2)
+    });
+    pila.settle();
+    client.roundtrip();
+    assert_eq!(top(&pila.state()), "fs", "fs stays above pin");
+    assert!(
+        client.last_configure(fs).has(states::ACTIVATED),
+        "fs stays activated"
+    );
 }

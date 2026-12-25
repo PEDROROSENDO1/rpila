@@ -12,6 +12,7 @@
 //! it's there; all of it goes when it's hidden.
 
 use crate::i18n::{tr, tr_later, tr_with};
+use crate::render::Canvas;
 use std::{cell::RefCell, rc::Rc};
 
 use smithay::{
@@ -542,8 +543,8 @@ fn columns(sections: &[Section]) -> [Vec<Section>; 2] {
 
 /// `path` with the home directory as "~".
 fn home_relative(path: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    match home.and_then(|home| path.strip_prefix(home).ok().map(|p| p.to_owned())) {
+    match crate::config::home().and_then(|home| path.strip_prefix(home).ok().map(|p| p.to_owned()))
+    {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
@@ -845,7 +846,10 @@ pub fn elements(
     output_geo: Rectangle<i32, Logical>,
     scale: Scale<f64>,
 ) -> Vec<PilaRenderElement> {
-    let origin = output_geo.loc;
+    let canvas = Canvas {
+        origin: output_geo.loc,
+        scale,
+    };
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
     let mut elements = Vec::new();
@@ -862,8 +866,7 @@ pub fn elements(
             &mut buffers.frame,
             (view.rect, view.rounding),
             colors,
-            origin,
-            scale,
+            canvas,
         ));
     }
     elements.push(crate::panel::dim(
@@ -871,8 +874,7 @@ pub fn elements(
         output_name,
         output_geo,
         1.0,
-        origin,
-        scale,
+        canvas,
     ));
     elements
 }

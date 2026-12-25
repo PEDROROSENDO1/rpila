@@ -46,7 +46,8 @@ clients against Pila, and inspect logs. They can't see the screen or access bare
 anything visual and everything in the DRM/KMS backend comes back to me to test.
 
 The exact instructions they follow live in the repo: [CLAUDE.md](../CLAUDE.md),
-[tests/CLAUDE.md](../tests/CLAUDE.md), and [scripts/CLAUDE.md](../scripts/CLAUDE.md), with
+[tests/CLAUDE.md](../tests/CLAUDE.md), [scripts/CLAUDE.md](../scripts/CLAUDE.md) and
+[settings/CLAUDE.md](../settings/CLAUDE.md), with
 [AGENTS.md](../AGENTS.md) inlining the first for assistants that read that file instead, so there
 is one set of rules whichever assistant does the work. Human contributors follow the same rules.
 They are written down in detail because an assistant follows explicit rules well, but won't pick
@@ -62,8 +63,8 @@ lands quickly, skipping any of it isn't an option.
 
 Every feature gets integration tests. Each test launches a real Pila instance on a headless
 backend, connects real clients (a synthetic Wayland client, plus Xwayland for X11 tests), injects
-input, and verifies state through a control socket. There are over 1,400 integration tests across
-51 files and over 400 unit tests, all run in CI on every push to `main` and every pull request.
+input, and verifies state through a control socket. They, the unit tests and the settings app's
+own run in CI on every push to `main` and every pull request ([how many](ROADMAP.md)).
 [tests/FEATURES.md](../tests/FEATURES.md) maps every feature to its tests (or explains why it can't
 be automated, such as bare-metal hardware or visual checks), and a test fails if that inventory ever falls
 out of sync with the suite.
@@ -142,26 +143,19 @@ SDDM, LightDM, and started from a login script with no display manager;
 [TESTERS.md](TESTERS.md) lists who tested what and what their reports changed. A rented cloud GPU
 (an NVIDIA Tesla T4) ran the test suite, the real apps and the DRM backend on both NVIDIA's driver
 and nouveau with NVK, rendering for a virtual `vkms` display; it has no monitors or input of its
-own, so it complements testers rather than replacing them. What still needs
-testing, as the README tracks it: newer NVIDIA cards, dual-GPU laptops and outputs on a second GPU,
-non-systemd systems, high refresh rates, 4K displays, and mixed monitor scaling.
+own, so it complements testers rather than replacing them. What still needs testing is listed in
+[TESTERS.md](TESTERS.md#joining).
 
 ### CI
 
 Every push to `main` and every pull request runs `cargo fmt`, `clippy -D warnings`, a `--locked`
-release build, the tests (split in two halves across two runners), real apps (`foot`, `kitty`,
-`weston-terminal`, GTK 4, `xterm`, `fcitx5`, the window switcher, the overview, and Noctalia) driven
-with real input by `scripts/apps`, an AUR package build (the same way users build it), a `.deb` and
-`.rpm` build, a staged install, and `shellcheck`. Each release's `.deb` and `.rpm` packages are
-built and installed in clean Ubuntu, Debian, and Fedora containers
-before they reach the package repositories. Weekly, and whenever dependencies change, CI also
-builds on Debian, Ubuntu, Fedora, Alpine (musl), and Nix, checks the minimum supported Rust
-version, and runs `cargo audit`. Also weekly, the `cargo-fuzz` targets (the config parser, EDID,
-gamma ramps, IPC requests, saved app shortcuts and sessions, and Wayland protocol streams) run for
-a few minutes each, mutation testing checks that the tests catch changed code, the screen sharing
-and capture tests run under AddressSanitizer, the DRM/KMS backend runs on the kernel's `vkms`
-virtual display driver, and thousands of random window-management sequences run against the
-invariants (see above).
+release build, the tests, real apps (`foot`, `kitty`, `weston-terminal`, GTK 4, `xterm`, `fcitx5`,
+the window switcher, the overview, Noctalia, and Pila's settings app) driven with real input by
+`scripts/apps`, the packages, and a staged install. Weekly, CI also runs the fuzz targets, mutation
+testing, tests under AddressSanitizer, the DRM/KMS backend on the kernel's `vkms` driver, builds on
+other distros, and thousands of random window-management sequences against the invariants (see
+above). The full list, and when each check runs, is in [CONTRIBUTING.md](../CONTRIBUTING.md)
+(*Checks before submitting*).
 
 ### Documentation
 
@@ -247,11 +241,9 @@ verified by running `scripts/check` on real hardware.
 
 Version 0.6.1 introduced late rendering: drawing each frame as close to the monitor refresh as
 safely possible rather than right after the previous vblank, so recent client commits still make
-that refresh. On my laptop, redraw-to-scanout latency dropped from 25.8 ms to 21.3 ms on the
-internal screen and from 28.5 ms to 21.7 ms on the external monitor; on 0.10.1 (2026-12-01, laptop
-screen, on AC power) it was 22.8 ms against 27.5 ms without it. Getting there took about
-fifteen TTY runs of `scripts/check`, half of which failed, and what shipped was not the first
-version that passed:
+that refresh; what it saves on my laptop is in [What sets Pila apart](WHY-PILA.md#performance-model).
+Getting there took about fifteen TTY runs of `scripts/check`, half of which failed, and what
+shipped was not the first version that passed:
 
 - The first version computed its safety margin from each monitor's recent worst frame plus the
   other monitor's worst. That passed with two monitors, but trimming the other monitor's part to
@@ -294,6 +286,8 @@ by hand.
 cargo test
 scripts/check --nested    # or scripts/check from a TTY on real hardware
 scripts/coverage
+cargo test --manifest-path settings/Cargo.toml   # the settings app, after cargo build
+scripts/coverage --settings
 ```
 
 If something doesn't hold up, open an issue, regardless of who or what wrote the code.

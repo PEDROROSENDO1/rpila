@@ -64,6 +64,13 @@ pub(crate) fn on_an_output(space: &Space<Window>, rect: Rectangle<i32, Logical>)
         .any(|geo| geo.overlaps(rect))
 }
 
+/// `window` was sent to another output: it doesn't go back to the one it
+/// left. One off the screen (a minimized dialog, with its window) isn't seen
+/// to have moved otherwise (`bring_windows_back`).
+pub(crate) fn sent_elsewhere(window: &Window) {
+    left(window).0.borrow_mut().take();
+}
+
 /// Whether `window` was just noted as leaving an output and not put
 /// anywhere yet: `fixup_windows` moves it, even with a sliver of it on
 /// another output.
@@ -82,7 +89,9 @@ impl Pila {
     /// `output` was taken out of the `Space`: note the windows that were
     /// mostly on it (more of it there than on any output left: a sliver
     /// elsewhere doesn't keep it where it is), which `fixup_windows` moves
-    /// next, and where they were on it.
+    /// next, and where they were on it. One still where another output that
+    /// went before left it (every monitor powered off, one after the other),
+    /// or off the screen since, keeps that note: it goes back to that one.
     pub(crate) fn note_windows_leaving(&mut self, output: &Output) {
         let Some(gone) = output_rect(output) else {
             return;
@@ -105,8 +114,22 @@ impl Pila {
             if on_gone == 0 || elsewhere >= on_gone {
                 continue;
             }
-            let restore_at = restore_geometry(window).map(|r| r.loc - gone.loc);
-            *left(window).0.borrow_mut() = Some(Left {
+            let mut note = left(window).0.borrow_mut();
+            // Off the screen, it wasn't put anywhere since: this output only
+            // took the place in the layout of the one it left.
+            let on_space = self.space.element_location(window).is_some();
+            if !on_space && note.as_ref().is_some_and(|n| n.placed.is_none()) {
+                continue;
+            }
+            let here = Some((output.name(), loc - gone.loc));
+            if let Some(note) = note.as_mut().filter(|n| n.placed == here) {
+                note.placed = None;
+                continue;
+            }
+            let restore_at = restore_geometry(window)
+                .or_else(|| crate::snap::snapped_from(window))
+                .map(|r| r.loc - gone.loc);
+            *note = Some(Left {
                 output: output.name(),
                 at: loc - gone.loc,
                 restore_at,
@@ -123,6 +146,24 @@ impl Pila {
                 continue;
             };
             note.placed = self.place_on_output(window);
+        }
+    }
+
+    /// Run `place` on `window`, keeping `Left::placed` in sync if the window
+    /// was still where `fixup_windows` put it (e.g. `fullscreen_committed`
+    /// shifting a fullscreen window once it commits its new size).
+    pub(crate) fn note_window_adjusted(&mut self, window: &Window, place: impl FnOnce(&mut Self)) {
+        let still_placed = left(window)
+            .0
+            .borrow()
+            .as_ref()
+            .and_then(|n| n.placed.as_ref())
+            .is_some_and(|placed| self.place_on_output(window).as_ref() == Some(placed));
+        place(self);
+        if still_placed {
+            if let Some(note) = left(window).0.borrow_mut().as_mut() {
+                note.placed = self.place_on_output(window);
+            }
         }
     }
 
@@ -175,8 +216,9 @@ impl Pila {
                 continue;
             };
             left(&window).0.borrow_mut().take();
-            // One off the screen since it left wasn't put anywhere (nothing
-            // moves it): it goes back as long as nothing did since.
+            // One off the screen since it left wasn't put anywhere (one sent
+            // to another output has no note left: `sent_elsewhere`): it goes
+            // back as long as nothing did since.
             let stayed = match note.placed {
                 Some(_) => self.place_on_output(&window) == note.placed,
                 None => !on_space,
@@ -187,8 +229,14 @@ impl Pila {
             debug!(output = note.output, "a window back on its output");
             // Where it is in the stack: windows raised meanwhile stay above.
             self.place_window(&window, home.loc + note.at, false);
+            if crate::fill::fill_state(&window).1 {
+                // So `refit_to_usable_area` fills this output, not the
+                // fallback one it was moved onto while this one was gone.
+                crate::fill::set_fullscreen_on(&window, Some(note.output.clone()));
+            }
             if let Some(at) = note.restore_at {
                 map_restore_geometry(&window, |rect| rect.loc = home.loc + at);
+                crate::snap::map_snap_restore_geometry(&window, |rect| rect.loc = home.loc + at);
             }
             self.keep_transients_above(&window);
             self.x11_window_moved(&window);
@@ -238,7 +286,8 @@ impl Pila {
     /// Windows follow their output: one mostly on an output that moved
     /// since windows were last fit to the outputs (`Outputs::places`) moves
     /// as much, on the `Space` or off it (another workspace, minimized),
-    /// its restored place with it, and so does the pointer. Then each window
+    /// its restored place with it, and so does the pointer; a move or resize
+    /// under way ends. Then each window
     /// on an output that moved or changed size gets its title bar back inside
     /// the usable area if it left it (`bar_inside`): an output that shrank.
     /// First thing in `fixup_windows` (after `start_layout_at_origin`),
@@ -259,6 +308,11 @@ impl Pila {
             .collect();
         if changed.is_empty() {
             return;
+        }
+        // A window moved or resized goes from where it and the pointer were
+        // in the layout: it ends there.
+        if changed.values().any(|delta| *delta != Point::from((0, 0))) {
+            self.end_move_or_resize();
         }
         let delta_for = |rect: Rectangle<i32, Logical>| {
             mostly_on(&before, rect).and_then(|name| changed.get(name).copied())
@@ -282,11 +336,13 @@ impl Pila {
             let Some(loc) = loc else {
                 continue;
             };
-            map_restore_geometry(&window, |rect| {
+            let follow = |rect: &mut Rectangle<i32, Logical>| {
                 if let Some(delta) = delta_for(*rect) {
                     rect.loc += delta;
                 }
-            });
+            };
+            map_restore_geometry(&window, follow);
+            crate::snap::map_snap_restore_geometry(&window, follow);
             let Some(delta) = delta_for(Rectangle::new(loc, window.geometry().size)) else {
                 continue;
             };

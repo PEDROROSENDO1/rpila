@@ -14,6 +14,7 @@ pub mod pipewire;
 pub mod protocols;
 pub mod session_protocol;
 pub mod tray;
+pub mod x11;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -30,6 +31,15 @@ pub use client::Client;
 
 /// How long a condition may take before the test fails.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// The title bar's height (`decoration::TITLE_BAR_HEIGHT`).
+pub const BAR: i64 = 28;
+/// A title bar button's width (`decoration::BUTTON_WIDTH`).
+pub const BUTTON: i64 = 26;
+/// Where nothing is drawn: `[colors] background`'s default ("#1f2126").
+pub const BACKGROUND: [u8; 4] = [31, 33, 38, 255];
+/// The accent, opaque: `[colors] snap-preview`'s default ("#6b9be64d"),
+/// as the switcher's selected tile and Pila's panels have it.
+pub const ACCENT: [u8; 4] = [0x6b, 0x9b, 0xe6, 255];
 
 /// What a test starts pila with.
 #[derive(Default)]
@@ -326,11 +336,36 @@ impl TestPila {
     }
 
     pub fn try_request(&mut self, request: Value) -> Value {
-        let mut line = request.to_string();
-        line.push('\n');
-        if let Err(err) = self.control.get_mut().write_all(line.as_bytes()) {
+        self.send_requests(std::slice::from_ref(&request));
+        self.read_response(&request)
+    }
+
+    /// Answers to `requests` as Pila is once it was stopped for `time`:
+    /// they're all waiting for it as it goes on, and answered before any
+    /// timer due meanwhile fires.
+    pub fn requests_after_a_stop<const N: usize>(
+        &mut self,
+        time: Duration,
+        requests: [Value; N],
+    ) -> [Value; N] {
+        let pid = self.pid() as i32;
+        // SAFETY: signals to the Pila this test started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        self.send_requests(&requests);
+        std::thread::sleep(time);
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+        requests.map(|request| self.read_response(&request))
+    }
+
+    fn send_requests(&mut self, requests: &[Value]) {
+        let lines: String = requests.iter().map(|r| format!("{r}\n")).collect();
+        if let Err(err) = self.control.get_mut().write_all(lines.as_bytes()) {
             panic!("control socket: {err}\n{}", self.log_tail());
         }
+    }
+
+    fn read_response(&mut self, request: &Value) -> Value {
         let mut response = String::new();
         match self.control.read_line(&mut response) {
             Ok(n) if n > 0 => serde_json::from_str(&response).expect("a JSON response"),
@@ -562,15 +597,38 @@ impl TestPila {
         self.child.id()
     }
 
-    /// Lower this pila's limit of open files (soft and hard) to what it has
-    /// open now plus `room`, so the next few descriptors it takes run out.
+    /// Lower this pila's limit of open files (soft and hard) so that only
+    /// `room` more descriptors open: the next few it takes run out.
+    ///
+    /// The limit bounds a new descriptor's number, not how many are open,
+    /// and a new one takes the lowest number free: one closed below others
+    /// leaves a hole that opens whatever the count. So the limit is the
+    /// number with `room` free ones below it.
     pub fn limit_open_files(&self, room: u64) {
-        let open = std::fs::read_dir(format!("/proc/{}/fd", self.pid()))
-            .unwrap()
-            .count() as u64;
+        let open: std::collections::HashSet<u64> =
+            std::fs::read_dir(format!("/proc/{}/fd", self.pid()))
+                .unwrap()
+                .map(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
+                .collect();
+        let mut free = 0;
+        let mut number = 0;
+        while open.contains(&number) || free < room {
+            if !open.contains(&number) {
+                free += 1;
+            }
+            number += 1;
+        }
         let limit = libc::rlimit {
-            rlim_cur: open + room,
-            rlim_max: open + room,
+            rlim_cur: number,
+            rlim_max: number,
         };
         // SAFETY: `limit` is a valid rlimit; pila is our own child.
         let set = unsafe {
@@ -679,8 +737,12 @@ impl Drop for TestPila {
     fn drop(&mut self) {
         // SIGTERM quits pila cleanly (Xwayland stopped, a coverage profile
         // written); SIGKILL if it doesn't.
-        // SAFETY: a signal to our own child.
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        // Only while it runs: one already reaped (`wait_exit`, `alive`) gave
+        // its PID back, maybe to another test's process by now.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // SAFETY: a signal to our own child, not reaped yet.
+            unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        }
         let started = Instant::now();
         while matches!(self.child.try_wait(), Ok(None))
             && started.elapsed() < Duration::from_secs(2)
@@ -742,8 +804,8 @@ pub fn monotonic_now() -> Duration {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: a valid pointer to a timespec.
     assert_eq!(
+        // SAFETY: a valid pointer to a timespec.
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) },
         0
     );
@@ -761,6 +823,16 @@ pub fn window_in<'a>(state: &'a Value, app_id: &str) -> Option<&'a Value> {
     first
 }
 
+/// The geometry (x, y, w, h) of the window with `app_id` in a state; panics
+/// if there's none.
+#[track_caller]
+pub fn geometry_in(state: &Value, app_id: &str) -> (i64, i64, i64, i64) {
+    let Some(window) = window_in(state, app_id) else {
+        panic!("no window {app_id:?}");
+    };
+    rect(&window["geometry"])
+}
+
 /// Whether two pixels' colors are within `tolerance` of each other in
 /// every channel but alpha.
 pub fn near(a: [u8; 4], b: [u8; 4], tolerance: i32) -> bool {
@@ -772,7 +844,6 @@ pub fn rgba([a, r, g, b]: [u8; 4]) -> [u8; 4] {
     [r, g, b, a]
 }
 
-/// A rectangle of the state as (x, y, w, h).
 /// Whether `veiled` is `lit` under a veil of `background` at `alpha` (a
 /// control that takes no input yet: `panel::unarmed_veil`), within a step
 /// or two of rounding.
@@ -783,6 +854,7 @@ pub fn is_veiled(veiled: [u8; 4], lit: [u8; 4], background: [u8; 4], alpha: f32)
     })
 }
 
+/// A rectangle of the state as (x, y, w, h).
 pub fn rect(value: &Value) -> (i64, i64, i64, i64) {
     (
         value["x"].as_i64().unwrap(),

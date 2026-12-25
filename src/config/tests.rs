@@ -141,13 +141,35 @@ fn every_named_action_parses_to_itself() {
     }
     assert_eq!(Action::parse("none"), Ok(None));
     let err = Action::parse("explode").unwrap_err();
-    assert!(err.contains("spawn <command>, terminal,") && err.ends_with("quit, confirm-quit, focus-output <next|prev>, move-to-output <next|prev>, workspace <n|next|prev|back>, move-to-workspace <n|next|prev|back> [follow], switch-layout <n|next|prev>, snap <left|right|up|down>, overview <open|close> or none)"), "{err}");
+    assert!(err.contains("spawn <command>, terminal,") && err.ends_with("quit, confirm-quit, focus-output <next|prev>, move-to-output <next|prev>, workspace <n|next|prev|back>, move-to-workspace <n|next|prev|back> [follow], switch-layout <n|next|prev>, snap-toward <left|right|up|down>, overview <open|close> or none)"), "{err}");
     assert_eq!(
-        Action::parse("snap up"),
+        Action::parse("snap-toward up"),
         Ok(Some(Action::SnapToward(Direction::Up)))
     );
     let err = Action::parse("snap sideways").unwrap_err();
     assert!(err.contains("must be left, right, up or down"), "{err}");
+}
+
+/// An action renamed is still read by its old name, with a warning to
+/// rename it, in a binding or a gesture (`renamed::renamed_action`).
+#[test]
+fn renamed_actions_are_read_by_their_old_names() {
+    assert_eq!(
+        Action::parse("snap left"),
+        Action::parse("snap-toward left")
+    );
+    assert_eq!(renamed_action("snap up").as_deref(), Some("snap-toward up"));
+    assert_eq!(renamed_action("snap-left"), None);
+    assert_eq!(renamed_action("spawn snap left"), None);
+    let config = read_with_includes(
+        "renamed-actions",
+        "[bindings]\n\"Mod+h\" = \"snap left\"\n[gestures]\n\"swipe-3-up\" = \"snap up\"\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
+    assert!(config.warnings[0].contains("\"snap-toward left\""));
+    assert!(config.warnings[1].contains("gesture \"swipe-3-up\""));
 }
 
 #[test]
@@ -412,41 +434,71 @@ fn a_modifier_alone_is_a_tap() {
     assert_eq!(config.action_for(Keysym::Super_L, &logo), None);
     assert_eq!(config.action_for(Keysym::Super_R, &logo), None);
     assert_eq!(
-        config.tap_action(Keysym::Super_R, &logo),
+        config
+            .tap_binding(Keysym::Super_R, &logo)
+            .map(|b| b.action.clone()),
         Some(Action::Launcher)
     );
     assert_eq!(
-        config.tap_action(Keysym::Alt_R, &alt),
+        config
+            .tap_binding(Keysym::Alt_R, &alt)
+            .map(|b| b.action.clone()),
         Some(Action::Terminal)
     );
     assert_eq!(
-        config.tap_action(Keysym::Control_L, &ctrl),
+        config
+            .tap_binding(Keysym::Control_L, &ctrl)
+            .map(|b| b.action.clone()),
         Some(Action::ToggleMaximize)
     );
     // With another modifier held, it isn't a tap.
     assert_eq!(
-        config.tap_action(Keysym::Super_L, &mods(false, false, true, true)),
+        config
+            .tap_binding(Keysym::Super_L, &mods(false, false, true, true))
+            .map(|b| b.action.clone()),
         None
     );
-    assert_eq!(config.tap_action(Keysym::d, &logo), None);
+    assert_eq!(
+        config
+            .tap_binding(Keysym::d, &logo)
+            .map(|b| b.action.clone()),
+        None
+    );
 
     // "Mod" follows `mod`; "none" removes it; without a launcher the
     // default does nothing.
     let nested = Config::from_toml(r#"launcher = "fuzzel""#, &no_env).unwrap();
     assert_eq!(nested.mod_key, ModKey::Alt);
     assert_eq!(
-        nested.tap_action(Keysym::Alt_L, &alt),
+        nested
+            .tap_binding(Keysym::Alt_L, &alt)
+            .map(|b| b.action.clone()),
         Some(Action::Launcher)
     );
-    assert_eq!(nested.tap_action(Keysym::Super_L, &logo), None);
+    assert_eq!(
+        nested
+            .tap_binding(Keysym::Super_L, &logo)
+            .map(|b| b.action.clone()),
+        None
+    );
     let unbound = Config::from_toml(
         "launcher = \"fuzzel\"\n[bindings]\n\"Mod\" = \"none\"\n",
         &no_env,
     )
     .unwrap();
-    assert_eq!(unbound.tap_action(Keysym::Alt_L, &alt), None);
+    assert_eq!(
+        unbound
+            .tap_binding(Keysym::Alt_L, &alt)
+            .map(|b| b.action.clone()),
+        None
+    );
     let no_launcher = Config::from_toml(r#"launcher = """#, &no_env).unwrap();
-    assert_eq!(no_launcher.tap_action(Keysym::Alt_L, &alt), None);
+    assert_eq!(
+        no_launcher
+            .tap_binding(Keysym::Alt_L, &alt)
+            .map(|b| b.action.clone()),
+        None
+    );
 
     // Shift isn't a tap, and a modifier as the key of a combo is no key.
     for text in ["Shift", "Mod+Alt", "Mod+Super"] {
@@ -986,6 +1038,7 @@ fn the_cursor_theme_and_size_are_optional_and_bounded() {
     assert_eq!(cursor.size, Some(32));
     for (text, wanted) in [
         ("[cursor]\ntheme = \" \"", "cursor.theme is empty"),
+        ("[cursor]\ntheme = \"Adwaita\\u0000\"", "NUL"),
         ("[cursor]\nsize = 4", "cursor.size = 4: must be 8 to 256"),
         ("[cursor]\nsize = 300", "cursor.size = 300"),
     ] {
@@ -1246,7 +1299,7 @@ fn animations_are_on_by_default_and_configurable() {
     );
 
     let config = Config::from_toml(
-        "[animations]\nspeed = 2\nminimize = false\nlayer = 100\nworkspace = true",
+        "[animations]\nslowness = 2\nminimize = false\nlayer = 100\nworkspace = true",
         &no_env,
     )
     .unwrap();
@@ -1270,12 +1323,125 @@ fn animations_are_on_by_default_and_configurable() {
         .all(|kind| off.animations.duration(*kind).is_none()));
 
     let err = |text| Config::from_toml(text, &no_env).unwrap_err();
-    assert!(err("[animations]\nspeed = 0").contains("outside"));
+    assert!(err("[animations]\nslowness = 0").contains("outside"));
     assert!(err("[animations]\nlayer = 5000").contains("1 to 1000"));
     assert!(err("[animations]\nlayer = 0").contains("false turns it off"));
     assert!(err("[animations]\nfade = 100").contains("unknown field"));
     // The form it used to take.
     assert!(err("[animations]\nlayer = { duration = 100 }").contains("a duration in ms"));
+}
+
+/// A key renamed is still read by its old name (CHANGELOG, "Changed
+/// (breaking)"), so a file written before keeps working, with a warning to
+/// rename it, an included file's too. Each of `renamed::RENAMED`, with
+/// `tests/fixtures/every-key.toml`'s value.
+#[test]
+fn renamed_keys_are_read_by_their_old_names() {
+    let every_key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/every-key.toml"
+    ))
+    .unwrap();
+    let no_env = |_: &str| None;
+    let read = |text: &str| format!("{:?}", Config::from_toml(text, &no_env).unwrap());
+    for (at, name, old) in renamed::RENAMED {
+        // The first line setting it, under its table's header.
+        let mut header = "";
+        let value = every_key
+            .lines()
+            .find_map(|line| {
+                if line.starts_with('[') {
+                    header = line;
+                }
+                let ours = header.trim_matches(['[', ']']) == *at;
+                line.strip_prefix(&format!("{name} = ")).filter(|_| ours)
+            })
+            .unwrap();
+        let text = |key: &str| format!("{header}\n{key} = {value}\n");
+        assert_eq!(read(&text(old)), read(&text(name)), "{at}: {old}");
+        let config = read_with_includes("renamed", &text(old), &[]).unwrap();
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains(&format!("[{at}] {old} is now called {name}")));
+        let main = "include = [\"old.toml\"]\n";
+        let config = read_with_includes("renamed", main, &[("old.toml", &text(old))]).unwrap();
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].contains("old.toml: "),
+            "{:?}",
+            config.warnings
+        );
+        let config = read_with_includes("renamed", &text(name), &[]).unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+}
+
+/// A key by its old name in one file and its new name in another (an
+/// include written before the rename, the config file after, as Pila
+/// Settings writes it) is one key: the later file's, as for any other, with
+/// a warning for the old name and, for an include, that the config file
+/// overrides it. Not two that serde takes for the same field
+/// twice, which refused the whole config.
+#[test]
+fn a_key_by_its_old_name_in_one_file_and_its_new_in_another_is_one_key() {
+    let hide = |main: &str, included: &[(&str, &str)]| {
+        let config = read_with_includes("renamed-mixed", main, included).unwrap();
+        (config.cursor.hide_after_inactive, config.warnings)
+    };
+    let old = "[cursor]\nhide-after-inactive-ms = 1000\n";
+    let new = "[cursor]\nhide-after-inactive = 1000\n";
+    let main = |key: &str| format!("include = [\"a.toml\", \"b.toml\"]\n[cursor]\n{key} = 3000\n");
+    // The config file's, whichever name each file uses.
+    for (main_key, included) in [
+        ("hide-after-inactive", old),
+        ("hide-after-inactive-ms", new),
+    ] {
+        let (ms, warnings) = hide(&main(main_key), &[("a.toml", included)]);
+        assert_eq!(ms, 3000, "{main_key} over {included:?}");
+        // The old name's, and the include's [cursor] overridden whole.
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].contains("hide-after-inactive-ms is now called"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].contains("a.toml: the config file sets everything it sets in [cursor]"),
+            "{warnings:?}"
+        );
+    }
+    // Two included files: the later one's.
+    let includes = "include = [\"a.toml\", \"b.toml\"]\n";
+    let (ms, _) = hide(
+        includes,
+        &[
+            ("a.toml", old),
+            ("b.toml", "[cursor]\nhide-after-inactive = 2000\n"),
+        ],
+    );
+    assert_eq!(ms, 2000);
+    let (ms, _) = hide(
+        includes,
+        &[
+            ("a.toml", new),
+            ("b.toml", "[cursor]\nhide-after-inactive-ms = 2000\n"),
+        ],
+    );
+    assert_eq!(ms, 2000);
+    // [animations] too.
+    let config = read_with_includes(
+        "renamed-mixed",
+        "include = [\"a.toml\"]\n[animations]\nslowness = 3.0\n",
+        &[("a.toml", "[animations]\nspeed = 2.0\n")],
+    )
+    .unwrap();
+    let alone = Config::from_toml("[animations]\nslowness = 3.0\n", &|_| None).unwrap();
+    assert_eq!(config.animations, alone.animations);
+    // One file with both names is still refused.
+    assert!(read_with_includes(
+        "renamed-mixed",
+        &format!("{old}hide-after-inactive = 3\n"),
+        &[]
+    )
+    .is_err());
 }
 
 #[test]
@@ -1457,6 +1623,20 @@ fn gestures_have_defaults_and_can_be_changed() {
     assert!(err(r#"gestures = { "swipe-2-left" = "close" }"#).contains("unknown gesture"));
     assert!(err(r#"gestures = { "pinch-3-in" = "close" }"#).contains("unknown gesture"));
     assert!(err(r#"gestures = { "swipe-3-left" = "fly" }"#).contains("unknown action"));
+}
+
+#[test]
+fn toml_1_1_inline_tables_span_lines() {
+    // As Pila Settings' toml_edit writes and reads them.
+    let text = "gestures = {\n  \"swipe-3-down\" = \"minimize\",\n}\n";
+    let config = Config::from_toml(text, &no_env).unwrap();
+    assert_eq!(
+        config.gesture_action(Gesture {
+            fingers: 3,
+            direction: SwipeDirection::Down
+        }),
+        Some(Action::Minimize)
+    );
 }
 
 #[test]
@@ -1748,9 +1928,77 @@ fn every_default_comes_from_the_example() {
 fn the_example_as_ones_own_file_changes_nothing() {
     // Pila writes it on the first run: its bindings then come twice,
     // once as the defaults and once as the file's own, to the same end.
+    // `-c` too: the example's `autostart` as it is counts as left out.
     let empty = Config::from_toml("", &no_env).unwrap();
     let example = Config::from_toml(EXAMPLE, &no_env).unwrap();
+    assert!(example.autostart_is_example);
     assert_eq!(sorted(example), sorted(empty));
+}
+
+/// The example's `autostart` as this was written. When it changes, the list
+/// it had goes into `EARLIER_EXAMPLE_AUTOSTARTS` (files Pila wrote from it
+/// keep it, and `-c` leaves it out), then this takes the new one.
+#[test]
+fn the_examples_autostart_is_the_one_known() {
+    assert_eq!(
+        example_autostart(),
+        [
+            "swaybg",
+            "waybar",
+            "mako",
+            "swayidle -w timeout 900 'swaylock -f' timeout 1200 'pila msg action power-off-monitors' before-sleep 'swaylock -f'",
+        ],
+        "the example's autostart changed: put the one it had into EARLIER_EXAMPLE_AUTOSTARTS"
+    );
+}
+
+/// An earlier example's list counts as the example's (`-c` leaves it out);
+/// one with a command more, or less, is the user's own. Every list the
+/// example had is known, a release's or a build's between them (Pila wrote
+/// any of them into a new file), but one a user would write as theirs.
+#[test]
+fn an_earlier_examples_autostart_counts_as_the_examples() {
+    let swayidle_v1 = "swayidle -w timeout 300 'swaylock -f' timeout 600 \
+                       'pila msg action power-off-monitors' before-sleep 'swaylock -f'";
+    let history: &[&[&str]] = &[
+        &["pila-bar"],
+        &["pila-bar", "pila-switcher"],
+        &["pila-wallpaper", "pila-bar", "pila-switcher"],
+        &["waybar", "mako", swayidle_v1],
+        &["swaybg", "waybar", "mako", swayidle_v1],
+    ];
+    for list in history {
+        assert!(
+            EARLIER_EXAMPLE_AUTOSTARTS.contains(list),
+            "{list:?} isn't known"
+        );
+    }
+    // The example had `["waybar"]` for a day, but a user writes it too: it's
+    // theirs, and `-c` runs it.
+    let waybar = Config::from_toml("autostart = [\"waybar\"]\n", &no_env).unwrap();
+    assert!(!waybar.autostart_is_example);
+    for earlier in EARLIER_EXAMPLE_AUTOSTARTS {
+        let list = earlier.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
+        let config =
+            Config::from_toml(&format!("autostart = [{}]\n", list.join(", ")), &no_env).unwrap();
+        assert!(config.autostart_is_example, "{earlier:?}");
+        let more = format!("autostart = [{}, \"foot\"]\n", list.join(", "));
+        assert!(
+            !Config::from_toml(&more, &no_env)
+                .unwrap()
+                .autostart_is_example
+        );
+        // Unless that's another list the example had.
+        if EARLIER_EXAMPLE_AUTOSTARTS.contains(&&earlier[1..]) {
+            continue;
+        }
+        let less = format!("autostart = [{}]\n", list[1..].join(", "));
+        assert!(
+            !Config::from_toml(&less, &no_env)
+                .unwrap()
+                .autostart_is_example
+        );
+    }
 }
 
 #[test]
@@ -2316,4 +2564,55 @@ fn an_include_is_trusted_only_as_the_users_own() {
     assert!(trusted_include(true, 1000, 1000, 0o646, me).is_err());
     assert!(trusted_include(true, 1000, 100, 0o664, me).is_err());
     assert!(trusted_include(true, 0, 0, 0o664, me).is_err());
+}
+
+/// An empty or relative `HOME` is no home: `~` paths and the directories
+/// under it aren't made relative to wherever Pila started.
+#[test]
+fn an_empty_or_relative_home_is_none() {
+    use std::ffi::OsString;
+    assert_eq!(super::absolute_dir(Some(OsString::from(""))), None);
+    assert_eq!(super::absolute_dir(Some(OsString::from("home/me"))), None);
+    assert_eq!(super::absolute_dir(None), None);
+    assert_eq!(
+        super::absolute_dir(Some(OsString::from("/home/me"))),
+        Some(std::path::PathBuf::from("/home/me"))
+    );
+}
+
+/// `terminal = ""` is no terminal, like `launcher = ""`: Mod+Return does
+/// nothing (and isn't swallowed), and no installed one is looked for.
+#[test]
+fn an_empty_terminal_is_none() {
+    let config = Config::from_toml("terminal = \"  \"\n", &no_env).unwrap();
+    assert_eq!(config.terminal_command(), None);
+    let alt = mods(false, true, false, false);
+    assert_eq!(config.action_for(Keysym::Return, &alt), None);
+}
+
+/// Alt's, Super's or Ctrl's own key as a binding's key (`Alt_L`,
+/// `Super+Alt_L`) never fires, since a press of one alone waits to be a tap:
+/// refused, naming the tap to bind instead. With its own modifier alone it
+/// is that tap, whichever side.
+#[test]
+fn a_modifier_key_as_a_bindings_key_is_refused() {
+    let alt = mods(false, true, false, false);
+    let config = Config::from_toml("[bindings]\n\"Alt+Alt_R\" = \"maximize\"\n", &no_env).unwrap();
+    assert_eq!(
+        config
+            .tap_binding(Keysym::Alt_R, &alt)
+            .map(|b| b.action.clone()),
+        Some(Action::ToggleMaximize)
+    );
+    for key in [
+        "Alt_L",
+        "Super+Alt_L",
+        "Super_R",
+        "Shift+Control_L",
+        "Meta_R",
+    ] {
+        let err = Config::from_toml(&format!("[bindings]\n\"{key}\" = \"terminal\"\n"), &no_env)
+            .unwrap_err();
+        assert!(err.contains("is a modifier"), "{key}: {err}");
+    }
 }

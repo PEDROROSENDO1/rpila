@@ -40,6 +40,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Scale, Size},
 };
 
+use crate::render::Canvas;
 use crate::{
     animation::{lerp_rect, Animation, FrameMap, Transform, WindowEffect},
     config::{Action, AnimationKind, ClosePosition, Colors, OverviewAction},
@@ -151,8 +152,7 @@ struct Open {
     hovered: Option<Rectangle<i32, Logical>>,
     /// The window under the pointer (or its close button), which shows the
     /// button; and whether the pointer is on the button.
-    pointed: Option<Window>,
-    on_close: bool,
+    pointed: Option<(Window, bool)>,
     /// A button held down on a window: its release picks it, or drops it
     /// on a workspace once it's dragged.
     press: Option<Press>,
@@ -162,6 +162,13 @@ struct Open {
 }
 
 /// A press on a window in the overview.
+impl Open {
+    /// Whether the pointer is on the close button.
+    fn on_close(&self) -> bool {
+        self.pointed.as_ref().is_some_and(|(_, on)| *on)
+    }
+}
+
 struct Press {
     window: Window,
     button: u32,
@@ -589,6 +596,7 @@ impl Pila {
         self.close_window_menu();
         self.hide_shortcuts();
         self.dismiss_popup_grab();
+        self.release_constraint();
         // From where a closing one is, if it's on its way back.
         let now = self.animation_time();
         let from = self.overview_shown(now);
@@ -605,7 +613,6 @@ impl Pila {
             laid_out: Vec::new(),
             hovered: None,
             pointed: None,
-            on_close: false,
             press: None,
             filter: String::new(),
         });
@@ -800,6 +807,28 @@ impl Pila {
         if !self.overview_open() {
             return;
         }
+        let dragging = self
+            .overview
+            .open
+            .as_ref()
+            .is_some_and(|open| open.press.is_some());
+        if !dragging && self.under(location).is_some() {
+            // Pointer is over a panel above the overview: clear overview hover.
+            let old_close = self.overview_close_button();
+            let old_hovered = if let Some(open) = self.overview.open.as_mut() {
+                open.pointed = None;
+                open.hovered.take()
+            } else {
+                None
+            };
+            if let Some((_, rect)) = old_close {
+                self.queue_redraw_rect(rect);
+            }
+            if let Some(rect) = old_hovered {
+                self.queue_redraw_rect(thumb_border_rect(rect, THUMB_BORDER_MARKED));
+            }
+            return;
+        }
         self.overview_drag(location);
         if let Some(window) = self.overview_window_at(location) {
             self.select_in_overview(Some(window));
@@ -833,6 +862,10 @@ impl Pila {
             .is_some_and(|o| o.press.is_some())
         {
             return true;
+        }
+        // Panels above the overview (Overlay, Top) still take their clicks.
+        if self.under(location).is_some() {
+            return false;
         }
         // Only the left button does what's below: the others on them do
         // nothing (closing has its button).
@@ -870,10 +903,6 @@ impl Pila {
                 });
             }
             return true;
-        }
-        // Panels above it still take their clicks.
-        if self.under(location).is_some() {
-            return false;
         }
         self.close_overview();
         true
@@ -916,10 +945,9 @@ impl Pila {
             Some((window, _)) if on_close => Some(window.clone()),
             _ => self.overview_window_at(location),
         };
-        let was_on = self.overview.open.as_ref().is_some_and(|o| o.on_close);
+        let was_on = self.overview.open.as_ref().is_some_and(Open::on_close);
         if let Some(open) = self.overview.open.as_mut() {
-            open.pointed = pointed;
-            open.on_close = on_close;
+            open.pointed = pointed.map(|window| (window, on_close));
         }
         let after = self.overview_close_button();
         if before != after || was_on != on_close {
@@ -936,7 +964,7 @@ impl Pila {
         if open.press.as_ref().is_some_and(|press| press.dragging) {
             return None;
         }
-        let window = open.pointed.as_ref()?;
+        let (window, _) = open.pointed.as_ref()?;
         let slot = self
             .overview_slots()
             .into_iter()
@@ -997,10 +1025,12 @@ impl Pila {
         if !self.overview_open() {
             return;
         }
+        // A modal dialog is drawn over its window's place.
+        let root = self.modal_root(window);
         let output = self
             .overview_slots()
             .into_iter()
-            .find(|slot| &slot.window == window)
+            .find(|slot| slot.window == root)
             .map(|slot| slot.output);
         if let Some(output) = output {
             self.queue_redraw_output(&output);
@@ -1078,7 +1108,7 @@ impl Pila {
         let pointed_gone = open
             .pointed
             .as_ref()
-            .is_some_and(|w| !laid_out.iter().any(|(other, _)| other == w));
+            .is_some_and(|(w, _)| !laid_out.iter().any(|(other, _)| other == w));
         // A window held (pressed or dragged) that's gone is let go: its
         // release, still suppressed, goes nowhere.
         let held_gone = open
@@ -1092,7 +1122,6 @@ impl Pila {
             }
             if pointed_gone {
                 open.pointed = None;
-                open.on_close = false;
             }
             if held_gone {
                 open.press = None;
@@ -1450,6 +1479,7 @@ impl Pila {
                             popup_blur: Vec::new(),
                             effect: None,
                             blocked_out: None,
+                            opacity: crate::rules::layer_props(layer).opacity.unwrap_or(1.0) as f32,
                         })
                         .collect(),
                 })
@@ -1486,7 +1516,7 @@ impl Pila {
             rounding,
             thumb_radius: self.config.corner_radius.max(10),
             close: self.overview_close_button().map(|(_, rect)| {
-                let on = self.overview.open.as_ref().is_some_and(|o| o.on_close);
+                let on = self.overview.open.as_ref().is_some_and(Open::on_close);
                 (rect, on)
             }),
             shown: self.overview_shown(self.animation_time()) as f32,
@@ -1567,7 +1597,7 @@ impl Pila {
             "close_button": self.overview_close_button().map(|(window, at)| serde_json::json!({
                 "app_id": crate::foreign_toplevel::app_id(&window),
                 "rect": rect(at),
-                "hot": open.on_close,
+                "hot": open.on_close(),
             })),
             "slots": self.overview_slots().iter().map(|slot| serde_json::json!({
                 "app_id": crate::foreign_toplevel::app_id(&slot.window),
@@ -1661,16 +1691,16 @@ pub fn overview_elements(
     view: &SceneOverview,
     colors: &Colors,
     visible: Option<Rectangle<i32, Logical>>,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let mut buffers = view.buffers.borrow_mut();
     let buffers = &mut *buffers;
     let shows = |rect: Rectangle<i32, Logical>| visible.is_none_or(|area| area.overlaps(rect));
     let mut elements = Vec::new();
     let buffer_scale = crate::scale::buffer_scale(scale);
     elements.extend(caption_elements(
-        renderer, buffers, view, colors, &shows, origin, scale,
+        renderer, buffers, view, colors, &shows, canvas,
     ));
     // What's typed, in a field of the panels' look: at every output's
     // scale (each output draws it at its own, and keeps the others').
@@ -1687,8 +1717,7 @@ pub fn overview_elements(
             colors.icon,
             (rect.size.w - 2 * FIELD_PADDING, rect.size.h),
             rect.loc + text,
-            origin,
-            scale,
+            canvas,
         ));
         elements.extend(crate::panel::frame(
             renderer,
@@ -1696,8 +1725,7 @@ pub fn overview_elements(
             *rect,
             None,
             colors,
-            origin,
-            scale,
+            canvas,
         ));
     }
     if let Some(rect) = view.selected.map(outline_rect).filter(|r| shows(*r)) {
@@ -1733,8 +1761,7 @@ pub fn overview_elements(
                 view.thumb_radius,
                 y_inverted,
                 view.shown,
-                origin,
-                scale,
+                canvas,
             ));
         }
         let (width, color) = if thumb.active {
@@ -1770,8 +1797,7 @@ pub fn overview_elements(
             name,
             *geo,
             view.shown,
-            origin,
-            scale,
+            canvas,
         ));
     }
     elements
@@ -1785,9 +1811,9 @@ fn caption_elements(
     view: &SceneOverview,
     colors: &Colors,
     shows: &dyn Fn(Rectangle<i32, Logical>) -> bool,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let buffer_scale = crate::scale::buffer_scale(scale);
     let key = |caption: &SceneCaption| -> CaptionKey {
         let width = (caption.rect.size.w - 2 * CAPTION_PADDING).max(1);
@@ -1814,7 +1840,10 @@ fn caption_elements(
             continue;
         }
         let (text_color, background) = if caption.selected {
-            (colors.hover_icon, crate::panel::accent(colors))
+            (
+                crate::panel::on_accent(colors),
+                crate::panel::accent(colors),
+            )
         } else {
             (colors.icon, crate::panel::opaque(colors.bar_inactive))
         };
@@ -1864,8 +1893,7 @@ fn caption_elements(
             pill,
             background,
             view.shown,
-            origin,
-            scale,
+            canvas,
         ));
     }
     elements
@@ -1879,9 +1907,9 @@ pub fn overview_front_elements(
     view: &SceneOverview,
     colors: &Colors,
     visible: Rectangle<i32, Logical>,
-    origin: Point<i32, Logical>,
-    scale: Scale<f64>,
+    canvas: Canvas,
 ) -> Vec<PilaRenderElement> {
+    let Canvas { origin, scale } = canvas;
     let Some((rect, hot)) = view.close.filter(|(rect, _)| visible.overlaps(*rect)) else {
         return Vec::new();
     };

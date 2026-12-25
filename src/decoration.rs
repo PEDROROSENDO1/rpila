@@ -214,8 +214,8 @@ fn bar_hidden(window: &Window) -> bool {
 }
 
 /// Whether a window rule puts pila's title bar on a Wayland window
-/// (`title-bar = true`) whatever it asked for: one that binds xdg-decoration
-/// is told server-side (`Pila::apply_title_bar_rule`), one that doesn't
+/// (`title-bar = true`) whatever it asked for: one that negotiates its
+/// decorations is told server-side (`Pila::apply_title_bar_rule`), one that doesn't
 /// draws its own and gets pila's above it.
 pub fn bar_forced(window: &Window) -> bool {
     window.toplevel().is_some()
@@ -488,7 +488,10 @@ fn is_maximized(window: &Window) -> bool {
 /// scale rounded up (`scale::buffer_scale`), so they stay sharp on HiDPI
 /// outputs; a window spanning outputs of different scales re-rasterizes
 /// them for each.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the title bar's state: focus, hover, press, colors and layout"
+)]
 pub fn title_bar_elements(
     renderer: &mut GlesRenderer,
     window: &Window,
@@ -524,11 +527,8 @@ pub fn title_bar_elements(
         close,
         title,
     } = &mut parts;
-    let icon_color = if focused {
-        colors.icon
-    } else {
-        colors.icon_inactive
-    };
+    let (bar_color, icon_color) =
+        title_bar_colors(colors, focused, crate::urgency::is_urgent(window));
     // Circle fill color (traffic-light style when focused or hovered, muted when
     // unfocused) and optional dark glyph color shown on hover.
     let button_colors = |part| {
@@ -551,14 +551,6 @@ pub fn title_bar_elements(
     // at its end close up (`title_bar_part`).
     let has_maximize = crate::fill::resizable(window);
     let buttons = button_widths(layout, has_maximize);
-
-    let bar_color = if focused {
-        colors.bar
-    } else if crate::urgency::is_urgent(window) {
-        colors.bar_urgent
-    } else {
-        colors.bar_inactive
-    };
 
     let mut elements = Vec::with_capacity(4);
     let upload =
@@ -602,7 +594,15 @@ pub fn title_bar_elements(
                 key: key.clone(),
             })
         };
-        if let Some(texture) = variant(title, fits, TITLE_LOOKS, make) {
+        // Not drawn now (the fonts taken by a thread): the last one that fits
+        // until it is, rather than none for a frame.
+        let drawn = variant(title, fits, TITLE_LOOKS, make).is_some();
+        let shown = if drawn {
+            title.last()
+        } else {
+            title.iter().rev().find(|t| t.width <= title_width)
+        };
+        if let Some(texture) = shown {
             let x = title_x(rect.loc.x, rect.size.w, texture.width, buttons);
             let loc = Point::from((x, rect.loc.y));
             elements.extend(upload(renderer, &texture.buffer, loc).map(Into::into));
@@ -659,6 +659,17 @@ pub fn title_bar_elements(
 
 /// How much darker a pressed button's circle fill is than its normal one.
 const SUNKEN: f32 = 0.8;
+
+/// A title bar's color and its title's and buttons': the focused window's,
+/// an urgent one's (its bar asks for attention, its title as readable as
+/// the focused one's), or another's, dimmed.
+fn title_bar_colors(colors: &Colors, focused: bool, urgent: bool) -> ([f32; 4], [f32; 3]) {
+    match (focused, urgent) {
+        (true, _) => (colors.bar, colors.icon),
+        (false, true) => (colors.bar_urgent, colors.icon),
+        (false, false) => (colors.bar_inactive, colors.icon_inactive),
+    }
+}
 
 /// A pressed button's circle fill: darker than its unpressed color (`SUNKEN`).
 fn sunken(fill: [f32; 3]) -> [f32; 3] {
@@ -843,6 +854,38 @@ fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the example's colors, a title reads on its bar as WCAG asks of
+    /// text (4.5:1); an unfocused window's, dimmed, as it asks of what's
+    /// inactive and of large text (3:1). An urgent window's was the dimmed
+    /// title on the urgent bar, at 1.6:1.
+    #[test]
+    fn titles_read_on_their_bars_with_the_default_colors() {
+        let colors = crate::config::Config::default().colors;
+        for (focused, urgent, least) in [
+            (true, false, 4.5),
+            (true, true, 4.5),
+            (false, true, 4.5),
+            (false, false, 3.0),
+        ] {
+            let ([r, g, b, _], text) = title_bar_colors(&colors, focused, urgent);
+            let ratio = crate::panel::contrast(text, [r, g, b]);
+            assert!(
+                ratio >= least,
+                "focused {focused}, urgent {urgent}: {ratio:.2}:1, under {least}:1"
+            );
+        }
+        // A hovered button's icon on its background.
+        for (icon, background) in [
+            (colors.hover_icon, colors.hover),
+            (colors.close_hover_icon, colors.close_hover),
+        ] {
+            assert!(
+                crate::panel::contrast(icon, background) >= 4.5,
+                "{icon:?} on {background:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_round_close_button_is_a_disc_with_a_cross() {
