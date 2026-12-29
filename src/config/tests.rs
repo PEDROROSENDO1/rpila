@@ -1456,6 +1456,10 @@ fn rules_are_read_in_order() {
         [[layer-rule]]
         namespace = "shell-*"
         blur = true
+
+        [[layer-rule]]
+        namespace = "rde-dock"
+        blur-strength = 0.35
         "#,
         &no_env,
     )
@@ -1466,6 +1470,10 @@ fn rules_are_read_in_order() {
     assert_eq!(
         resolve_layer(&config.layer_rules, "shell-osd").blur,
         Some(true)
+    );
+    assert_eq!(
+        resolve_layer(&config.layer_rules, "rde-dock").blur_strength,
+        Some(0.35)
     );
     let err = |text| Config::from_toml(text, &no_env).unwrap_err();
     assert!(err("[[window-rule]]\nclass = \"x\"").contains("unknown field"));

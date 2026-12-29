@@ -1628,7 +1628,8 @@ Key flows and invariants:
   through `rules::with_window_props` (no copy); a reload also re-fits filled windows
   (a bar shown or hidden moves them). Layer properties: `animations`,
   `blur` (`blur_rects`: `true` the whole surface, `false` none, unset the client's
-  region) and `opacity` (`SceneLayer::opacity`, the alpha `single_layer_elements` draws its
+  region), `blur-strength` (`SceneLayer::blur_strength`, default `DEFAULT_BLUR_STRENGTH`
+  0.5; scales the dual-Kawase offset; 0 disables) and `opacity` (`SceneLayer::opacity`, the alpha `single_layer_elements` draws its
   surfaces and popups at, `lower_layer_popups` too; not its backdrop's, which fades only with
   `SceneLayer::alpha`, nor a blocked-out box; `snapshot_layer` takes it, so a fade out starts
   from it). Both kinds: `block-out-from = "capture"` (see "Blocked out of captures").
@@ -2140,7 +2141,8 @@ Key flows and invariants:
     (`Behind::WindowPopup`, `Behind::LayerPopup`, skipping bell flashes and other outputs' layers)
     renders into an offscreen texture gated by a per-region damage tracker (`BLUR_REACH` margin),
     running `BLUR_PASSES` dual-Kawase custom shader passes (`Transform::Normal`, linear filtering,
-    clamped `tap` samples) only when damaged. Texture dimensions round up to `BLUR_ALLOC_STEP`
+    clamped `tap` samples) only when damaged or when the layer's `blur-strength` changed (the
+    offset scales with strength). Texture dimensions round up to `BLUR_ALLOC_STEP`
     (`blur::capacity`) and reuse existing allocations while `blur::fits` holds (growing with 50%
     headroom on expansion so animated panels/resizes don't reallocate every frame). Non-rectangular
     regions clear outside strips via `Entry::mask` (edge-aligned for fractional scales), and

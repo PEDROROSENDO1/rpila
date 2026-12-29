@@ -569,6 +569,7 @@ tray = true
 # [[layer-rule]]
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
+# blur-strength = 0.5              # 0.0 to 1.0: blur spread (default 0.5; 0 disables it)
 # opacity = 0.85                   # 0.1 to 1.0: see-through panel (its menus too; not the blur)
 #
 # # With blur = true, blur only a sub-region of the surface (e.g. a floating

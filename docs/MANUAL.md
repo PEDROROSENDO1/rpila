@@ -396,6 +396,8 @@ including behind their popups and menus. In window or layer rules:
   arrows when provided. Otherwise, set `popup-corner-radius` to match its rounding.
   `popup-blur = false` blocks popup blur requests.
 - Panel blur applies to panels drawn above windows (`top` and `overlay` layers).
+- `blur-strength` (`0.0` to `1.0`, default `0.5`) sets the blur spread for a layer
+  rule; `0` disables it.
 - `opacity` (`0.1` to `1.0`) makes an entire window and its menus translucent.
 
 See [Window and layer rules](#window-and-layer-rules) for examples.
@@ -1481,8 +1483,8 @@ it to the app, and not every app sets one: `pila msg windows` shows it empty) is
 `app-id = ""`, which matches only such windows. Rules re-evaluate whenever a window's title or app ID changes
 (such as a browser switching tabs) and when the config is reloaded, except for the `open-*` keys,
 which act when the window opens. A `[[layer-rule]]` matches bars, launchers, and notifications
-by `namespace` and controls `animations`, `blur`, `opacity` (0.1 to 1.0, its menus too; the blur
-behind stays), and `block-out-from`. `pila msg layers` lists the
+by `namespace` and controls `animations`, `blur`, `blur-strength` (0.0 to 1.0, default 0.5),
+`opacity` (0.1 to 1.0, its menus too; the blur behind stays), and `block-out-from`. `pila msg layers` lists the
 namespaces of the layer surfaces shown now: open the panel or launcher you want a rule for, then
 run it.
 

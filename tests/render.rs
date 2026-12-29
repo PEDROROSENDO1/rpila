@@ -406,6 +406,26 @@ fn without_blur_the_glass_is_clear() {
 }
 
 #[test]
+fn blur_strength_zero_turns_a_layers_blur_off_and_reloads() {
+    let off = "[[layer-rule]]\nnamespace = \"glass\"\nblur = true\nblur-strength = 0.0\n";
+    let on = "[[layer-rule]]\nnamespace = \"glass\"\nblur = true\nblur-strength = 1.0\n";
+    let mut pila = TestPila::with_config(off);
+    let client = pila.client();
+    halves_and_a_glass(&mut pila, &client, "glass");
+    assert_eq!(pila.pixel(636.0, 400.0), [255, 0, 0, 255]);
+    pila.wait("no backdrop kept", |s| s["blur"]["entries"] == 0);
+
+    pila.write_config(on);
+    pila.wait_log("config reloaded");
+    wait_mixed(&mut pila, 636.0, 400.0);
+
+    pila.write_config(off);
+    pila.wait_log("config reloaded");
+    pila.wait_pixel(636.0, 400.0, [255, 0, 0, 255]);
+    pila.wait("no backdrop kept", |s| s["blur"]["entries"] == 0);
+}
+
+#[test]
 fn a_client_can_ask_for_blur_behind_a_region() {
     let mut pila = TestPila::start();
     let client = pila.client();

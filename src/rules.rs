@@ -103,6 +103,8 @@ pub enum BlockOutFrom {
 
 /// The range of `opacity`: never fully transparent.
 const OPACITIES: std::ops::RangeInclusive<f64> = 0.1..=1.0;
+/// The range of `blur-strength`: 0 disables the blur, 1 is the full spread.
+const BLUR_STRENGTHS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 
 /// The largest `open-size` a rule may give (logical pixels).
 const MAX_RULE_SIZE: i32 = 16384;
@@ -231,6 +233,8 @@ pub struct LayerProps {
     /// With `blur = true`: the blurred region's corner radius, in logical
     /// pixels, for clients that draw rounded corners themselves.
     pub blur_radius: Option<u32>,
+    /// Blur spread (`0` to `1`); unset, `blur::DEFAULT_BLUR_STRENGTH`.
+    pub blur_strength: Option<f64>,
     /// Black in captures.
     pub block_out_from: Option<BlockOutFrom>,
 }
@@ -242,6 +246,7 @@ impl LayerProps {
         self.blur = other.blur.or(self.blur);
         self.blur_insets = other.blur_insets.or(self.blur_insets);
         self.blur_radius = other.blur_radius.or(self.blur_radius);
+        self.blur_strength = other.blur_strength.or(self.blur_strength);
         self.block_out_from = other.block_out_from.or(self.block_out_from);
     }
 }
@@ -265,6 +270,7 @@ pub struct LayerRule {
     blur: Option<bool>,
     blur_insets: Option<[u32; 4]>,
     blur_radius: Option<u32>,
+    blur_strength: Option<f64>,
     block_out_from: Option<BlockOutFrom>,
 }
 
@@ -278,6 +284,15 @@ impl LayerRule {
                     "layer-rule {index}: opacity = {opacity}: must be {} to {}",
                     OPACITIES.start(),
                     OPACITIES.end()
+                ));
+            }
+        }
+        if let Some(strength) = self.blur_strength {
+            if !BLUR_STRENGTHS.contains(&strength) {
+                return Err(format!(
+                    "layer-rule {index}: blur-strength = {strength}: must be {} to {}",
+                    BLUR_STRENGTHS.start(),
+                    BLUR_STRENGTHS.end()
                 ));
             }
         }
@@ -404,6 +419,7 @@ pub fn resolve_layer(rules: &[LayerRule], namespace: &str) -> LayerProps {
                 blur: rule.blur,
                 blur_insets: rule.blur_insets,
                 blur_radius: rule.blur_radius,
+                blur_strength: rule.blur_strength,
                 block_out_from: rule.block_out_from,
             });
         }
@@ -814,6 +830,8 @@ mod tests {
         };
         assert!(invalid_layer("[[layer-rule]]\nopacity = 0").contains("layer-rule 1: opacity"));
         assert!(invalid_layer("[[layer-rule]]\nopacity = 1.5").contains("opacity"));
+        assert!(invalid_layer("[[layer-rule]]\nblur-strength = -0.1").contains("blur-strength"));
+        assert!(invalid_layer("[[layer-rule]]\nblur-strength = 1.1").contains("blur-strength"));
         assert!(invalid("[[window-rule]]\ncorner-radius = 100").contains("corner-radius"));
         assert!(invalid("[[window-rule]]\npopup-corner-radius = 100")
             .contains("popup-corner-radius = 100"));
@@ -833,6 +851,7 @@ mod tests {
                 blur: Some(true),
                 blur_insets: Some([8, 8, 0, 8]),
                 blur_radius: Some(12),
+                blur_strength: Some(0.25),
                 opacity: Some(0.5),
                 ..LayerRule::default()
             },
@@ -842,10 +861,12 @@ mod tests {
         assert_eq!(bar.blur, Some(true));
         assert_eq!(bar.blur_insets, Some([8, 8, 0, 8]));
         assert_eq!(bar.blur_radius, Some(12));
+        assert_eq!(bar.blur_strength, Some(0.25));
         // The later rule wins.
         assert_eq!(bar.opacity, Some(0.5));
         let panel = resolve_layer(&rules, "shell-panel");
         assert_eq!(panel.blur, None);
+        assert_eq!(panel.blur_strength, None);
         assert_eq!(panel.opacity, Some(0.9));
         assert_eq!(resolve_layer(&rules, "launcher"), LayerProps::default());
     }

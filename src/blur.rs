@@ -84,11 +84,14 @@ use crate::{
 
 /// Down/up passes: each halves/doubles the size.
 const BLUR_PASSES: usize = 3;
-/// Sample spread per pass, in texels.
+/// Sample spread per pass at strength 1.0, in texels.
 const BLUR_OFFSET: f32 = 2.5;
+/// Default blur spread, relative to `BLUR_OFFSET`: half of the original.
+/// Layer rules may override it with `blur-strength`.
+pub const DEFAULT_BLUR_STRENGTH: f32 = 0.5;
 /// How far from what changed the passes can show it, in physical pixels: an
-/// upper bound (each pass samples `BLUR_OFFSET` times two texels of its level
-/// away at most, the levels doubling).
+/// upper bound at strength 1.0 (each pass samples `BLUR_OFFSET` times two
+/// texels of its level away at most, the levels doubling).
 const BLUR_REACH: i32 = (2 << BLUR_PASSES) * 3;
 /// A backdrop's textures are this many physical pixels bigger at a time, so
 /// one that grows a few pixels a frame (a panel's animation, a window being
@@ -590,6 +593,8 @@ struct Entry {
     tracker: OutputDamageTracker,
     /// Clear color used the last time this entry was blurred.
     last_clear: Option<[f32; 4]>,
+    /// Blur spread last blurred with (`blur-strength`).
+    strength: f32,
     /// Blurred at least once.
     drawn: bool,
     used: bool,
@@ -716,6 +721,7 @@ fn pass(
     (src, src_used): (&GlesTexture, Size<i32, Physical>),
     (dst, dst_used): (&mut GlesTexture, Size<i32, Physical>),
     shape: Option<Shape>,
+    strength: f32,
 ) -> Result<(), GlesError> {
     // Texel spacing is the texture's; the samples stop at the last texel in
     // use, at its center.
@@ -728,7 +734,7 @@ fn pass(
         (src_used.h as f32 - 0.5) / tex_h,
     );
     let mut uniforms = vec![
-        Uniform::new("offset", BLUR_OFFSET),
+        Uniform::new("offset", BLUR_OFFSET * strength),
         Uniform::new("halfpixel", halfpixel),
         Uniform::new("uv_max", uv_max),
     ];
@@ -843,6 +849,7 @@ impl BlurCache {
                             Behind::Window(index),
                             &window.blur,
                             window.backdrop_rounding.as_ref(),
+                            DEFAULT_BLUR_STRENGTH,
                         );
                     }
                 }
@@ -856,6 +863,7 @@ impl BlurCache {
                             Behind::WindowPopup(index, popup.index),
                             &popup.rects,
                             popup.rounding.as_ref(),
+                            DEFAULT_BLUR_STRENGTH,
                         );
                     }
                 }
@@ -873,6 +881,7 @@ impl BlurCache {
                         Behind::Layer(index),
                         &rects,
                         layer.blur_rounding.as_ref(),
+                        layer.blur_strength,
                     );
                 }
                 for popup in layer.popup_blur.iter().rev() {
@@ -882,6 +891,7 @@ impl BlurCache {
                         Behind::LayerPopup(index, popup.index),
                         &popup.rects,
                         popup.rounding.as_ref(),
+                        layer.blur_strength,
                     );
                 }
             }
@@ -903,7 +913,12 @@ impl BlurCache {
         behind: Behind,
         rects: &[Rectangle<i32, Logical>],
         rounding: Option<&Rounding>,
+        strength: f32,
     ) {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            return;
+        }
         let rects: Vec<Rectangle<i32, Logical>> = rects
             .iter()
             .map(|r| Rectangle::new(r.loc - target.output_location, r.size))
@@ -929,7 +944,9 @@ impl BlurCache {
                 radii: shape.radii,
             }
         });
-        if let Err(err) = self.prepare_entry(target, behind, &key, rect, size, rects, shape) {
+        if let Err(err) =
+            self.prepare_entry(target, behind, &key, rect, size, rects, shape, strength)
+        {
             warn!(err, "blur failed");
             self.entries.remove(&key);
         }
@@ -973,6 +990,7 @@ impl BlurCache {
         size: Size<i32, Physical>,
         rects: Vec<Rectangle<i32, Logical>>,
         shape: Option<Shape>,
+        strength: f32,
     ) -> Result<(), String> {
         let Target {
             renderer,
@@ -1051,6 +1069,7 @@ impl BlurCache {
                     result,
                     tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
                     last_clear: None,
+                    strength,
                     drawn: false,
                     used: true,
                 },
@@ -1093,7 +1112,9 @@ impl BlurCache {
             Err(err) => return Err(render_error(&err)),
         };
         let clear_changed = entry.last_clear != Some(clear);
-        if entry.drawn && !changed && !reshaped && !clear_changed {
+        let strength_changed = entry.strength != strength;
+        entry.strength = strength;
+        if entry.drawn && !changed && !reshaped && !clear_changed && !strength_changed {
             return Ok(());
         }
 
@@ -1118,6 +1139,7 @@ impl BlurCache {
                 (&before[k - 1], used(k - 1)),
                 (&mut after[0], used(k)),
                 None,
+                strength,
             )
             .map_err(|e| render_error(&e))?;
         }
@@ -1134,6 +1156,7 @@ impl BlurCache {
                 (&after[0], used(k)),
                 (&mut before[k - 1], used(k - 1)),
                 shape,
+                strength,
             )
             .map_err(|e| render_error(&e))?;
         }

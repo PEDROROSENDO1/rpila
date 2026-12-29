@@ -371,6 +371,9 @@ pub struct SceneLayer {
     /// The rounded corners of a rule-forced blur (`blur-radius`), in space
     /// coordinates.
     pub blur_rounding: Option<Rounding>,
+    /// Blur spread (`blur-strength`), defaulting to
+    /// `blur::DEFAULT_BLUR_STRENGTH`.
+    pub blur_strength: f32,
     /// Its popups that ask for blur (upper layer surfaces only).
     pub popup_blur: Vec<PopupBlur>,
     /// While it appears: drawn through a texture (`animation.rs`).

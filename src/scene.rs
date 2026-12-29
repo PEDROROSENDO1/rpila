@@ -328,19 +328,25 @@ impl Pila {
         let layers = |layers: Vec<(LayerSurface, Point<i32, Logical>)>, upper: bool| {
             layers
                 .into_iter()
-                .map(|(layer, location)| SceneLayer {
-                    blur: crate::blur::blur_rects(&layer),
-                    blur_rounding: crate::blur::blur_rounding(&layer, location),
-                    popup_blur: if upper {
-                        crate::blur::layer_popup_blurs(&layer, location)
-                    } else {
-                        Vec::new()
-                    },
-                    effect: self.layer_effect(&layer, location, now),
-                    opacity: crate::rules::layer_props(&layer).opacity.unwrap_or(1.0) as f32,
-                    layer,
-                    location,
-                    blocked_out: None,
+                .map(|(layer, location)| {
+                    let props = crate::rules::layer_props(&layer);
+                    SceneLayer {
+                        blur: crate::blur::blur_rects(&layer),
+                        blur_rounding: crate::blur::blur_rounding(&layer, location),
+                        blur_strength: props
+                            .blur_strength
+                            .map_or(crate::blur::DEFAULT_BLUR_STRENGTH, |v| v as f32),
+                        popup_blur: if upper {
+                            crate::blur::layer_popup_blurs(&layer, location)
+                        } else {
+                            Vec::new()
+                        },
+                        effect: self.layer_effect(&layer, location, now),
+                        opacity: props.opacity.unwrap_or(1.0) as f32,
+                        layer,
+                        location,
+                        blocked_out: None,
+                    }
                 })
                 .collect()
         };

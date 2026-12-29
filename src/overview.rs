@@ -1471,15 +1471,21 @@ impl Pila {
                     layers: layers
                         .iter()
                         .filter(|(_, location)| output_geo.contains(*location))
-                        .map(|(layer, location)| crate::render::SceneLayer {
-                            layer: layer.clone(),
-                            location: *location,
-                            blur: Vec::new(),
-                            blur_rounding: None,
-                            popup_blur: Vec::new(),
-                            effect: None,
-                            blocked_out: None,
-                            opacity: crate::rules::layer_props(layer).opacity.unwrap_or(1.0) as f32,
+                        .map(|(layer, location)| {
+                            let props = crate::rules::layer_props(layer);
+                            crate::render::SceneLayer {
+                                layer: layer.clone(),
+                                location: *location,
+                                blur: Vec::new(),
+                                blur_rounding: None,
+                                blur_strength: props
+                                    .blur_strength
+                                    .map_or(crate::blur::DEFAULT_BLUR_STRENGTH, |v| v as f32),
+                                popup_blur: Vec::new(),
+                                effect: None,
+                                blocked_out: None,
+                                opacity: props.opacity.unwrap_or(1.0) as f32,
+                            }
                         })
                         .collect(),
                 })
