@@ -330,19 +330,29 @@ impl Pila {
                 .into_iter()
                 .map(|(layer, location)| {
                     let props = crate::rules::layer_props(&layer);
+                    let blur = crate::blur::blur_rects(&layer);
+                    let popup_blur = if upper {
+                        crate::blur::layer_popup_blurs(&layer, location)
+                    } else {
+                        Vec::new()
+                    };
+                    let blurred = upper && (!blur.is_empty() || !popup_blur.is_empty());
                     SceneLayer {
-                        blur: crate::blur::blur_rects(&layer),
+                        blur,
                         blur_rounding: crate::blur::blur_rounding(&layer, location),
                         blur_strength: props
                             .blur_strength
-                            .map_or(crate::blur::DEFAULT_BLUR_STRENGTH, |v| v as f32),
-                        popup_blur: if upper {
-                            crate::blur::layer_popup_blurs(&layer, location)
-                        } else {
-                            Vec::new()
-                        },
+                            .map_or(self.config.blur.strength as f32, |v| v as f32),
+                        popup_blur,
                         effect: self.layer_effect(&layer, location, now),
-                        opacity: props.opacity.unwrap_or(1.0) as f32,
+                        opacity: props.opacity.map_or(
+                            if blurred {
+                                self.config.blur.opacity as f32
+                            } else {
+                                1.0
+                            },
+                            |v| v as f32,
+                        ),
                         layer,
                         location,
                         blocked_out: None,
@@ -507,9 +517,9 @@ impl Pila {
         let (_, fullscreen) = fill_state(window);
         let fills_output = self.fills_output(window);
         let draws_own_shadow = draws_own_shadow(window);
-        let (alpha, shadow_rule) = crate::rules::with_window_props(window, |props| {
-            (props.opacity.unwrap_or(1.0) as f32, props.shadow)
-        });
+        let (opacity_rule, shadow_rule) =
+            crate::rules::with_window_props(window, |props| (props.opacity, props.shadow));
+        let mut alpha = opacity_rule.map_or(1.0, |v| v as f32);
         let (rounding, backdrop_rounding) = self.window_roundings(window, loc);
         let hover = hovered.filter(|(w, _)| w == window).map(|(_, part)| *part);
         let title_bar = bar_rect.map(|rect| SceneTitleBar {
@@ -528,7 +538,20 @@ impl Pila {
         let frame = bar_rect.map_or(Rectangle::new(loc, window.geometry().size), |bar| {
             bar.merge(Rectangle::new(loc, window.geometry().size))
         });
-        let opaque = alpha >= 1.0 && crate::blur::is_opaque(window);
+        let mut opaque = alpha >= 1.0 && crate::blur::is_opaque(window);
+        let mut blur = if opaque {
+            Vec::new()
+        } else {
+            crate::blur::window_blur_rects(window, render_location, frame)
+        };
+        let popup_blur = crate::blur::window_popup_blurs(window, render_location);
+        if opacity_rule.is_none() && (!blur.is_empty() || !popup_blur.is_empty()) {
+            alpha = self.config.blur.opacity as f32;
+            opaque = alpha >= 1.0 && crate::blur::is_opaque(window);
+            if opaque {
+                blur.clear();
+            }
+        }
         let config = &self.config.shadow;
         let wanted = shadow_rule.unwrap_or(config.enabled && !draws_own_shadow);
         let shadow = (wanted
@@ -549,12 +572,9 @@ impl Pila {
         SceneWindow {
             window: window.clone(),
             render_location,
-            blur: if opaque {
-                Vec::new()
-            } else {
-                crate::blur::window_blur_rects(window, render_location, frame)
-            },
-            popup_blur: crate::blur::window_popup_blurs(window, render_location),
+            blur,
+            popup_blur,
+            blur_strength: self.config.blur.strength as f32,
             opaque,
             title_bar,
             flash: crate::bell::flash(window, loc),

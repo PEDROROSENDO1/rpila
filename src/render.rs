@@ -371,8 +371,7 @@ pub struct SceneLayer {
     /// The rounded corners of a rule-forced blur (`blur-radius`), in space
     /// coordinates.
     pub blur_rounding: Option<Rounding>,
-    /// Blur spread (`blur-strength`), defaulting to
-    /// `blur::DEFAULT_BLUR_STRENGTH`.
+    /// Blur spread (`blur-strength`), defaulting to `[blur] strength`.
     pub blur_strength: f32,
     /// Its popups that ask for blur (upper layer surfaces only).
     pub popup_blur: Vec<PopupBlur>,
@@ -404,6 +403,8 @@ pub struct SceneWindow {
     pub blur: Vec<Rectangle<i32, Logical>>,
     /// Its popups that ask for blur.
     pub popup_blur: Vec<PopupBlur>,
+    /// Blur spread (`[blur] strength`), for it and its popups.
+    pub blur_strength: f32,
     /// Nothing behind its geometry shows through (`blur::is_opaque`).
     pub opaque: bool,
     pub title_bar: Option<SceneTitleBar>,

@@ -233,7 +233,7 @@ pub struct LayerProps {
     /// With `blur = true`: the blurred region's corner radius, in logical
     /// pixels, for clients that draw rounded corners themselves.
     pub blur_radius: Option<u32>,
-    /// Blur spread (`0` to `1`); unset, `blur::DEFAULT_BLUR_STRENGTH`.
+    /// Blur spread (`0` to `1`); unset, the global `[blur] strength`.
     pub blur_strength: Option<f64>,
     /// Black in captures.
     pub block_out_from: Option<BlockOutFrom>,

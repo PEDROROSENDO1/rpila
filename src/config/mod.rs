@@ -343,6 +343,7 @@ struct ConfigFile {
     render_late: Option<bool>,
     tool_configs: Option<bool>,
     shadow: ShadowFile,
+    blur: BlurFile,
     colors: ColorsFile,
     animations: AnimationsFile,
     cursor: CursorFile,
@@ -358,6 +359,49 @@ struct ConfigFile {
     window_rules: Vec<crate::rules::WindowRuleFile>,
     #[serde(rename = "layer-rule")]
     layer_rules: Vec<crate::rules::LayerRule>,
+}
+
+/// Ranges for the global `[blur]` settings.
+pub const BLUR_STRENGTHS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+pub const BLUR_OPACITIES: std::ops::RangeInclusive<f64> = 0.1..=1.0;
+
+/// Global background blur settings (`[blur]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlurConfig {
+    /// Blur spread (`0.0` to `1.0`; `0` disables blur).
+    pub strength: f64,
+    /// Opacity of every surface that uses blur (`0.1` to `1.0`).
+    pub opacity: f64,
+}
+
+/// `[blur]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct BlurFile {
+    strength: Option<f64>,
+    opacity: Option<f64>,
+}
+
+impl BlurFile {
+    fn or_example(self, example: Self) -> Self {
+        or_example!(self, example, BlurFile { strength, opacity })
+    }
+
+    fn validate(self) -> Result<BlurConfig, String> {
+        let strength = in_range(
+            need(self.strength, "blur.strength")?,
+            "blur.strength",
+            BLUR_STRENGTHS,
+            "",
+        )?;
+        let opacity = in_range(
+            need(self.opacity, "blur.opacity")?,
+            "blur.opacity",
+            BLUR_OPACITIES,
+            "",
+        )?;
+        Ok(BlurConfig { strength, opacity })
+    }
 }
 
 /// The `[xwayland]` `idle-timeout`s Pila takes, in seconds.
@@ -727,6 +771,7 @@ pub struct Config {
     /// where the user has none, at startup (`tool_configs.rs`).
     pub tool_configs: bool,
     pub shadow: ShadowConfig,
+    pub blur: BlurConfig,
     pub colors: Colors,
     /// Which animations play and how long they last (`animation.rs`).
     pub animations: AnimationsConfig,
@@ -1275,6 +1320,7 @@ impl Config {
 
         let keyboard = file.keyboard.or_example(example.keyboard).validate()?;
         let shadow = file.shadow.or_example(example.shadow).validate()?;
+        let blur = file.blur.or_example(example.blur).validate()?;
         let colors = file.colors.or_example(example.colors).validate()?;
         let animations = file.animations.or_example(example.animations).validate()?;
         let cursor = file.cursor.or_example(example.cursor).validate()?;
@@ -1488,6 +1534,7 @@ impl Config {
             render_late,
             tool_configs,
             shadow,
+            blur,
             colors,
             animations,
             cursor,

@@ -1480,7 +1480,7 @@ impl Pila {
                                 blur_rounding: None,
                                 blur_strength: props
                                     .blur_strength
-                                    .map_or(crate::blur::DEFAULT_BLUR_STRENGTH, |v| v as f32),
+                                    .map_or(self.config.blur.strength as f32, |v| v as f32),
                                 popup_blur: Vec::new(),
                                 effect: None,
                                 blocked_out: None,

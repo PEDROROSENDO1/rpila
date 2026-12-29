@@ -434,6 +434,56 @@ fn a_client_can_ask_for_blur_behind_a_region() {
     wait_mixed(&mut pila, 636.0, 400.0);
 }
 
+#[test]
+fn global_blur_strength_can_disable_blur_and_reloads() {
+    let off = "[blur]\nstrength = 0.0\nopacity = 1.0\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let on = "[blur]\nstrength = 1.0\nopacity = 1.0\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let mut pila = TestPila::with_config(off);
+    let client = pila.client();
+    halves_and_a_glass(&mut pila, &client, "glass");
+    assert_eq!(pila.pixel(636.0, 400.0), [255, 0, 0, 255]);
+    pila.wait("no backdrop kept", |s| s["blur"]["entries"] == 0);
+
+    pila.write_config(on);
+    pila.wait_log("config reloaded");
+    wait_mixed(&mut pila, 636.0, 400.0);
+}
+
+#[test]
+fn global_blur_opacity_applies_to_blurred_layers_and_reloads() {
+    let full = "[blur]\nstrength = 0.5\nopacity = 1.0\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let half = "[blur]\nstrength = 0.5\nopacity = 0.5\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let mut pila = TestPila::with_config(full);
+    let client = pila.client();
+    let (wallpaper, _) = client.layer_surface(
+        "wallpaper",
+        &LayerSpec {
+            layer: Layer::Background,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            size: (0, 0),
+            ..LayerSpec::default()
+        },
+        RED,
+    );
+    client.wait_surface_configured(wallpaper);
+    let (glass, _) = client.layer_surface(
+        "glass",
+        &LayerSpec {
+            layer: Layer::Top,
+            size: (200, 200),
+            ..LayerSpec::default()
+        },
+        [255, 0, 255, 0],
+    );
+    client.wait_surface_configured(glass);
+    pila.settle();
+    wait_near(&mut pila, 640.0, 400.0, [0, 255, 0, 255]);
+
+    pila.write_config(half);
+    pila.wait_log("config reloaded");
+    wait_mixed(&mut pila, 640.0, 400.0);
+}
+
 const BLUE: [u8; 4] = [255, 0, 0, 255];
 
 /// A red background layer on `output` and an empty glass over its center,

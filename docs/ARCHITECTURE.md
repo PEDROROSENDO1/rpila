@@ -1628,8 +1628,10 @@ Key flows and invariants:
   through `rules::with_window_props` (no copy); a reload also re-fits filled windows
   (a bar shown or hidden moves them). Layer properties: `animations`,
   `blur` (`blur_rects`: `true` the whole surface, `false` none, unset the client's
-  region), `blur-strength` (`SceneLayer::blur_strength`, default `DEFAULT_BLUR_STRENGTH`
-  0.5; scales the dual-Kawase offset; 0 disables) and `opacity` (`SceneLayer::opacity`, the alpha `single_layer_elements` draws its
+  region), `blur-strength` (`SceneLayer::blur_strength`, default `[blur] strength` 0.5;
+  scales the dual-Kawase offset; 0 disables) and `opacity` (`SceneLayer::opacity` /
+  `SceneWindow::alpha`, defaulting to `[blur] opacity` 0.72 for surfaces with blur; an
+  explicit rule overrides it) (`SceneLayer::opacity`, the alpha `single_layer_elements` draws its
   surfaces and popups at, `lower_layer_popups` too; not its backdrop's, which fades only with
   `SceneLayer::alpha`, nor a blocked-out box; `snapshot_layer` takes it, so a fade out starts
   from it). Both kinds: `block-out-from = "capture"` (see "Blocked out of captures").

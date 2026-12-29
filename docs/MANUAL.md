@@ -388,7 +388,12 @@ Pila's layer animations for it (see [Building your desktop](#building-your-deskt
 
 **Blur and transparency.** Apps that request background blur via `ext-background-effect` (such as
 certain terminals, shell panels, and `fcitx5`'s candidate window) get blurred automatically,
-including behind their popups and menus. In window or layer rules:
+including behind their popups and menus. The global `[blur]` section controls every surface that
+uses blur:
+- `strength` (`0.0` to `1.0`, default `0.5`) scales the blur spread; `0` disables blur.
+- `opacity` (`0.1` to `1.0`, default `0.72`) sets the opacity of every surface that uses blur.
+
+In window or layer rules:
 - `blur = true` forces blur behind a window (including its title bar) or panel that doesn't request
   it; `blur = false` blocks blur requests for that window and its popups.
 - `popup-blur = true` (window rules only, as `popup-corner-radius`) forces blur behind menus and
@@ -396,9 +401,9 @@ including behind their popups and menus. In window or layer rules:
   arrows when provided. Otherwise, set `popup-corner-radius` to match its rounding.
   `popup-blur = false` blocks popup blur requests.
 - Panel blur applies to panels drawn above windows (`top` and `overlay` layers).
-- `blur-strength` (`0.0` to `1.0`, default `0.5`) sets the blur spread for a layer
-  rule; `0` disables it.
-- `opacity` (`0.1` to `1.0`) makes an entire window and its menus translucent.
+- `blur-strength` (`0.0` to `1.0`) overrides the global blur spread for a layer rule.
+- `opacity` (`0.1` to `1.0`) overrides the global opacity for an entire window or layer and its
+  menus.
 
 See [Window and layer rules](#window-and-layer-rules) for examples.
 
@@ -1483,8 +1488,9 @@ it to the app, and not every app sets one: `pila msg windows` shows it empty) is
 `app-id = ""`, which matches only such windows. Rules re-evaluate whenever a window's title or app ID changes
 (such as a browser switching tabs) and when the config is reloaded, except for the `open-*` keys,
 which act when the window opens. A `[[layer-rule]]` matches bars, launchers, and notifications
-by `namespace` and controls `animations`, `blur`, `blur-strength` (0.0 to 1.0, default 0.5),
-`opacity` (0.1 to 1.0, its menus too; the blur behind stays), and `block-out-from`. `pila msg layers` lists the
+by `namespace` and controls `animations`, `blur`, `blur-strength` (0.0 to 1.0, overriding
+`[blur] strength`), `opacity` (0.1 to 1.0, overriding `[blur] opacity`; its menus too, the blur
+behind stays), and `block-out-from`. `pila msg layers` lists the
 namespaces of the layer surfaces shown now: open the panel or launcher you want a rule for, then
 run it.
 

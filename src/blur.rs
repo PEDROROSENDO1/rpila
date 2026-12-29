@@ -86,9 +86,6 @@ use crate::{
 const BLUR_PASSES: usize = 3;
 /// Sample spread per pass at strength 1.0, in texels.
 const BLUR_OFFSET: f32 = 2.5;
-/// Default blur spread, relative to `BLUR_OFFSET`: half of the original.
-/// Layer rules may override it with `blur-strength`.
-pub const DEFAULT_BLUR_STRENGTH: f32 = 0.5;
 /// How far from what changed the passes can show it, in physical pixels: an
 /// upper bound at strength 1.0 (each pass samples `BLUR_OFFSET` times two
 /// texels of its level away at most, the levels doubling).
@@ -849,7 +846,7 @@ impl BlurCache {
                             Behind::Window(index),
                             &window.blur,
                             window.backdrop_rounding.as_ref(),
-                            DEFAULT_BLUR_STRENGTH,
+                            window.blur_strength,
                         );
                     }
                 }
@@ -863,7 +860,7 @@ impl BlurCache {
                             Behind::WindowPopup(index, popup.index),
                             &popup.rects,
                             popup.rounding.as_ref(),
-                            DEFAULT_BLUR_STRENGTH,
+                            window.blur_strength,
                         );
                     }
                 }

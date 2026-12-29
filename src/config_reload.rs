@@ -224,6 +224,9 @@ impl Pila {
         {
             self.refresh_rule_props();
         }
+        if old.blur != self.config.blur {
+            self.queue_redraw();
+        }
         if old.permissions != self.config.permissions
             || old.permission_rules != self.config.permission_rules
         {

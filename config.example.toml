@@ -184,6 +184,14 @@ offset = [0, 6]                    # horizontal and vertical offset (-64 to 64)
 color = "#00000066"                # focused window (#rrggbb or #rrggbbaa)
 inactive-color = "#00000033"       # unfocused windows
 
+# Background blur behind windows and panels that request ext-background-effect.
+# `strength` scales the blur spread (0.0 to 1.0; 0 disables it). `opacity`
+# controls the opacity of every surface that uses blur (0.1 to 1.0); per-window
+# and layer rules can override these with `opacity` and `blur-strength`.
+[blur]
+strength = 0.5
+opacity = 0.72
+
 # Colors used by Pila's title bars, switcher, overview, and panels (#rrggbb).
 [colors]
 bar = "#2f3136"                  # focused title bar
@@ -569,7 +577,7 @@ tray = true
 # [[layer-rule]]
 # namespace = "waybar"
 # blur = true                      # blur behind panel (false: disable; unset: honor app request)
-# blur-strength = 0.5              # 0.0 to 1.0: blur spread (default 0.5; 0 disables it)
+# blur-strength = 0.5              # 0.0 to 1.0: override [blur] strength for this layer
 # opacity = 0.85                   # 0.1 to 1.0: see-through panel (its menus too; not the blur)
 #
 # # With blur = true, blur only a sub-region of the surface (e.g. a floating
