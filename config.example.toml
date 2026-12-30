@@ -186,11 +186,13 @@ inactive-color = "#00000033"       # unfocused windows
 
 # Background blur behind windows and panels that request ext-background-effect.
 # `strength` scales the blur spread (0.0 to 1.0; 0 disables it). `opacity`
-# controls the opacity of every surface that uses blur (0.1 to 1.0); per-window
-# and layer rules can override these with `opacity` and `blur-strength`.
+# controls the opacity of every surface that uses blur (0.1 to 1.0). `noise`
+# adds a subtle frosted-glass grain to blurred backdrops (0.0 to 1.0; 0 is
+# smooth). Per-window and layer rules override `opacity` and `blur-strength`.
 [blur]
 strength = 0.5
 opacity = 0.72
+noise = 0.0
 
 # Colors used by Pila's title bars, switcher, overview, and panels (#rrggbb).
 [colors]

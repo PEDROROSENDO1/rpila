@@ -364,6 +364,7 @@ struct ConfigFile {
 /// Ranges for the global `[blur]` settings.
 pub const BLUR_STRENGTHS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BLUR_OPACITIES: std::ops::RangeInclusive<f64> = 0.1..=1.0;
+pub const BLUR_NOISES: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 
 /// Global background blur settings (`[blur]`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -372,6 +373,8 @@ pub struct BlurConfig {
     pub strength: f64,
     /// Opacity of every surface that uses blur (`0.1` to `1.0`).
     pub opacity: f64,
+    /// Frosted-glass grain added to blurred backdrops (`0.0` to `1.0`; `0` is smooth).
+    pub noise: f64,
 }
 
 /// `[blur]` as written.
@@ -380,11 +383,20 @@ pub struct BlurConfig {
 struct BlurFile {
     strength: Option<f64>,
     opacity: Option<f64>,
+    noise: Option<f64>,
 }
 
 impl BlurFile {
     fn or_example(self, example: Self) -> Self {
-        or_example!(self, example, BlurFile { strength, opacity })
+        or_example!(
+            self,
+            example,
+            BlurFile {
+                strength,
+                opacity,
+                noise
+            }
+        )
     }
 
     fn validate(self) -> Result<BlurConfig, String> {
@@ -400,7 +412,17 @@ impl BlurFile {
             BLUR_OPACITIES,
             "",
         )?;
-        Ok(BlurConfig { strength, opacity })
+        let noise = in_range(
+            need(self.noise, "blur.noise")?,
+            "blur.noise",
+            BLUR_NOISES,
+            "",
+        )?;
+        Ok(BlurConfig {
+            strength,
+            opacity,
+            noise,
+        })
     }
 }
 

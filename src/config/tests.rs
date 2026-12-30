@@ -1482,12 +1482,18 @@ fn rules_are_read_in_order() {
 
 #[test]
 fn global_blur_config_is_read_and_checked() {
-    let config = Config::from_toml("[blur]\nstrength = 0.25\nopacity = 0.8\n", &no_env).unwrap();
+    let config = Config::from_toml(
+        "[blur]\nstrength = 0.25\nopacity = 0.8\nnoise = 0.35\n",
+        &no_env,
+    )
+    .unwrap();
     assert!((config.blur.strength - 0.25).abs() < 1e-9);
     assert!((config.blur.opacity - 0.8).abs() < 1e-9);
+    assert!((config.blur.noise - 0.35).abs() < 1e-9);
     let err = |text| Config::from_toml(text, &no_env).unwrap_err();
     assert!(err("[blur]\nstrength = 1.5\n").contains("blur.strength"));
     assert!(err("[blur]\nopacity = 0.0\n").contains("blur.opacity"));
+    assert!(err("[blur]\nnoise = 1.5\n").contains("blur.noise"));
 }
 
 #[test]

@@ -200,6 +200,8 @@ pub struct Scene {
     pub corner_radius: u32,
     /// `rounded-corners`, for the snap preview.
     pub rounded_corners: rounded::Corners,
+    /// `[blur] noise`: frosted-glass grain added to blurred backdrops.
+    pub blur_noise: f32,
     /// The window switcher, in front of everything but the cursor
     /// (`switcher_view.rs`).
     pub switcher: Option<crate::switcher_view::SceneSwitcher>,
@@ -284,6 +286,7 @@ impl Scene {
             hidden_windows: Vec::new(),
             corner_radius: 0,
             rounded_corners: rounded::Corners::All,
+            blur_noise: 0.0,
             switcher: None,
             shortcuts: None,
             overview: None,

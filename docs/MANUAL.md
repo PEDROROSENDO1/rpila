@@ -392,6 +392,8 @@ including behind their popups and menus. The global `[blur]` section controls ev
 uses blur:
 - `strength` (`0.0` to `1.0`, default `0.5`) scales the blur spread; `0` disables blur.
 - `opacity` (`0.1` to `1.0`, default `0.72`) sets the opacity of every surface that uses blur.
+- `noise` (`0.0` to `1.0`, default `0.0`) adds a subtle frosted-glass grain to blurred backdrops;
+  `0` keeps them smooth.
 
 In window or layer rules:
 - `blur = true` forces blur behind a window (including its title bar) or panel that doesn't request

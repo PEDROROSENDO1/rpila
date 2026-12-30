@@ -384,6 +384,7 @@ impl Pila {
             },
             corner_radius: self.config.corner_radius,
             rounded_corners: self.config.rounded_corners,
+            blur_noise: self.config.blur.noise as f32,
             switcher: self.scene_switcher(),
             shortcuts: self.scene_shortcuts(),
             modal: self.scene_modal(),

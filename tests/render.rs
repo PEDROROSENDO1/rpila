@@ -486,6 +486,68 @@ fn global_blur_opacity_applies_to_blurred_layers_and_reloads() {
 
 const BLUE: [u8; 4] = [255, 0, 0, 255];
 
+#[test]
+fn global_blur_noise_adds_grain_and_reloads() {
+    let smooth = "[blur]\nstrength = 0.5\nopacity = 1.0\nnoise = 0.0\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let grainy = "[blur]\nstrength = 0.5\nopacity = 1.0\nnoise = 1.0\n[[layer-rule]]\nnamespace = \"glass\"\nblur = true\n";
+    let mut pila = TestPila::with_config(smooth);
+    let client = pila.client();
+    let (wallpaper, _) = client.layer_surface(
+        "wallpaper",
+        &LayerSpec {
+            layer: Layer::Background,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            size: (0, 0),
+            ..LayerSpec::default()
+        },
+        RED,
+    );
+    client.wait_surface_configured(wallpaper);
+    let (glass, _) = client.layer_surface(
+        "glass",
+        &LayerSpec {
+            layer: Layer::Top,
+            size: (200, 200),
+            ..LayerSpec::default()
+        },
+        [0, 0, 0, 0],
+    );
+    client.wait_surface_configured(glass);
+    wait_near(&mut pila, 640.0, 400.0, [255, 0, 0, 255]);
+    let smooth_px = pixels_in(&mut pila, (600, 360, 32, 32));
+    let first = &smooth_px[..4];
+    assert!(
+        smooth_px.chunks_exact(4).all(|p| p == first),
+        "noise = 0 should leave the blur smooth: {first:?}"
+    );
+
+    let first_px = [first[0], first[1], first[2], first[3]];
+    pila.write_config(grainy);
+    pila.wait_pixel_is(600.0, 360.0, "the grainy backdrop", |px| px != first_px);
+    pila.settle();
+    let grainy_px = pixels_in(&mut pila, (600, 360, 32, 32));
+    let mut colors = std::collections::HashSet::new();
+    for px in grainy_px.chunks_exact(4) {
+        colors.insert((px[0], px[1], px[2], px[3]));
+    }
+    assert!(
+        colors.len() > 16,
+        "noise = 1 should add frosted-glass grain, only {} colors",
+        colors.len()
+    );
+
+    pila.write_config(smooth);
+    pila.wait_pixel_is(600.0, 360.0, "the smooth backdrop again", |px| {
+        px == first_px
+    });
+    pila.settle();
+    let smooth_again = pixels_in(&mut pila, (600, 360, 32, 32));
+    assert!(
+        smooth_again.chunks_exact(4).all(|p| p == first),
+        "reloading noise = 0 should make the blur smooth again"
+    );
+}
+
 /// A red background layer on `output` and an empty glass over its center,
 /// blurred by rule.
 fn red_wallpaper_and_a_glass(pila: &mut TestPila, client: &Client, output: Option<&str>) {

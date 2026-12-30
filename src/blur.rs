@@ -86,6 +86,9 @@ use crate::{
 const BLUR_PASSES: usize = 3;
 /// Sample spread per pass at strength 1.0, in texels.
 const BLUR_OFFSET: f32 = 2.5;
+/// Frosted-glass grain amplitude at `[blur] noise = 1.0`, as a fraction of the
+/// full RGB range.
+const NOISE_AMPLITUDE: f32 = 0.10;
 /// How far from what changed the passes can show it, in physical pixels: an
 /// upper bound at strength 1.0 (each pass samples `BLUR_OFFSET` times two
 /// texels of its level away at most, the levels doubling).
@@ -459,6 +462,16 @@ uniform vec2 shape_size;
 uniform vec4 radii;
 ";
 
+/// Grain added to the final upsample pass (`[blur] noise`).
+const NOISE_UNIFORMS: &str = "\
+uniform float noise;
+float grain(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z) - 0.5;
+}
+";
+
 const DOWN_FRAG: &str = "\
 void main() {
     vec2 uv = v_coords;
@@ -482,7 +495,9 @@ void main() {
     sum += tap(uv + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
     sum += tap(uv + vec2(0.0, -halfpixel.y * 2.0) * offset);
     sum += tap(uv + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
-    gl_FragColor = (sum / 12.0) * alpha;
+    vec4 color = sum / 12.0;
+    color.rgb = clamp(color.rgb + vec3(grain(gl_FragCoord.xy) * noise), 0.0, 1.0);
+    gl_FragColor = color * alpha;
 }
 ";
 
@@ -502,43 +517,49 @@ impl Shaders {
     }
 
     fn compile(renderer: &mut GlesRenderer) -> Option<Shaders> {
-        let uniforms = [
-            UniformName::new("offset", UniformType::_1f),
-            UniformName::new("halfpixel", UniformType::_2f),
-            UniformName::new("uv_max", UniformType::_2f),
-        ];
-        let compile = |renderer: &mut GlesRenderer, body: &str| {
+        let compile = |renderer: &mut GlesRenderer,
+                       precision: &str,
+                       noise: bool,
+                       shape: bool,
+                       declarations: &str,
+                       body: &str| {
+            let mut uniforms = vec![
+                UniformName::new("offset", UniformType::_1f),
+                UniformName::new("halfpixel", UniformType::_2f),
+                UniformName::new("uv_max", UniformType::_2f),
+            ];
+            if noise {
+                uniforms.push(UniformName::new("noise", UniformType::_1f));
+            }
+            if shape {
+                uniforms.extend([
+                    UniformName::new("target_size", UniformType::_2f),
+                    UniformName::new("shape_loc", UniformType::_2f),
+                    UniformName::new("shape_size", UniformType::_2f),
+                    UniformName::new("radii", UniformType::_4f),
+                ]);
+            }
+            let noise_decl = if noise { NOISE_UNIFORMS } else { "" };
             renderer.compile_custom_texture_shader(
                 format!(
-                    "{}{UNIFORMS}{body}",
-                    crate::render::texture_shader_prologue("mediump")
+                    "{}{UNIFORMS}{noise_decl}{declarations}{body}",
+                    crate::render::texture_shader_prologue(precision)
                 ),
                 &uniforms,
             )
         };
-        let down = compile(renderer, DOWN_FRAG);
-        let up = compile(renderer, UP_FRAG);
-        let up_rounded = renderer.compile_custom_texture_shader(
-            format!(
-                "{}{UNIFORMS}{SHAPE_UNIFORMS}{}{}",
-                crate::render::texture_shader_prologue("highp"),
-                crate::rounded::ROUNDING_FN,
-                UP_FRAG.replace(
-                    "(sum / 12.0) * alpha",
-                    "(sum / 12.0) * alpha * rounding_alpha(\
-                     v_coords * target_size - shape_loc, shape_size, radii)",
-                ),
-            ),
-            &[
-                UniformName::new("offset", UniformType::_1f),
-                UniformName::new("halfpixel", UniformType::_2f),
-                UniformName::new("uv_max", UniformType::_2f),
-                UniformName::new("target_size", UniformType::_2f),
-                UniformName::new("shape_loc", UniformType::_2f),
-                UniformName::new("shape_size", UniformType::_2f),
-                UniformName::new("radii", UniformType::_4f),
-            ],
+        let down = compile(renderer, "mediump", false, false, "", DOWN_FRAG);
+        let up = compile(renderer, "highp", true, false, "", UP_FRAG);
+        let rounded_body = UP_FRAG.replace(
+            "gl_FragColor = color * alpha;",
+            "gl_FragColor = color * alpha * rounding_alpha(\
+             v_coords * target_size - shape_loc, shape_size, radii);",
         );
+        let rounded_body = format!(
+            "{SHAPE_UNIFORMS}{}{rounded_body}",
+            crate::rounded::ROUNDING_FN
+        );
+        let up_rounded = compile(renderer, "highp", true, true, "", &rounded_body);
         match (down, up, up_rounded) {
             (Ok(down), Ok(up), Ok(up_rounded)) => Some(Shaders {
                 down,
@@ -592,6 +613,8 @@ struct Entry {
     last_clear: Option<[f32; 4]>,
     /// Blur spread last blurred with (`blur-strength`).
     strength: f32,
+    /// Frosted-glass grain last blurred with (`[blur] noise`).
+    noise: f32,
     /// Blurred at least once.
     drawn: bool,
     used: bool,
@@ -719,6 +742,7 @@ fn pass(
     (dst, dst_used): (&mut GlesTexture, Size<i32, Physical>),
     shape: Option<Shape>,
     strength: f32,
+    noise: Option<f32>,
 ) -> Result<(), GlesError> {
     // Texel spacing is the texture's; the samples stop at the last texel in
     // use, at its center.
@@ -735,6 +759,9 @@ fn pass(
         Uniform::new("halfpixel", halfpixel),
         Uniform::new("uv_max", uv_max),
     ];
+    if let Some(noise) = noise {
+        uniforms.push(Uniform::new("noise", noise * NOISE_AMPLITUDE));
+    }
     if let Some(shape) = shape {
         // `v_coords` are the source's texture coordinates, which reach
         // `src_used / src_size`, not 1, at the far edge of `dst_used`.
@@ -989,6 +1016,7 @@ impl BlurCache {
         shape: Option<Shape>,
         strength: f32,
     ) -> Result<(), String> {
+        let noise = target.scene.blur_noise.clamp(0.0, 1.0);
         let Target {
             renderer,
             scene,
@@ -1067,6 +1095,7 @@ impl BlurCache {
                     tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
                     last_clear: None,
                     strength,
+                    noise,
                     drawn: false,
                     used: true,
                 },
@@ -1110,8 +1139,16 @@ impl BlurCache {
         };
         let clear_changed = entry.last_clear != Some(clear);
         let strength_changed = entry.strength != strength;
+        let noise_changed = entry.noise != noise;
         entry.strength = strength;
-        if entry.drawn && !changed && !reshaped && !clear_changed && !strength_changed {
+        entry.noise = noise;
+        if entry.drawn
+            && !changed
+            && !reshaped
+            && !clear_changed
+            && !strength_changed
+            && !noise_changed
+        {
             return Ok(());
         }
 
@@ -1137,6 +1174,7 @@ impl BlurCache {
                 (&mut after[0], used(k)),
                 None,
                 strength,
+                None,
             )
             .map_err(|e| render_error(&e))?;
         }
@@ -1154,6 +1192,7 @@ impl BlurCache {
                 (&mut before[k - 1], used(k - 1)),
                 shape,
                 strength,
+                Some(if k == 1 { noise } else { 0.0 }),
             )
             .map_err(|e| render_error(&e))?;
         }

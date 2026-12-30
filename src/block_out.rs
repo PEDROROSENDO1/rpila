@@ -107,6 +107,7 @@ pub fn mark(scene: &mut Scene, blocked_elsewhere: bool, icon_blocked: bool) -> b
         hidden_windows: _,
         corner_radius: _,
         rounded_corners: _,
+        blur_noise: _,
         shortcuts: _,
         shared_regions: _,
         capture_lights: _,
